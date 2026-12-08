@@ -1,0 +1,118 @@
+<div align="center">
+
+# ✨ API Key Vault · Local Encrypted AI Relay Manager
+
+[中文](./README.md) | **English**
+
+*Whoa! Still tossing your AI relay URLs and API keys into random notes and chat logs?! Hand them over to me, Gemini-Nai, and I'll lock them all neatly inside your local encrypted vault~!*
+
+![Zero Dependencies](https://img.shields.io/badge/Node.js-20%2B%20Zero--Dep-6366f1?style=flat-square)
+![Encryption](https://img.shields.io/badge/Crypto-scrypt%20%2B%20AES--256--GCM-10b981?style=flat-square)
+![Windows Desktop](https://img.shields.io/badge/Windows-Native%20WebView2%20EXE-0ea5e9?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)
+
+</div>
+
+---
+
+## 🎀 Hi! I'm Gemini-Nai~
+
+Tried a dozen different AI API relays and now your API keys are scattered across browser tabs, sticky notes, and chat histories?!
+**Ha—! Never again!**
+
+**API Key Vault** is a **local-first, encrypted workspace** I built from scratch with **zero npm runtime dependencies**! Every key is encrypted with your master password right on your own machine—wrapped in four gorgeous frosted-glass themes, a native Windows 11 WebView2 desktop client with live theme-synced titlebars, multi-protocol live chat probing, and balance checking! *Whoosh~* Everything stays neat, fast, and locked tight!
+
+---
+
+## 🌟 Highlights & Features
+
+### 🔐 1. Local-Only Strong Encryption
+- **AES-256-GCM + scrypt**: Derives a 256-bit key from your master password and writes atomically to `data/vault.enc.json`. Zero plaintext keys ever touch your disk!
+- **Defense-in-Depth Local Server**:
+  - Binds strictly to `127.0.0.1` with `Host`, `Origin`, and custom client-header verification to block CSRF and DNS rebinding attacks.
+  - Exponential backoff rate limiting (`429`) after 3 consecutive failed unlock attempts.
+  - **15-minute idle auto-lock** that wipes in-memory keys automatically, plus instant one-click lock.
+  - Disables browser autofill & password-saving bubbles at both the form level and the native WebView2 API level.
+- **Encrypted Backup & Restore**: Export `.enc.json` encrypted backups (or confirmed plaintext JSON) and import with **Merge (deduplicated)** or **Replace** modes.
+
+### 🗂️ 2. Site-Grouped Accordion · Multi-Key per Relay · Custom Groups
+- **Site Accordion & Card Grid Views**:
+  - Collapse dozens of relays into ultra-clean frosted glass rows showing endpoint URL (one-click copy), latency, model count, balance, and key count at a glance.
+  - Expand any relay to inspect all of its **individual API keys**, each with its own label, visibility toggle, copy button, per-key probe/balance actions, and an inline **"+ Add New Key"** shortcut!
+- **One-Click Lossless Merge by Endpoint**:
+  - Already saved multiple records for the same relay? Click **"Merge Keys by Site"** in the sidebar to preview and losslessly merge duplicate endpoints (matching scheme + host + port, smartly normalizing `/v1`), **100% preserving your original record names** as key labels, along with all tags, models, and notes!
+- **Custom Groups & Instant Search**: Create, rename, and delete custom groups right in the sidebar. Search by site name, Base URL, tags, notes, or **even by model ID** (e.g. `claude-3-7`) to see which relays support it!
+- **One-Click Copy**: Copy Base URL, API Key, or ready-to-paste `.env`, PowerShell, and Bash environment snippets.
+
+### ⚡ 3. Tri-Protocol Probing & Balance Queries
+- **Connectivity & Model Fetching**: Supports **OpenAI, Anthropic, and Gemini** protocols, measures round-trip latency, and lets you search and one-click copy any fetched model ID.
+- **Live Chat Probe**: Send a real test prompt to any model with streaming SSE to measure **TTFT (Time to First Token)**, total latency, reply & reasoning output, token usage, diagnostic headers, and clear HTTP error diagnostics.
+- **Balance / Quota Check (Experimental / WIP)**: Currently provides basic support for standard New-API / One-API `/api/usage/token` and `/v1/dashboard/billing/*` endpoints. Many relays customize or disable token-level balance endpoints, so some sites may not be supported yet—Issues and PRs to add more relay adapters are very welcome!
+
+### 🎨 4. Frosted Glass UI & Native Windows 11 Desktop Client
+- Four handcrafted frosted-glass themes: **Obsidian**, **Porcelain**, **GPT Minimal**, and **Aurora**, complete with custom frosted dropdowns and anti-accidental-close modal protection.
+- Build a native **Windows WebView2 `APIKeyVault.exe`** in one command: no console window, custom multi-size HD icon, single-instance focus, system tray controls, automatic backend cleanup on exit, and **live DWM titlebar color syncing** across all four themes!
+
+---
+
+## 🚀 Quick Start
+
+### Requirements
+- **Node.js 20+** (zero npm dependencies—no `npm install` needed!)
+- Optional for building the Windows `.exe`: Windows 10/11 (uses built-in `.NET Framework 4.x` `csc.exe` and WebView2 Runtime)
+
+### Option 1: Run as a Local Web App (Windows / macOS / Linux)
+```bash
+git clone https://github.com/XiongRuiChen/api-key-vault.git
+cd api-key-vault
+npm start
+```
+Open `http://127.0.0.1:3842` in your browser and set a master password (8+ characters) on first launch!
+> Tip: Customize the port via `PORT=4000`, or adjust idle auto-lock minutes via `VAULT_IDLE_MINUTES=30` (`0` disables auto-lock).
+
+### Option 2: Build & Run the Native Windows Client (`APIKeyVault.exe`)
+```powershell
+npm run build:exe
+```
+This script generates the HD multi-size icon, fetches the official `Microsoft.Web.WebView2` assemblies into `desktop/lib/`, and compiles **`APIKeyVault.exe`** in the project root.
+Simply double-click **`APIKeyVault.exe`** to launch—and right-click its system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit!
+
+---
+
+## 📁 Project Structure
+
+```text
+api-key-vault/
+├── src/
+│   ├── server.mjs          # Zero-dep local HTTP server, security guards & REST API
+│   ├── crypto.mjs          # scrypt KDF + AES-256-GCM encryption
+│   ├── vault.mjs           # Encrypted vault, multi-key, custom groups & lossless merge
+│   └── probe.mjs           # OpenAI/Anthropic/Gemini model fetch, SSE chat probe & balance
+├── public/
+│   ├── index.html          # Main UI & modal templates
+│   ├── styles.css          # 4 frosted-glass themes, accordion & card layouts
+│   ├── app.js              # Frontend state, frosted select component & modal guards
+│   └── favicon.svg         # Vector app icon
+├── desktop/
+│   ├── Launcher.cs         # Native Windows WebView2 host (DWM titlebar sync + tray)
+│   └── build-exe.ps1       # Multi-size ICO generator & APIKeyVault.exe compiler
+├── start.bat               # Windows quick launcher
+├── package.json
+└── LICENSE
+```
+
+---
+
+## ⚠️ Security Notes
+
+- **Remember your master password!** Everything is encrypted locally—if you lose it, even I can't recover your vault!
+- Periodically use **"Backup & Import → Export Encrypted Backup"** to keep a safe copy of your `.enc.json` file.
+- **Never** commit your `data/` folder or plaintext backups to a public repository (already excluded in `.gitignore`).
+
+---
+
+<div align="center">
+
+If this vault saves you from hunting down lost API keys, drop a ⭐ Star! *Whoosh~!*
+
+</div>

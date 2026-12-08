@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0e0f22" />
+  <title>API Key Vault</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>
+    (function(){
+      var map = { obsidian:'#0e0f22', porcelain:'#f4eade', gpt:'#181d1b', aurora:'#062428' };
+      var t = localStorage.getItem('api_key_vault_theme') || 'obsidian';
+      if (!map[t]) t = 'obsidian';
+      document.documentElement.setAttribute('data-theme', t);
+      var m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute('content', map[t]);
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 图标库 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7l10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2.5 2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+      <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+      <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M20 12V8H6a2 2 0 0 1 0-4h12v4"/><path d="M4 6v12a2 2 0 0 0 2 2h14v-4"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></symbol>
+      <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></symbol>
+      <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M17.9 17.9A10 10 0 0 1 12 20c-7 0-11-8-11-8a18 18 0 0 1 5.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+      <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+      <symbol id="i-duplicate" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h11"/><path d="M14.5 11.5v6M11.5 14.5h6"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-sort" viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M10 18h4"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/></symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="ambient-bg" aria-hidden="true">
+    <span class="orb orb-1"></span>
+    <span class="orb orb-2"></span>
+    <span class="orb orb-3"></span>
+  </div>
+
+  <!-- 锁屏 / 首次初始化 -->
+  <section id="auth-screen" class="auth-screen">
+    <div class="glass auth-card">
+      <div class="auth-logo">
+        <div class="logo-badge lg"><svg class="ic"><use href="#i-key"/></svg></div>
+      </div>
+      <h1 id="auth-title">API Key Vault</h1>
+      <p id="auth-desc" class="auth-desc">正在检查本地保险库状态...</p>
+
+      <form id="auth-form" autocomplete="off">
+        <div class="field">
+          <label for="auth-password">主密码</label>
+          <div class="input-icon">
+            <svg class="ic"><use href="#i-lock"/></svg>
+            <input id="auth-password" type="password" autocomplete="current-password" placeholder="请输入主密码" required />
+          </div>
+        </div>
+        <div id="auth-confirm-wrap" class="field hidden">
+          <label for="auth-password-confirm">确认主密码</label>
+          <div class="input-icon">
+            <svg class="ic"><use href="#i-shield"/></svg>
+            <input id="auth-password-confirm" type="password" autocomplete="new-password" placeholder="再次输入主密码" />
+          </div>
+        </div>
+        <button id="auth-submit" class="btn btn-primary btn-block" type="submit">解锁保险库</button>
+        <p id="auth-error" class="error-text hidden"></p>
+      </form>
+      <div class="auth-foot">
+        <svg class="ic"><use href="#i-shield"/></svg>
+        <span>scrypt + AES-256-GCM 本地加密 · 数据不出本机</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 主工作台 -->
+  <div id="main-screen" class="layout hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+    <aside id="sidebar" class="glass sidebar">
+      <div class="sidebar-brand">
+        <div class="logo-badge"><svg class="ic"><use href="#i-key"/></svg></div>
+        <div class="brand-text">
+          <div class="brand-title">API Key Vault</div>
+          <div class="brand-sub">中转站密钥保险库</div>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <div class="nav-section">
+          <div class="nav-heading">保险库</div>
+          <nav id="nav-main" class="nav-list"></nav>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-heading">
+            <span>分组</span>
+            <button type="button" id="btn-add-group" class="nav-heading-icon-btn" title="新建分组" aria-label="新建分组">
+              <svg class="ic"><use href="#i-plus"/></svg>
+            </button>
+          </div>
+          <nav id="nav-groups" class="nav-list"></nav>
+        </div>
+
+        <div id="nav-tags-section" class="nav-section hidden">
+          <div class="nav-heading">
+            <span>标签</span>
+            <button type="button" id="tag-clear" class="nav-heading-btn hidden">清除</button>
+          </div>
+          <div id="nav-tags" class="tag-cloud"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="theme-row">
+          <span class="nav-heading flat">主题</span>
+          <div id="theme-switcher" class="theme-switcher">
+            <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="琉璃暗"></button>
+            <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="瓷白"></button>
+            <button type="button" class="theme-swatch sw-gpt" data-theme-val="gpt" title="极简灰"></button>
+            <button type="button" class="theme-swatch sw-aurora" data-theme-val="aurora" title="极光"></button>
+          </div>
+        </div>
+        <button type="button" id="btn-merge-sites" class="nav-item">
+          <svg class="ic"><use href="#i-layers"/></svg><span class="nav-label">按同站合并 Key</span>
+        </button>
+        <button type="button" id="btn-backup" class="nav-item">
+          <svg class="ic"><use href="#i-archive"/></svg><span class="nav-label">备份与导入</span>
+        </button>
+        <button type="button" id="btn-password" class="nav-item">
+          <svg class="ic"><use href="#i-shield"/></svg><span class="nav-label">修改主密码</span>
+        </button>
+        <button type="button" id="btn-lock" class="nav-item nav-danger">
+          <svg class="ic"><use href="#i-lock"/></svg><span class="nav-label">立即上锁</span>
+        </button>
+        <div id="idle-hint" class="idle-hint">
+          <svg class="ic"><use href="#i-clock"/></svg><span>闲置 15 分钟自动上锁</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="glass topbar">
+        <button type="button" id="sidebar-toggle" class="icon-btn only-mobile" title="菜单">
+          <svg class="ic"><use href="#i-menu"/></svg>
+        </button>
+        <div class="page-heading">
+          <h1 id="page-title">全部中转站</h1>
+          <div id="page-sub" class="page-sub">0 个中转站</div>
+        </div>
+
+        <div class="search-wrap">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <input id="search-input" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="搜索站点、URL、标签、备注或模型名..." />
+          <kbd>Ctrl K</kbd>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="select-wrap" title="排序方式">
+            <svg class="ic"><use href="#i-sort"/></svg>
+            <select id="sort-select">
+              <option value="pinned-updated">置顶优先</option>
+              <option value="latency">延迟最低</option>
+              <option value="balance">余额最多</option>
+              <option value="name">名称 A-Z</option>
+            </select>
+          </div>
+          <div id="view-switcher" class="view-switcher" role="group" aria-label="视图切换">
+            <button type="button" class="view-btn active" data-view="grouped" title="集合列表视图" aria-pressed="true">
+              <svg class="ic"><use href="#i-list"/></svg><span class="hide-md">集合</span>
+            </button>
+            <button type="button" class="view-btn" data-view="cards" title="卡片网格视图" aria-pressed="false">
+              <svg class="ic"><use href="#i-grid"/></svg><span class="hide-md">卡片</span>
+            </button>
+          </div>
+          <button type="button" id="btn-test-all" class="btn btn-glass" title="对当前列表全部测速">
+            <svg class="ic"><use href="#i-zap"/></svg><span class="hide-sm">全部测速</span>
+          </button>
+          <button type="button" id="btn-add" class="btn btn-primary">
+            <svg class="ic"><use href="#i-plus"/></svg><span class="hide-sm">新增中转站</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <section class="stats-grid">
+          <div class="glass stat-card">
+            <div class="stat-icon si-1"><svg class="ic"><use href="#i-server"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">已保存中转站</div>
+              <div class="stat-value" id="stat-total">0</div>
+              <div class="stat-sub" id="stat-pinned">0 个已置顶</div>
+            </div>
+          </div>
+          <div class="glass stat-card">
+            <div class="stat-icon si-2"><svg class="ic"><use href="#i-activity"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">连通正常</div>
+              <div class="stat-value" id="stat-healthy">0</div>
+              <div class="stat-sub" id="stat-tested">0 个已检测</div>
+            </div>
+          </div>
+          <div class="glass stat-card">
+            <div class="stat-icon si-3"><svg class="ic"><use href="#i-wallet"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">已知剩余额度</div>
+              <div class="stat-value" id="stat-balance">$0.00</div>
+              <div class="stat-sub" id="stat-balance-sub">0 个站点已查到额度</div>
+            </div>
+          </div>
+          <div class="glass stat-card">
+            <div class="stat-icon si-4"><svg class="ic"><use href="#i-cpu"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">已收录模型</div>
+              <div class="stat-value" id="stat-models">0</div>
+              <div class="stat-sub">搜索框可直接搜模型名</div>
+            </div>
+          </div>
+        </section>
+
+        <div id="accordion-toolbar" class="accordion-toolbar hidden">
+          <div id="accordion-summary" class="accordion-summary"></div>
+          <button type="button" id="btn-toggle-all-sites" class="btn btn-xs btn-glass">
+            <svg class="ic"><use href="#i-chevron-down"/></svg><span>全部展开</span>
+          </button>
+        </div>
+        <section id="sites-accordion" class="sites-accordion hidden"></section>
+        <section id="cards-grid" class="cards-grid hidden"></section>
+        <section id="empty-state" class="glass empty-state hidden">
+          <div class="empty-icon"><svg class="ic"><use href="#i-key"/></svg></div>
+          <h3 id="empty-title">还没有中转站记录</h3>
+          <p id="empty-desc">点击右上角「新增中转站」，把网址和 API Key 安全存进来。</p>
+          <button type="button" id="empty-add" class="btn btn-primary"><svg class="ic"><use href="#i-plus"/></svg>新增中转站</button>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 弹窗：新增/编辑 -->
+  <div id="entry-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="entry-modal-title">新增中转站</h2>
+        <button type="button" class="icon-btn" data-close-modal="entry-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="entry-form" autocomplete="off">
+        <input type="hidden" id="entry-id" />
+        <div class="field-row">
+          <div class="field">
+            <label for="entry-name">站点名称 *</label>
+            <input id="entry-name" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：主力 New-API / 公益站 A" required />
+          </div>
+          <div class="field">
+            <label for="entry-provider">协议 / 站点类型</label>
+            <select id="entry-provider">
+              <option value="new-api">New-API / One-API (OpenAI 兼容)</option>
+              <option value="openai">OpenAI 标准协议</option>
+              <option value="anthropic">Anthropic 原生协议</option>
+              <option value="gemini">Gemini 原生协议</option>
+              <option value="custom">其他自定义</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="entry-baseurl">Base URL（接口地址）*</label>
+          <input id="entry-baseurl" class="mono" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="https://api.example.com/v1" required />
+        </div>
+        <div class="field">
+          <div class="label-row">
+            <label>API Keys *</label>
+            <button type="button" id="btn-add-key" class="btn btn-xs btn-glass"><svg class="ic"><use href="#i-plus"/></svg>添加 Key</button>
+          </div>
+          <div id="entry-keys-list" class="keys-editor-list"></div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="entry-group">分组</label>
+            <div class="inline-select-add">
+              <select id="entry-group"></select>
+              <button type="button" id="btn-entry-add-group" class="btn btn-glass btn-icon-sq" title="新建分组" aria-label="新建分组">
+                <svg class="ic"><use href="#i-plus"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="entry-tags">标签（逗号或空格分隔）</label>
+            <input id="entry-tags" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="Claude, 低倍率, 稳定" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="entry-price">倍率 / 价格备注</label>
+            <input id="entry-price" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：1元=1刀 / 0.5x" />
+          </div>
+          <div class="field">
+            <label for="entry-expires">到期日期（可选）</label>
+            <input id="entry-expires" type="date" autocomplete="off" data-lpignore="true" data-form-type="other" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="entry-siteurl">控制台网址（可选，仅支持 http/https）</label>
+          <input id="entry-siteurl" class="mono" type="url" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="https://example.com" />
+        </div>
+        <div class="field">
+          <label for="entry-notes">备注</label>
+          <textarea id="entry-notes" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="账号邮箱、渠道特性、限流情况..."></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close-modal="entry-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：模型列表 -->
+  <div id="models-modal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="models-modal-title">可用模型列表</h2>
+        <button type="button" class="icon-btn" data-close-modal="models-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="inline-row">
+        <div class="search-wrap flat">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <input id="models-filter" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="过滤模型名（点击模型名复制）" />
+        </div>
+        <button type="button" id="models-copy-all" class="btn btn-glass"><svg class="ic"><use href="#i-copy"/></svg>复制全部</button>
+      </div>
+      <div id="models-count" class="muted-line"></div>
+      <div id="models-list" class="models-list"></div>
+    </div>
+  </div>
+
+  <!-- 弹窗：对话探针 -->
+  <div id="ping-modal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="ping-modal-title">对话探针</h2>
+        <button type="button" class="icon-btn" data-close-modal="ping-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="ping-form" autocomplete="off">
+        <input type="hidden" id="ping-entry-id" />
+        <input type="hidden" id="ping-key-id" />
+        <div class="field-row">
+          <div class="field">
+            <label for="ping-model">测试模型 *</label>
+            <input id="ping-model" class="mono" type="text" list="ping-model-datalist" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="选择或手填模型 ID" required />
+            <datalist id="ping-model-datalist"></datalist>
+          </div>
+          <div class="field">
+            <label for="ping-protocol">请求协议</label>
+            <select id="ping-protocol">
+              <option value="openai">OpenAI (/chat/completions)</option>
+              <option value="anthropic">Anthropic (/messages)</option>
+              <option value="gemini">Gemini (:generateContent)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ping-prompt">测试提示词</label>
+            <input id="ping-prompt" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" value='请只回复 "OK" 两个字母，不要输出其他内容。' />
+          </div>
+          <div class="field field-inline">
+            <div class="grow">
+              <label for="ping-max-tokens">max_tokens</label>
+              <input id="ping-max-tokens" type="number" min="16" max="4096" value="256" />
+            </div>
+            <label class="switch">
+              <input id="ping-stream" type="checkbox" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <span>流式测 TTFT</span>
+            </label>
+          </div>
+        </div>
+        <button id="ping-submit" type="submit" class="btn btn-primary"><svg class="ic"><use href="#i-message"/></svg>发送探针</button>
+      </form>
+      <div id="ping-output" class="probe-output hidden"></div>
+    </div>
+  </div>
+
+  <!-- 弹窗：备份 -->
+  <div id="backup-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>备份与导入</h2>
+        <button type="button" class="icon-btn" data-close-modal="backup-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="field">
+        <label>导出备份</label>
+        <div class="inline-row wrap">
+          <button type="button" id="btn-export-enc" class="btn btn-primary"><svg class="ic"><use href="#i-lock"/></svg>导出加密备份</button>
+          <button type="button" id="btn-export-plain" class="btn btn-danger">导出明文 JSON</button>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <form id="import-form" autocomplete="off">
+        <div class="field">
+          <label for="import-file">选择备份文件 (.json / .enc.json)</label>
+          <input id="import-file" type="file" accept=".json" required />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="import-mode">导入方式</label>
+            <select id="import-mode">
+              <option value="merge">合并（跳过重复项）</option>
+              <option value="replace">覆盖当前全部记录</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="import-password">备份密码（仅加密备份）</label>
+            <input id="import-password" type="password" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="明文备份留空" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close-modal="backup-modal">关闭</button>
+          <button type="submit" class="btn btn-primary">开始导入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：改主密码 -->
+  <div id="password-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2>修改主密码</h2>
+        <button type="button" class="icon-btn" data-close-modal="password-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="password-form" autocomplete="off">
+        <div class="field">
+          <label for="pwd-current">当前主密码</label>
+          <input id="pwd-current" type="password" autocomplete="off" data-lpignore="true" data-form-type="other" required />
+        </div>
+        <div class="field">
+          <label for="pwd-new" id="pwd-new-label">新主密码（至少 8 位）</label>
+          <input id="pwd-new" type="password" autocomplete="new-password" data-lpignore="true" data-form-type="other" required />
+        </div>
+        <div class="field">
+          <label for="pwd-confirm">确认新主密码</label>
+          <input id="pwd-confirm" type="password" autocomplete="new-password" data-lpignore="true" data-form-type="other" required />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close-modal="password-modal">取消</button>
+          <button type="submit" class="btn btn-primary">确认修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：环境变量 -->
+  <div id="env-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="env-modal-title">环境变量</h2>
+        <button type="button" class="icon-btn" data-close-modal="env-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="field">
+        <div class="label-row"><label>.env</label><button type="button" class="btn btn-xs btn-glass" data-copy-target="env-dotenv"><svg class="ic"><use href="#i-copy"/></svg>复制</button></div>
+        <textarea id="env-dotenv" class="mono code-area" readonly></textarea>
+      </div>
+      <div class="field">
+        <div class="label-row"><label>PowerShell</label><button type="button" class="btn btn-xs btn-glass" data-copy-target="env-ps"><svg class="ic"><use href="#i-copy"/></svg>复制</button></div>
+        <textarea id="env-ps" class="mono code-area" readonly></textarea>
+      </div>
+      <div class="field">
+        <div class="label-row"><label>Bash / macOS / Linux</label><button type="button" class="btn btn-xs btn-glass" data-copy-target="env-bash"><svg class="ic"><use href="#i-copy"/></svg>复制</button></div>
+        <textarea id="env-bash" class="mono code-area" readonly></textarea>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：新建/重命名分组 -->
+  <div id="group-modal" class="modal-backdrop modal-layer-top hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="group-modal-title">新建分组</h2>
+        <button type="button" class="icon-btn" data-close-modal="group-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="group-form" autocomplete="off">
+        <input type="hidden" id="group-old-name" />
+        <div class="field">
+          <label for="group-name-input">分组名称 *</label>
+          <input id="group-name-input" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：主力 / 公益白嫖 / Claude 专线" required />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close-modal="group-modal">取消</button>
+          <button type="submit" class="btn btn-primary" id="group-submit-btn">确定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：按同站合并 Key 确认 -->
+  <div id="merge-modal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h2>按同站合并 Key</h2>
+          <p id="merge-modal-sub" class="modal-sub"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="merge-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="merge-plan-list" class="merge-plan-list"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-glass" data-close-modal="merge-modal">取消</button>
+        <button type="button" id="btn-confirm-merge" class="btn btn-primary">
+          <svg class="ic"><use href="#i-layers"/></svg>确认无损合并
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

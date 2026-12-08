@@ -1,0 +1,119 @@
+<div align="center">
+
+# ✨ API Key Vault · 中转站密钥小金库
+
+**中文** | [English](./README_EN.md)
+
+*哇！还在把各种 AI 中转站的网址和 API Key 到处乱丢吗？！快交给我基米奈帮你收进本地加密小金库吧~！*
+
+![Zero Dependencies](https://img.shields.io/badge/Node.js-20%2B%20零依赖-6366f1?style=flat-square)
+![Encryption](https://img.shields.io/badge/加密-scrypt%20%2B%20AES--256--GCM-10b981?style=flat-square)
+![Windows Desktop](https://img.shields.io/badge/Windows-原生%20WebView2%20EXE-0ea5e9?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)
+
+</div>
+
+---
+
+## 🎀 嗨！我是基米奈~
+
+试了一大堆 AI 中转站，结果 API Key 散落在聊天记录、备忘录、浏览器标签页里，要用的时候翻到抓狂？！
+**哈——！再也不用受这种气啦！**
+
+**API Key Vault** 是我基米奈从零手搓的**本地加密中转站管理工作台**：**后端 0 个 npm 第三方依赖**，全部数据使用主密码加密后锁在你自己的电脑里，还自带超精致的四套磨砂玻璃皮肤、Windows 11 原生沉浸标题栏桌面客户端、三协议真实对话探针和余额查询！咻咻咻——装上它，所有中转站瞬间整整齐齐！
+
+---
+
+## 🌟 超顺手的核心功能
+
+### 🔐 1. 本地铁血加密，数据绝不出本机
+- **AES-256-GCM + scrypt**：输入主密码派生 256 位密钥，加密后原子写入 `data/vault.enc.json`，磁盘里绝不留半个明文 Key！
+- **多重本地安全防护**：
+  - 仅监听 `127.0.0.1`，严格校验 `Host`、`Origin` 与自定义请求头，防跨站请求与 DNS 重绑定。
+  - 解锁连续输错 3 次密码自动触发指数退避限速（`429`），防暴力猜测。
+  - **闲置 15 分钟自动上锁**并清零内存密钥，随时也能一键「立即上锁」。
+  - 桌面端直接通过 WebView2 官方 API 关死浏览器自动填充与密码保存，绝不偷存明文！
+- **一键加密备份 / 恢复**：支持导出 `.enc.json` 加密备份（或二次确认后的明文 JSON），导入时支持**合并去重**或**全量覆盖**。
+
+### 🗂️ 2. 按中转站集合管理 · 单站多 Key · 自定义分组
+- **中转站折叠集合视图 & 卡片视图一键切换**：
+  - 收起时每个中转站只占一条清爽的磨砂横栏，几十个站点也能一眼扫完！
+  - 点开中转站就能看到下面收纳的**全部具体 Key**，支持行内快捷 **「+ 添加新 Key」**！
+- **按同站一键无损合并 Key**：
+  - 已经把同一个中转站建了好几条记录？点一下侧边栏的 **「按同站合并 Key」**，自动按调用入口（协议 + 域名 + 端口，兼容带/不带 `/v1`）预览并无损归并，**100% 保留你之前起的每一条命名**、标签、模型列表和备注！
+- **自定义分组与标签**：侧边栏直接新建、重命名、删除自定义分组；搜索框不仅能搜站点名、网址和备注，**直接搜模型名（如 `claude-3-7`）就能反查哪些中转站有这个模型**！
+- **一键复制**：Base URL、脱敏/明文 API Key，以及 `.env` / PowerShell / Bash 三种格式的环境变量一键带走！
+
+### ⚡ 3. 三协议测速拉模型 & 真实对话探针
+- **测连通性 & 拉取模型列表**：兼容 **OpenAI / Anthropic / Gemini** 三大协议，记录真实延迟，点击弹窗里的任意模型名一键复制！
+- **真实对话探针（Chat Ping）**：选定模型直接发真实请求，支持流式 SSE 精准测量 **TTFT 首字延迟**、总耗时、正文回复、思考过程（Reasoning）、Token 用量、诊断响应头与常见 HTTP 报错中文诊断！
+- **余额 / 额度查询（实验性 / 持续完善中）**：目前仅做了常见 New-API / One-API 的 `/api/usage/token` 与 `/v1/dashboard/billing/*` 基础适配；由于各家中转站魔改差异较大或出于安全关闭了令牌查额接口，部分站点可能暂时无法查询，欢迎提 Issue / PR 一起补充适配！
+
+### 🎨 4. 旗舰磨砂玻璃 UI + Windows 11 原生桌面客户端
+- 内置四套高颜值磨砂玻璃主题：**琉璃暗（Obsidian）** / **画册瓷白（Porcelain）** / **极简灰（GPT）** / **极光深海（Aurora）**，连自定义下拉菜单也是磨砂的！
+- Windows 下可一键编译出原生 **WebView2 桌面软件 `APIKeyVault.exe`**（0 黑框、专属高清图标、单实例唤醒、右下角系统托盘、关窗自动锁定并清理后台进程），顶部系统标题栏还能**跟着四套皮肤实时融色变身**！
+
+---
+
+## 🚀 快速开始
+
+### 环境要求
+- **Node.js 20+**（后端零第三方依赖，不需要 `npm install`！）
+- 如需编译 Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 `.NET Framework 4.x` 编译器 `csc.exe` 与 WebView2 Runtime）
+
+### 方式一：直接作为本地 Web 应用运行（Windows / macOS / Linux 通用）
+```bash
+git clone https://github.com/XiongRuiChen/api-key-vault.git
+cd api-key-vault
+npm start
+```
+启动后在浏览器打开 `http://127.0.0.1:3842`，首次进入设置一个至少 8 位的主密码就能开用啦！
+> 小贴士：默认端口 `3842`，可通过环境变量 `PORT=4000` 自定义；闲置自动上锁时长默认 15 分钟，可通过 `VAULT_IDLE_MINUTES=30` 调整（设为 `0` 关闭）。
+
+### 方式二：编译并使用 Windows 原生桌面客户端 (`APIKeyVault.exe`)
+```powershell
+npm run build:exe
+```
+构建脚本会自动生成多尺寸高清图标、拉取官方 `Microsoft.Web.WebView2` 控件到 `desktop/lib/`，并在根目录编译出 **`APIKeyVault.exe`**！
+之后只要**双击 `APIKeyVault.exe`** 就行：
+- 右键右下角托盘图标可以一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」！
+
+---
+
+## 📁 项目结构
+
+```text
+api-key-vault/
+├── src/
+│   ├── server.mjs          # 零依赖本地 HTTP 服务、安全防护与 REST API
+│   ├── crypto.mjs          # scrypt 密钥派生 + AES-256-GCM 加解密
+│   ├── vault.mjs           # 加密保险库管理、多 Key、自定义分组、同站无损合并
+│   └── probe.mjs           # OpenAI/Anthropic/Gemini 模型拉取、流式探针、余额查询
+├── public/
+│   ├── index.html          # 主界面与弹窗模板
+│   ├── styles.css          # 四套磨砂玻璃主题与手风琴/卡片样式
+│   ├── app.js              # 前端交互、磨砂自定义下拉框、防误关保护
+│   └── favicon.svg         # 矢量应用图标
+├── desktop/
+│   ├── Launcher.cs         # Windows 原生 WebView2 桌面宿主（DWM 沉浸标题栏 + 系统托盘）
+│   └── build-exe.ps1       # 自动生成多尺寸 ICO + 一键编译 APIKeyVault.exe
+├── start.bat               # Windows 快捷启动脚本
+├── package.json
+└── LICENSE
+```
+
+---
+
+## ⚠️ 安全小叮嘱
+
+- 请务必牢记你的**主密码**！数据是纯本地强加密的，忘了主密码连我基米奈也救不回来哦！
+- 建议定期在左侧点击 **「备份与导入 → 导出加密备份」**，把 `.enc.json` 存一份到网盘或 U 盘，换电脑直接导入秒恢复！
+- **切勿**将 `data/` 目录或明文备份文件提交到公开仓库（`.gitignore` 已经帮你死死挡住啦）。
+
+---
+
+<div align="center">
+
+用得顺手的话就给个 ⭐ Star 鼓励一下吧~！咻咻咻——！
+
+</div>

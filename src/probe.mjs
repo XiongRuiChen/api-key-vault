@@ -1,0 +1,771 @@
+const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_CHAT_TIMEOUT_MS = 30000;
+const DEFAULT_PROMPT = '请只回复 "OK" 两个字母，不要输出其他内容。';
+
+const DIAG_HEADER_KEYS = new Set([
+  'server',
+  'content-type',
+  'x-request-id',
+  'request-id',
+  'openai-processing-ms',
+  'openai-version',
+  'anthropic-organization-id',
+  'x-ratelimit-limit-requests',
+  'x-ratelimit-remaining-requests',
+  'x-ratelimit-remaining-tokens',
+  'cf-ray',
+  'via',
+]);
+
+/**
+ * 将条目的 providerType 映射为探测协议类型
+ * @param {string} providerType
+ * @returns {'openai'|'anthropic'|'gemini'}
+ */
+export function resolveProtocol(providerType) {
+  const p = String(providerType || '').toLowerCase();
+  if (p === 'anthropic' || p === 'claude') return 'anthropic';
+  if (p === 'gemini' || p === 'google') return 'gemini';
+  return 'openai';
+}
+
+/**
+ * 规范化基础地址
+ * @param {string} rawBaseUrl
+ */
+function parseBaseUrl(rawBaseUrl) {
+  let clean = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `https://${clean}`;
+  }
+  const urlObj = new URL(clean);
+  return {
+    clean,
+    origin: urlObj.origin,
+    pathname: urlObj.pathname.replace(/\/+$/, ''),
+  };
+}
+
+/**
+ * 拼装 OpenAI 兼容协议的 chat 与 models 地址
+ * @param {string} baseUrl
+ */
+function normalizeOpenAiUrls(baseUrl) {
+  const { clean, pathname } = parseBaseUrl(baseUrl);
+  if (pathname.endsWith('/chat/completions')) {
+    const chatUrl = clean;
+    const modelsUrl = clean.slice(0, -'/chat/completions'.length) + '/models';
+    return { chatUrl, modelsUrl };
+  }
+  if (!pathname) {
+    return { chatUrl: `${clean}/v1/chat/completions`, modelsUrl: `${clean}/v1/models` };
+  }
+  return { chatUrl: `${clean}/chat/completions`, modelsUrl: `${clean}/models` };
+}
+
+/**
+ * 拼装 Anthropic 协议的 messages 与 models 地址
+ * @param {string} baseUrl
+ */
+function normalizeAnthropicUrls(baseUrl) {
+  const { clean, pathname } = parseBaseUrl(baseUrl);
+  if (pathname.endsWith('/messages')) {
+    const chatUrl = clean;
+    const modelsUrl = clean.slice(0, -'/messages'.length) + '/models';
+    return { chatUrl, modelsUrl };
+  }
+  if (!pathname) {
+    return { chatUrl: `${clean}/v1/messages`, modelsUrl: `${clean}/v1/models` };
+  }
+  return { chatUrl: `${clean}/messages`, modelsUrl: `${clean}/models` };
+}
+
+/**
+ * 拼装 Gemini 协议的 generateContent 与 models 地址
+ * @param {string} baseUrl
+ * @param {string} model
+ * @param {boolean} stream
+ */
+function normalizeGeminiUrls(baseUrl, model, stream) {
+  const { clean, pathname } = parseBaseUrl(baseUrl);
+  const prefix = pathname.includes('/v1beta') || pathname.includes('/v1') ? clean : `${clean}/v1beta`;
+  const cleanModel = String(model || 'gemini-2.5-flash').replace(/^models\//, '');
+  const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+  return {
+    chatUrl: `${prefix}/models/${cleanModel}:${action}`,
+    modelsUrl: `${prefix}/models`,
+  };
+}
+
+/**
+ * 提取诊断用响应头
+ * @param {Headers} headers
+ */
+function extractDiagHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  for (const [k, v] of headers.entries()) {
+    const lk = k.toLowerCase();
+    if (DIAG_HEADER_KEYS.has(lk) || lk.startsWith('x-ratelimit')) {
+      out[lk] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * HTTP 错误中文诊断提示
+ * @param {number} status
+ * @param {string} body
+ */
+function diagnoseHttpError(status, body = '') {
+  const hints = {
+    400: '请求参数不被服务端接受（常见：模型名拼写错误、max_tokens 字段不兼容或参数格式不匹配）。',
+    401: '鉴权失败：API Key 无效、已过期，或鉴权请求头格式不符合该服务商要求。',
+    403: '拒绝访问：Key 权限不足、IP/地区受限，或被 Cloudflare / WAF 拦截。',
+    404: '路径或模型不存在：请检查端点是否漏填/多填了 /v1，或该账号无权访问此模型名。',
+    429: '触发限流或余额不足：请检查账户额度、并发限制或 RPM 配额。',
+    500: '上游服务端内部错误。',
+    502: '网关错误：中转站或反向代理无法连接到上游模型服务。',
+    503: '服务暂时不可用或上游过载。',
+    504: '网关超时：模型响应过慢或中转链路超时。',
+  };
+  const base = hints[status] || `服务端返回异常状态码 HTTP ${status}。`;
+  if (/insufficient_quota|quota/i.test(body)) {
+    return `${base}（响应体提示额度不足）`;
+  }
+  return base;
+}
+
+/**
+ * 带超时控制的 fetch 封装
+ * @param {string} url
+ * @param {RequestInit} options
+ * @param {number} timeoutMs
+ */
+async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = performance.now();
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const latencyMs = Math.round(performance.now() - startedAt);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      latencyMs,
+      headers: extractDiagHeaders(res.headers),
+      text,
+      json,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 测试中转站连通性并拉取可用模型列表（支持 OpenAI / Anthropic / Gemini）
+ * @param {{ baseUrl: string, apiKey: string, providerType?: string }} entry
+ */
+export async function testConnectivityAndModels(entry) {
+  const testedAt = new Date().toISOString();
+  const protocol = resolveProtocol(entry.providerType);
+
+  let url = '';
+  const headers = {
+    Accept: 'application/json',
+    'User-Agent': 'api-key-vault/1.0',
+  };
+
+  try {
+    if (protocol === 'openai') {
+      url = normalizeOpenAiUrls(entry.baseUrl).modelsUrl;
+      if (entry.apiKey) headers.Authorization = `Bearer ${entry.apiKey}`;
+    } else if (protocol === 'anthropic') {
+      url = normalizeAnthropicUrls(entry.baseUrl).modelsUrl;
+      if (entry.apiKey) headers['x-api-key'] = entry.apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+    } else {
+      url = normalizeGeminiUrls(entry.baseUrl, 'gemini-2.5-flash', false).modelsUrl;
+      if (entry.apiKey) headers['x-goog-api-key'] = entry.apiKey;
+    }
+
+    const res = await fetchWithTimeout(url, { method: 'GET', headers }, DEFAULT_TIMEOUT_MS);
+
+    if (!res.ok) {
+      const detail = res.json?.error?.message || res.json?.message || res.text.slice(0, 180) || `HTTP ${res.status}`;
+      return {
+        models: null,
+        lastTest: {
+          ok: false,
+          protocol,
+          requestUrl: url,
+          status: res.status,
+          latencyMs: res.latencyMs,
+          modelCount: 0,
+          headers: res.headers,
+          testedAt,
+          hint: diagnoseHttpError(res.status, res.text),
+          error: `HTTP ${res.status}: ${detail}`,
+        },
+      };
+    }
+
+    let rawList = [];
+    if (Array.isArray(res.json?.data)) {
+      rawList = res.json.data;
+    } else if (Array.isArray(res.json?.models)) {
+      rawList = res.json.models;
+    } else if (Array.isArray(res.json)) {
+      rawList = res.json;
+    }
+
+    const models = [...new Set(
+      rawList
+        .map((item) => {
+          if (typeof item === 'string') return item;
+          const id = item?.id || item?.name || '';
+          return String(id).replace(/^models\//, '');
+        })
+        .map((m) => m.trim())
+        .filter(Boolean)
+    )].sort((a, b) => a.localeCompare(b));
+
+    return {
+      models,
+      lastTest: {
+        ok: true,
+        protocol,
+        requestUrl: url,
+        status: res.status,
+        latencyMs: res.latencyMs,
+        modelCount: models.length,
+        headers: res.headers,
+        testedAt,
+        hint: null,
+        error: null,
+      },
+    };
+  } catch (err) {
+    const message = err?.name === 'AbortError' ? '请求超时（15秒）' : (err?.message || '网络连接失败');
+    return {
+      models: null,
+      lastTest: {
+        ok: false,
+        protocol,
+        requestUrl: url,
+        status: 0,
+        latencyMs: null,
+        modelCount: 0,
+        headers: {},
+        testedAt,
+        hint: message,
+        error: message,
+      },
+    };
+  }
+}
+
+/**
+ * 提取流式 SSE 单个 JSON 块中的正文、思考内容与用量
+ * @param {'openai'|'anthropic'|'gemini'} protocol
+ * @param {any} obj
+ */
+function extractStreamParts(protocol, obj) {
+  if (protocol === 'openai') {
+    const usage = obj?.usage && typeof obj.usage === 'object' ? obj.usage : null;
+    const delta = obj?.choices?.[0]?.delta || {};
+    return {
+      content: String(delta.content || ''),
+      reasoning: String(delta.reasoning_content || delta.reasoning || ''),
+      usage,
+    };
+  }
+  if (protocol === 'anthropic') {
+    if (obj?.type === 'content_block_delta') {
+      const delta = obj.delta || {};
+      if (delta.type === 'thinking_delta') {
+        return { content: '', reasoning: String(delta.thinking || ''), usage: null };
+      }
+      return { content: String(delta.text || ''), reasoning: '', usage: null };
+    }
+    if (obj?.type === 'message_delta' && obj?.usage) {
+      return { content: '', reasoning: '', usage: obj.usage };
+    }
+    return { content: '', reasoning: '', usage: null };
+  }
+  if (protocol === 'gemini') {
+    const usage = obj?.usageMetadata || null;
+    const parts = obj?.candidates?.[0]?.content?.parts || [];
+    let content = '';
+    let reasoning = '';
+    for (const p of parts) {
+      if (!p?.text) continue;
+      if (p.thought) reasoning += String(p.text);
+      else content += String(p.text);
+    }
+    return { content, reasoning, usage };
+  }
+  return { content: '', reasoning: '', usage: null };
+}
+
+/**
+ * 提取非流式响应中的正文、思考内容与用量
+ * @param {'openai'|'anthropic'|'gemini'} protocol
+ * @param {any} data
+ */
+function extractNonStreamParts(protocol, data) {
+  if (protocol === 'openai') {
+    const msg = data?.choices?.[0]?.message || {};
+    return {
+      reply: String(msg.content || '').trim(),
+      reasoning: String(msg.reasoning_content || msg.reasoning || '').trim(),
+      usage: data?.usage || null,
+    };
+  }
+  if (protocol === 'anthropic') {
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    const texts = [];
+    const thoughts = [];
+    for (const b of blocks) {
+      if (b?.type === 'text') texts.push(String(b.text || ''));
+      else if (b?.type === 'thinking') thoughts.push(String(b.thinking || ''));
+    }
+    return {
+      reply: texts.join('').trim(),
+      reasoning: thoughts.join('').trim(),
+      usage: data?.usage || null,
+    };
+  }
+  if (protocol === 'gemini') {
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const texts = [];
+    const thoughts = [];
+    for (const p of parts) {
+      if (!p?.text) continue;
+      if (p.thought) thoughts.push(String(p.text));
+      else texts.push(String(p.text));
+    }
+    return {
+      reply: texts.join('').trim(),
+      reasoning: thoughts.join('').trim(),
+      usage: data?.usageMetadata || null,
+    };
+  }
+  return { reply: '', reasoning: '', usage: null };
+}
+
+/**
+ * 执行真实对话探针（支持 OpenAI / Anthropic / Gemini，支持流式测 TTFT）
+ * @param {{ baseUrl: string, apiKey: string, providerType?: string }} entry
+ * @param {{ model: string, prompt?: string, stream?: boolean, maxTokens?: number, protocol?: string }} options
+ */
+export async function executeChatProbe(entry, options = {}) {
+  const testedAt = new Date().toISOString();
+  const protocol = options.protocol ? resolveProtocol(options.protocol) : resolveProtocol(entry.providerType);
+  const model = String(options.model || '').trim();
+  const prompt = String(options.prompt || DEFAULT_PROMPT).trim() || DEFAULT_PROMPT;
+  const stream = options.stream !== false;
+  const maxTokens = Number(options.maxTokens) > 0 ? Number(options.maxTokens) : 256;
+
+  if (!model) {
+    return {
+      ok: false,
+      protocol,
+      model: '',
+      status: 0,
+      testedAt,
+      hint: '请先选择或填写要测试的模型名称。',
+      error: '缺少模型名称',
+    };
+  }
+
+  let url = '';
+  const headers = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'api-key-vault/1.0',
+  };
+  let payload = {};
+
+  try {
+    if (protocol === 'openai') {
+      url = normalizeOpenAiUrls(entry.baseUrl).chatUrl;
+      if (entry.apiKey) headers.Authorization = `Bearer ${entry.apiKey}`;
+      payload = {
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        stream,
+        max_tokens: maxTokens,
+      };
+    } else if (protocol === 'anthropic') {
+      url = normalizeAnthropicUrls(entry.baseUrl).chatUrl;
+      if (entry.apiKey) headers['x-api-key'] = entry.apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+      payload = {
+        model,
+        max_tokens: maxTokens,
+        messages: [{ role: 'user', content: prompt }],
+        stream,
+      };
+    } else {
+      url = normalizeGeminiUrls(entry.baseUrl, model, stream).chatUrl;
+      if (entry.apiKey) headers['x-goog-api-key'] = entry.apiKey;
+      payload = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: maxTokens },
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      protocol,
+      model,
+      status: 0,
+      testedAt,
+      hint: `地址解析失败：${err.message}`,
+      error: err.message,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_CHAT_TIMEOUT_MS);
+  const startedAt = performance.now();
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const diagHeaders = extractDiagHeaders(res.headers);
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+
+    if (!res.ok) {
+      const body = await res.text();
+      const latencyMs = Math.round(performance.now() - startedAt);
+      return {
+        ok: false,
+        protocol,
+        model,
+        stream,
+        requestUrl: url,
+        status: res.status,
+        latencyMs,
+        ttftMs: null,
+        headers: diagHeaders,
+        testedAt,
+        hint: diagnoseHttpError(res.status, body),
+        error: body.slice(0, 400) || `HTTP ${res.status}`,
+      };
+    }
+
+    // 流式响应解析（测量真实 TTFT 首字延迟）
+    if (stream && !contentType.includes('application/json') && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let ttftMs = null;
+      const contentChunks = [];
+      const reasoningChunks = [];
+      let usage = null;
+      let fallbackFullText = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const textChunk = decoder.decode(value, { stream: true });
+        fallbackFullText += textChunk;
+        buffer += textChunk;
+
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (dataStr === '[DONE]') continue;
+          try {
+            const obj = JSON.parse(dataStr);
+            const parts = extractStreamParts(protocol, obj);
+            if (parts.usage) usage = parts.usage;
+            if (parts.content || parts.reasoning) {
+              if (ttftMs === null) {
+                ttftMs = Math.round(performance.now() - startedAt);
+              }
+              if (parts.content) contentChunks.push(parts.content);
+              if (parts.reasoning) reasoningChunks.push(parts.reasoning);
+            }
+          } catch {
+            // 忽略非 JSON SSE 行
+          }
+        }
+      }
+
+      const latencyMs = Math.round(performance.now() - startedAt);
+
+      // 兼容中转站忽略 stream=true 直接返回整段 JSON 的情况
+      if (!contentChunks.length && !reasoningChunks.length && fallbackFullText.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(fallbackFullText);
+          const parts = extractNonStreamParts(protocol, parsed);
+          return {
+            ok: true,
+            protocol,
+            model,
+            stream: false,
+            requestUrl: url,
+            status: res.status,
+            ttftMs: null,
+            latencyMs,
+            reply: parts.reply,
+            reasoning: parts.reasoning,
+            usage: parts.usage,
+            headers: diagHeaders,
+            testedAt,
+            hint: null,
+            error: null,
+          };
+        } catch {
+          // 继续走下方返回
+        }
+      }
+
+      return {
+        ok: true,
+        protocol,
+        model,
+        stream: true,
+        requestUrl: url,
+        status: res.status,
+        ttftMs: ttftMs ?? latencyMs,
+        latencyMs,
+        reply: contentChunks.join('').trim(),
+        reasoning: reasoningChunks.join('').trim(),
+        usage,
+        headers: diagHeaders,
+        testedAt,
+        hint: null,
+        error: null,
+      };
+    }
+
+    // 非流式 JSON 响应
+    const rawText = await res.text();
+    const latencyMs = Math.round(performance.now() - startedAt);
+    let data = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return {
+        ok: false,
+        protocol,
+        model,
+        stream,
+        requestUrl: url,
+        status: res.status,
+        latencyMs,
+        ttftMs: null,
+        headers: diagHeaders,
+        testedAt,
+        hint: '接口返回了 200，但内容不是合法 JSON（可能命中了网页重定向或登录页）。',
+        error: rawText.slice(0, 300),
+      };
+    }
+
+    const parts = extractNonStreamParts(protocol, data);
+    return {
+      ok: true,
+      protocol,
+      model,
+      stream: false,
+      requestUrl: url,
+      status: res.status,
+      ttftMs: null,
+      latencyMs,
+      reply: parts.reply,
+      reasoning: parts.reasoning,
+      usage: parts.usage,
+      headers: diagHeaders,
+      testedAt,
+      hint: null,
+      error: null,
+    };
+  } catch (err) {
+    const latencyMs = Math.round(performance.now() - startedAt);
+    const message = err?.name === 'AbortError' ? '对话请求超时（30秒）' : (err?.message || '请求失败');
+    return {
+      ok: false,
+      protocol,
+      model,
+      stream,
+      requestUrl: url,
+      status: 0,
+      latencyMs,
+      ttftMs: null,
+      headers: {},
+      testedAt,
+      hint: message,
+      error: message,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 将数字安全格式化为 4 位小数的美元值
+ * @param {number} n
+ */
+function roundUsd(n) {
+  return Math.round(n * 10000) / 10000;
+}
+
+/**
+ * 格式化 YYYY-MM-DD 日期字符串
+ * @param {Date} date
+ */
+function formatDate(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * 查询中转站余额/额度（兼容 One-API / New-API / Veloera 等常见协议）
+ * @param {{ baseUrl: string, apiKey: string }} entry
+ */
+export async function queryBalance(entry) {
+  const checkedAt = new Date().toISOString();
+  try {
+    const { clean, origin, pathname } = parseBaseUrl(entry.baseUrl);
+    const headers = {
+      Authorization: `Bearer ${entry.apiKey}`,
+      Accept: 'application/json',
+      'User-Agent': 'api-key-vault/1.0',
+    };
+
+    // 1. 优先尝试 New-API / One-API 令牌余额接口 (/api/usage/token)
+    const tokenUsageUrl = `${origin}/api/usage/token`;
+    try {
+      const tokenRes = await fetchWithTimeout(tokenUsageUrl, { method: 'GET', headers }, 8000);
+      if (tokenRes.ok && tokenRes.json) {
+        const d = tokenRes.json.data || tokenRes.json;
+        const hasFields =
+          d &&
+          (typeof d.total_granted === 'number' ||
+            typeof d.total_available === 'number' ||
+            typeof d.total_used === 'number' ||
+            typeof d.unlimited_quota === 'boolean');
+
+        if (hasFields) {
+          const maxVal = Math.max(
+            Number(d.total_granted || 0),
+            Number(d.total_available || 0),
+            Number(d.total_used || 0)
+          );
+          const divisor = maxVal > 10000 ? 500000 : 1;
+          const unlimited = Boolean(d.unlimited_quota);
+          const totalUsd = unlimited ? null : roundUsd(Number(d.total_granted || 0) / divisor);
+          const usedUsd = roundUsd(Number(d.total_used || 0) / divisor);
+          const remainingUsd = unlimited
+            ? null
+            : d.total_available !== undefined
+              ? roundUsd(Number(d.total_available) / divisor)
+              : roundUsd(Math.max(0, (totalUsd || 0) - usedUsd));
+
+          return {
+            ok: true,
+            unlimited,
+            totalUsd,
+            usedUsd,
+            remainingUsd,
+            expiresAt: d.expires_at && Number(d.expires_at) > 0
+              ? new Date(Number(d.expires_at) * 1000).toISOString().slice(0, 10)
+              : null,
+            source: '/api/usage/token',
+            checkedAt,
+            error: null,
+          };
+        }
+      }
+    } catch {
+      // 回退到 OpenAI 兼容账单接口
+    }
+
+    // 2. 回退尝试 OpenAI / One-API 标准账单接口 (/v1/dashboard/billing/subscription & usage)
+    const apiBase = /\/v\d+$/i.test(pathname) ? clean : `${origin}/v1`;
+    const subUrl = `${apiBase}/dashboard/billing/subscription`;
+    const subRes = await fetchWithTimeout(subUrl, { method: 'GET', headers }, 10000);
+
+    if (subRes.ok && subRes.json && (typeof subRes.json.hard_limit_usd === 'number' || typeof subRes.json.system_hard_limit_usd === 'number')) {
+      const totalUsd = roundUsd(
+        Number(subRes.json.hard_limit_usd ?? subRes.json.system_hard_limit_usd ?? 0)
+      );
+
+      const endDate = new Date();
+      endDate.setDate(endDate.getDate() + 1);
+      const startDate = new Date();
+      startDate.setDate(startDate.getDate() - 99);
+
+      const usageUrl = `${apiBase}/dashboard/billing/usage?start_date=${formatDate(startDate)}&end_date=${formatDate(endDate)}`;
+      let usedUsd = null;
+      try {
+        const usageRes = await fetchWithTimeout(usageUrl, { method: 'GET', headers }, 10000);
+        if (usageRes.ok && usageRes.json && typeof usageRes.json.total_usage === 'number') {
+          usedUsd = roundUsd(usageRes.json.total_usage / 100);
+        }
+      } catch {
+        // 用量接口失败时仍返回总额度
+      }
+
+      const remainingUsd = usedUsd !== null ? roundUsd(Math.max(0, totalUsd - usedUsd)) : null;
+      const accessUntil = subRes.json.access_until && Number(subRes.json.access_until) > 0
+        ? new Date(Number(subRes.json.access_until) * 1000).toISOString().slice(0, 10)
+        : null;
+
+      return {
+        ok: true,
+        unlimited: totalUsd >= 100000000,
+        totalUsd: totalUsd >= 100000000 ? null : totalUsd,
+        usedUsd,
+        remainingUsd: totalUsd >= 100000000 ? null : remainingUsd,
+        expiresAt: accessUntil,
+        source: '/v1/dashboard/billing/*',
+        checkedAt,
+        error: null,
+      };
+    }
+
+    const errMsg = subRes.json?.error?.message || subRes.json?.message || `HTTP ${subRes.status}`;
+    return {
+      ok: false,
+      unlimited: false,
+      totalUsd: null,
+      usedUsd: null,
+      remainingUsd: null,
+      source: null,
+      checkedAt,
+      error: `该站点未开放 Key 余额查询接口（${errMsg}）`,
+    };
+  } catch (err) {
+    const message = err?.name === 'AbortError' ? '余额查询超时' : (err?.message || '余额查询失败');
+    return {
+      ok: false,
+      unlimited: false,
+      totalUsd: null,
+      usedUsd: null,
+      remainingUsd: null,
+      source: null,
+      checkedAt,
+      error: message,
+    };
+  }
+}

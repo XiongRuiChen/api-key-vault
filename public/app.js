@@ -1,0 +1,1836 @@
+(() => {
+  const TOKEN_KEY = 'api_key_vault_session_token';
+  const THEME_KEY = 'api_key_vault_theme';
+  const VIEW_KEY = 'api_key_vault_view';
+  const THEME_COLORS = {
+    obsidian: '#0e0f22',
+    porcelain: '#f4eade',
+    gpt: '#181d1b',
+    aurora: '#062428',
+  };
+  const ALL = '全部';
+  const PINNED = '已置顶';
+  const DEFAULT_GROUP = '默认';
+  const NO_BACKDROP_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'backup-modal', 'group-modal', 'merge-modal']);
+  const NO_ESC_CLOSE_MODALS = new Set(['entry-modal', 'password-modal']);
+
+  const state = {
+    initialized: false,
+    token: sessionStorage.getItem(TOKEN_KEY) || '',
+    entries: [],
+    groups: [],
+    search: '',
+    group: ALL,
+    tag: '',
+    sort: 'pinned-updated',
+    view: localStorage.getItem(VIEW_KEY) === 'cards' ? 'cards' : 'grouped',
+    expandedSiteIds: new Set(),
+    expandedInitialized: false,
+    inlineAddSiteIds: new Set(),
+    revealedIds: new Set(),
+    activeKeyByEntryId: new Map(),
+    busyIds: new Set(),
+    busyKeyIds: new Set(),
+    activeModelsEntryId: null,
+    groupModalTargetSelect: false,
+    idleMinutes: 15,
+    minPasswordLength: 8,
+    lastTouchAt: 0,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const ic = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+  // ---------------- 自定义磨砂下拉框 ----------------
+  const selectWidgets = new WeakMap();
+  let activeSelectEl = null;
+
+  function closeAllSelects() {
+    if (!activeSelectEl) return;
+    const widget = selectWidgets.get(activeSelectEl);
+    if (widget) {
+      widget.menu.classList.remove('open');
+      widget.menu.classList.add('hidden');
+      widget.trigger.classList.remove('open');
+      widget.trigger.setAttribute('aria-expanded', 'false');
+    }
+    activeSelectEl = null;
+  }
+
+  function positionSelectMenu(trigger, menu) {
+    const tRect = trigger.getBoundingClientRect();
+    menu.classList.remove('hidden');
+    menu.style.visibility = 'hidden';
+    menu.style.top = '0px';
+    menu.style.left = '0px';
+
+    const minW = Math.max(tRect.width, 168);
+    menu.style.minWidth = `${minW}px`;
+    menu.style.maxWidth = `${Math.min(360, window.innerWidth - 16)}px`;
+
+    const menuHeight = Math.min(menu.scrollHeight || 200, 264);
+    const menuWidth = Math.max(minW, menu.offsetWidth);
+    const spaceBelow = window.innerHeight - tRect.bottom - 10;
+    const spaceAbove = tRect.top - 10;
+
+    let placement = 'bottom';
+    let top = tRect.bottom + 6;
+    if (spaceBelow < menuHeight && spaceAbove > spaceBelow) {
+      placement = 'top';
+      top = Math.max(8, tRect.top - menuHeight - 6);
+    } else {
+      top = Math.min(top, Math.max(8, window.innerHeight - menuHeight - 8));
+    }
+    const left = Math.min(Math.max(8, tRect.left), Math.max(8, window.innerWidth - menuWidth - 8));
+
+    menu.dataset.placement = placement;
+    menu.style.top = `${top}px`;
+    menu.style.left = `${left}px`;
+    menu.style.visibility = '';
+    requestAnimationFrame(() => {
+      if (activeSelectEl) menu.classList.add('open');
+    });
+  }
+
+  function syncSelectOptions(selectEl, widget) {
+    const { trigger, menu, labelEl } = widget;
+    const opts = Array.from(selectEl.options);
+    const selected = opts.find((o) => o.value === selectEl.value) || opts[0];
+    labelEl.textContent = selected ? selected.textContent : '';
+    trigger.disabled = selectEl.disabled;
+
+    menu.innerHTML = opts
+      .map((opt) => {
+        const isSel = opt.value === selectEl.value;
+        return `<button type="button" class="glass-select-option ${isSel ? 'is-selected' : ''}" role="option" aria-selected="${isSel}" data-value="${esc(opt.value)}" ${opt.disabled ? 'disabled' : ''}>
+          <span class="glass-select-option-text">${esc(opt.textContent)}</span>
+          ${ic('check', 'glass-select-check')}
+        </button>`;
+      })
+      .join('');
+  }
+
+  function openSelectMenu(selectEl) {
+    const widget = selectWidgets.get(selectEl);
+    if (!widget || selectEl.disabled) return;
+    if (activeSelectEl === selectEl) {
+      closeAllSelects();
+      return;
+    }
+    closeAllSelects();
+    syncSelectOptions(selectEl, widget);
+    activeSelectEl = selectEl;
+    widget.trigger.classList.add('open');
+    widget.trigger.setAttribute('aria-expanded', 'true');
+    positionSelectMenu(widget.trigger, widget.menu);
+  }
+
+  function enhanceOneSelect(selectEl) {
+    if (!selectEl || selectWidgets.has(selectEl)) return;
+    selectEl.classList.add('glass-select-native');
+    selectEl.tabIndex = -1;
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'glass-select-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (selectEl.id) trigger.dataset.forSelect = selectEl.id;
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'glass-select-label';
+    trigger.appendChild(labelEl);
+    trigger.insertAdjacentHTML('beforeend', ic('chevron-down', 'glass-select-chevron'));
+
+    selectEl.insertAdjacentElement('afterend', trigger);
+
+    const menu = document.createElement('div');
+    menu.className = 'glass-select-menu hidden';
+    menu.setAttribute('role', 'listbox');
+    document.body.appendChild(menu);
+
+    const widget = { trigger, menu, labelEl };
+    selectWidgets.set(selectEl, widget);
+    syncSelectOptions(selectEl, widget);
+
+    trigger.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openSelectMenu(selectEl);
+    });
+
+    trigger.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openSelectMenu(selectEl);
+      }
+    });
+
+    menu.addEventListener('click', (e) => {
+      const optBtn = e.target.closest('.glass-select-option');
+      if (!optBtn || optBtn.disabled) return;
+      const val = optBtn.dataset.value;
+      const changed = selectEl.value !== val;
+      selectEl.value = val;
+      syncSelectOptions(selectEl, widget);
+      closeAllSelects();
+      trigger.focus();
+      if (changed) selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  function refreshSelect(selectEl) {
+    if (!selectEl) return;
+    if (!selectWidgets.has(selectEl)) enhanceOneSelect(selectEl);
+    const widget = selectWidgets.get(selectEl);
+    if (widget) syncSelectOptions(selectEl, widget);
+  }
+
+  function enhanceSelects(root = document) {
+    root.querySelectorAll('select').forEach((sel) => enhanceOneSelect(sel));
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    if (!activeSelectEl) return;
+    const widget = selectWidgets.get(activeSelectEl);
+    if (!widget) return;
+    if (widget.trigger.contains(e.target) || widget.menu.contains(e.target)) return;
+    closeAllSelects();
+  });
+
+  window.addEventListener('resize', closeAllSelects);
+  document.addEventListener('scroll', (e) => {
+    if (!activeSelectEl) return;
+    const widget = selectWidgets.get(activeSelectEl);
+    if (widget && widget.menu.contains(e.target)) return;
+    closeAllSelects();
+  }, true);
+
+  // ---------------- 工具函数 ----------------
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // 仅放行 http/https 链接，防止 javascript: 等协议注入
+  function safeUrl(raw) {
+    try {
+      const u = new URL(String(raw || ''));
+      return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function maskKey(key) {
+    const s = String(key || '');
+    if (s.length <= 10) return '••••••••';
+    return `${s.slice(0, 6)}••••••••${s.slice(-4)}`;
+  }
+
+  function hueOf(text) {
+    let h = 0;
+    for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) % 360;
+    return h;
+  }
+
+  function initialOf(name) {
+    const s = String(name || '?').trim();
+    return s ? Array.from(s)[0].toUpperCase() : '?';
+  }
+
+  function providerLabel(type) {
+    const map = {
+      'new-api': 'New-API',
+      openai: 'OpenAI',
+      anthropic: 'Anthropic',
+      gemini: 'Gemini',
+      custom: '自定义',
+    };
+    return map[type] || type || 'OpenAI';
+  }
+
+  function protocolFromProvider(type) {
+    if (type === 'anthropic') return 'anthropic';
+    if (type === 'gemini') return 'gemini';
+    return 'openai';
+  }
+
+  function expiryBadge(expiresAt) {
+    if (!expiresAt) return '';
+    const end = new Date(`${expiresAt}T23:59:59`);
+    if (Number.isNaN(end.getTime())) return '';
+    const days = Math.ceil((end - Date.now()) / 86400000);
+    if (days < 0) return `<span class="badge badge-err">已过期</span>`;
+    if (days <= 7) return `<span class="badge badge-warn">${days} 天后到期</span>`;
+    return `<span class="badge">${esc(expiresAt)} 到期</span>`;
+  }
+
+  // ---------------- 主题 ----------------
+  function applyTheme(theme) {
+    const target = THEME_COLORS[theme] ? theme : 'obsidian';
+    document.documentElement.setAttribute('data-theme', target);
+    localStorage.setItem(THEME_KEY, target);
+    // 重建 theme-color 标签以触发 Edge/Chrome 标题栏实时重绘
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = THEME_COLORS[target];
+    document.head.appendChild(meta);
+    document.querySelectorAll('.theme-swatch').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.themeVal === target);
+    });
+    // 通知桌面启动器同步原生标题栏主题色
+    fetch('/api/ui/theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Vault-Client': '1' },
+      body: JSON.stringify({ theme: target }),
+    }).catch(() => {});
+  }
+
+  // ---------------- Toast ----------------
+  function showToast(message, type = 'ok') {
+    const box = $('toast-container');
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    box.appendChild(el);
+    setTimeout(() => {
+      el.classList.add('leaving');
+      setTimeout(() => el.remove(), 260);
+    }, 3200);
+  }
+
+  async function copyText(text, label = '内容') {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    showToast(`已复制${label}`);
+  }
+
+  // ---------------- API ----------------
+  const NO_LOCK_REDIRECT = new Set(['/api/status', '/api/unlock', '/api/setup', '/api/password']);
+
+  async function api(path, options = {}) {
+    // X-Vault-Client 用于服务端区分同源前端与跨站请求
+    const headers = { 'X-Vault-Client': '1', ...(options.headers || {}) };
+    if (state.token) headers['X-Vault-Token'] = state.token;
+    let body = options.body;
+    if (body !== undefined && typeof body !== 'string') {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+
+    const res = await fetch(path, { ...options, headers, body });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (res.status === 401 && !NO_LOCK_REDIRECT.has(path)) {
+      handleLocked('会话已失效，请重新解锁');
+      throw new Error(data.error || '会话已锁定');
+    }
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `请求失败 (${res.status})`);
+    }
+    return data;
+  }
+
+  // ---------------- 认证流转 ----------------
+  async function bootstrap() {
+    applyTheme(localStorage.getItem(THEME_KEY) || 'obsidian');
+    try {
+      const status = await api('/api/status');
+      state.initialized = status.initialized;
+      state.idleMinutes = status.idleMinutes ?? 15;
+      state.minPasswordLength = status.minPasswordLength ?? 8;
+      updateIdleHint();
+      if (status.unlocked) {
+        showMain();
+        await loadEntries();
+      } else {
+        showAuthScreen();
+      }
+    } catch (err) {
+      $('auth-desc').textContent = `无法连接本地服务：${err.message}`;
+    }
+  }
+
+  function updateIdleHint() {
+    const hint = $('idle-hint');
+    hint.querySelector('span').textContent =
+      state.idleMinutes > 0 ? `闲置 ${state.idleMinutes} 分钟自动上锁` : '已关闭闲置自动上锁';
+    $('pwd-new-label').textContent = `新主密码（至少 ${state.minPasswordLength} 位）`;
+  }
+
+  function showAuthScreen() {
+    $('main-screen').classList.add('hidden');
+    $('auth-screen').classList.remove('hidden');
+    document.body.classList.remove('sidebar-open');
+    $('auth-error').classList.add('hidden');
+    $('auth-password').value = '';
+    $('auth-password-confirm').value = '';
+
+    if (state.initialized) {
+      $('auth-title').textContent = '欢迎回来';
+      $('auth-desc').textContent = '保险库已加密锁定，输入主密码解锁。';
+      $('auth-confirm-wrap').classList.add('hidden');
+      $('auth-submit').textContent = '解锁保险库';
+      $('auth-password').placeholder = '请输入主密码';
+    } else {
+      $('auth-title').textContent = '创建加密保险库';
+      $('auth-desc').textContent = '首次使用请设置主密码，所有 API Key 都会加密后保存在本机。主密码无法找回，请牢记。';
+      $('auth-confirm-wrap').classList.remove('hidden');
+      $('auth-submit').textContent = '创建并进入';
+      $('auth-password').placeholder = `至少 ${state.minPasswordLength} 位`;
+    }
+    setTimeout(() => $('auth-password').focus(), 50);
+  }
+
+  function showMain() {
+    $('auth-screen').classList.add('hidden');
+    $('main-screen').classList.remove('hidden');
+  }
+
+  function handleLocked(message) {
+    const wasUnlocked = !$('main-screen').classList.contains('hidden');
+    state.token = '';
+    state.entries = [];
+    state.groups = [];
+    state.expandedSiteIds.clear();
+    state.expandedInitialized = false;
+    state.inlineAddSiteIds.clear();
+    state.revealedIds.clear();
+    state.activeKeyByEntryId.clear();
+    state.busyIds.clear();
+    state.busyKeyIds.clear();
+    closeAllSelects();
+    sessionStorage.removeItem(TOKEN_KEY);
+    document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+    showAuthScreen();
+    if (wasUnlocked && message) showToast(message, 'err');
+  }
+
+  async function loadEntries() {
+    const res = await api('/api/entries');
+    state.entries = res.entries || [];
+    state.groups = Array.isArray(res.groups) ? res.groups : [];
+    if (!state.expandedInitialized) {
+      state.expandedSiteIds.clear();
+      if (state.entries.length > 0 && state.entries.length <= 3) {
+        state.entries.forEach((e) => state.expandedSiteIds.add(e.id));
+      }
+      state.expandedInitialized = true;
+    }
+    renderAll();
+  }
+
+  // 与服务端同步锁定状态（闲置超时由服务端判定）
+  async function syncLockState() {
+    if ($('main-screen').classList.contains('hidden') || !state.token) return;
+    try {
+      const status = await api('/api/status');
+      if (!status.unlocked) handleLocked('闲置超时，保险库已自动上锁');
+    } catch {
+      // 服务不可达时不打断用户
+    }
+  }
+
+  // 用户有交互时续期会话（节流 60 秒）
+  function touchSession() {
+    if ($('main-screen').classList.contains('hidden') || !state.token) return;
+    const now = Date.now();
+    if (now - state.lastTouchAt < 60 * 1000) return;
+    state.lastTouchAt = now;
+    api('/api/session/touch', { method: 'POST' }).catch(() => {});
+  }
+
+  // ---------------- 筛选与排序 ----------------
+  function getFilteredEntries() {
+    const kw = state.search.trim().toLowerCase();
+    const list = state.entries.filter((item) => {
+      if (state.group === PINNED && !item.pinned) return false;
+      if (state.group !== ALL && state.group !== PINNED && (item.group || '默认') !== state.group) return false;
+      if (state.tag && !(item.tags || []).includes(state.tag)) return false;
+      if (!kw) return true;
+      const hay = [item.name, item.baseUrl, item.group, item.priceNote, item.notes, ...(item.tags || []), ...(item.models || [])]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(kw);
+    });
+
+    const sorted = [...list];
+    if (state.sort === 'latency') {
+      const lat = (e) => (e.lastTest?.ok ? e.lastTest.latencyMs ?? 1e9 : 1e9);
+      sorted.sort((a, b) => lat(a) - lat(b));
+    } else if (state.sort === 'balance') {
+      const bal = (e) => (e.lastBalance?.ok ? (e.lastBalance.unlimited ? 1e9 : e.lastBalance.remainingUsd ?? -1) : -1);
+      sorted.sort((a, b) => bal(b) - bal(a));
+    } else if (state.sort === 'name') {
+      sorted.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    } else {
+      sorted.sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+    }
+    return sorted;
+  }
+
+  // ---------------- 渲染：侧边栏 ----------------
+  function navItem({ label, count, icon, active, attrs }) {
+    return `<button type="button" class="nav-item ${active ? 'active' : ''}" ${attrs}>
+      ${ic(icon)}<span class="nav-label">${esc(label)}</span><span class="nav-count">${count}</span>
+    </button>`;
+  }
+
+  function groupNavItem({ label, count, active }) {
+    if (label === DEFAULT_GROUP) {
+      return navItem({ label, count, icon: 'folder', active, attrs: `data-group="${esc(label)}"` });
+    }
+    return `<div class="nav-group-item ${active ? 'active' : ''}">
+      <button type="button" class="nav-item ${active ? 'active' : ''}" data-group="${esc(label)}">
+        ${ic('folder')}<span class="nav-label">${esc(label)}</span><span class="nav-count">${count}</span>
+      </button>
+      <div class="nav-group-actions">
+        <button type="button" class="nav-action-btn" data-rename-group="${esc(label)}" title="重命名分组" aria-label="重命名分组">${ic('pencil')}</button>
+        <button type="button" class="nav-action-btn danger" data-delete-group="${esc(label)}" title="删除分组" aria-label="删除分组">${ic('trash')}</button>
+      </div>
+    </div>`;
+  }
+
+  function getGroupSelectOptions(extra = '') {
+    const set = new Set();
+    for (const g of state.groups) {
+      const name = String(g || '').trim();
+      if (name && name !== ALL && name !== PINNED && name !== DEFAULT_GROUP) set.add(name);
+    }
+    for (const e of state.entries) {
+      const name = String(e.group || '').trim();
+      if (name && name !== ALL && name !== PINNED && name !== DEFAULT_GROUP) set.add(name);
+    }
+    if (extra && extra !== ALL && extra !== PINNED && extra !== DEFAULT_GROUP) set.add(extra);
+    set.add(DEFAULT_GROUP);
+    return Array.from(set);
+  }
+
+  function populateGroupSelect(selectedValue = '') {
+    const sel = $('entry-group');
+    if (!sel) return;
+    const options = getGroupSelectOptions(selectedValue);
+    sel.innerHTML = options.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+    const target = selectedValue && options.includes(selectedValue) ? selectedValue : options[0] || DEFAULT_GROUP;
+    sel.value = target;
+    refreshSelect(sel);
+  }
+
+  function renderSidebar() {
+    const groupCounts = new Map();
+    const tagCounts = new Map();
+    for (const e of state.entries) {
+      const g = e.group || DEFAULT_GROUP;
+      groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+      for (const t of e.tags || []) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+    }
+
+    $('nav-main').innerHTML =
+      navItem({ label: '全部中转站', count: state.entries.length, icon: 'layers', active: state.group === ALL, attrs: `data-group="${ALL}"` }) +
+      navItem({ label: '已置顶', count: state.entries.filter((e) => e.pinned).length, icon: 'star', active: state.group === PINNED, attrs: `data-group="${PINNED}"` });
+
+    const orderedGroups = [];
+    const seenGroups = new Set();
+    for (const g of state.groups) {
+      const name = String(g || '').trim();
+      if (!name || name === ALL || name === PINNED || seenGroups.has(name)) continue;
+      seenGroups.add(name);
+      orderedGroups.push(name);
+    }
+    for (const g of Array.from(groupCounts.keys()).sort((a, b) => groupCounts.get(b) - groupCounts.get(a))) {
+      if (g === ALL || g === PINNED || seenGroups.has(g)) continue;
+      seenGroups.add(g);
+      orderedGroups.push(g);
+    }
+
+    // 若当前分组已不存在（例如被删除），回到全部
+    if (state.group !== ALL && state.group !== PINNED && !seenGroups.has(state.group)) {
+      state.group = ALL;
+      $('nav-main').innerHTML =
+        navItem({ label: '全部中转站', count: state.entries.length, icon: 'layers', active: true, attrs: `data-group="${ALL}"` }) +
+        navItem({ label: '已置顶', count: state.entries.filter((e) => e.pinned).length, icon: 'star', active: false, attrs: `data-group="${PINNED}"` });
+    }
+
+    $('nav-groups').innerHTML = orderedGroups.length
+      ? orderedGroups.map((g) => groupNavItem({ label: g, count: groupCounts.get(g) || 0, active: state.group === g })).join('')
+      : `<div class="nav-empty">暂无分组</div>`;
+
+    const tagSection = $('nav-tags-section');
+    if (tagCounts.size === 0) {
+      tagSection.classList.add('hidden');
+      state.tag = '';
+    } else {
+      tagSection.classList.remove('hidden');
+      if (state.tag && !tagCounts.has(state.tag)) state.tag = '';
+      const tags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1]);
+      $('nav-tags').innerHTML = tags
+        .map(([t, c]) => `<button type="button" class="tag-pill ${state.tag === t ? 'active' : ''}" data-tag="${esc(t)}">#${esc(t)}<small>${c}</small></button>`)
+        .join('');
+    }
+    $('tag-clear').classList.toggle('hidden', !state.tag);
+
+    if (!$('entry-modal').classList.contains('hidden')) {
+      populateGroupSelect($('entry-group').value);
+    }
+  }
+
+  // ---------------- 渲染：统计与标题 ----------------
+  function renderStats() {
+    const entries = state.entries;
+    let balanceSum = 0;
+    let balanceSites = 0;
+    const allModels = new Set();
+    for (const e of entries) {
+      if (e.lastBalance?.ok) {
+        balanceSites += 1;
+        if (!e.lastBalance.unlimited && typeof e.lastBalance.remainingUsd === 'number') balanceSum += e.lastBalance.remainingUsd;
+      }
+      for (const m of e.models || []) allModels.add(m);
+    }
+    $('stat-total').textContent = String(entries.length);
+    $('stat-pinned').textContent = `${entries.filter((e) => e.pinned).length} 个已置顶`;
+    $('stat-healthy').textContent = String(entries.filter((e) => e.lastTest?.ok).length);
+    $('stat-tested').textContent = `${entries.filter((e) => e.lastTest).length} 个已检测`;
+    $('stat-balance').textContent = `$${balanceSum.toFixed(2)}`;
+    $('stat-balance-sub').textContent = `${balanceSites} 个站点已查到额度`;
+    $('stat-models').textContent = String(allModels.size);
+  }
+
+  function renderHeading(count) {
+    const base = state.group === ALL ? '全部中转站' : state.group;
+    $('page-title').textContent = state.tag ? `${base} · #${state.tag}` : base;
+    $('page-sub').textContent = state.search.trim() ? `搜索到 ${count} 个中转站` : `${count} 个中转站`;
+  }
+
+  // ---------------- 多 Key 辅助 ----------------
+  function getEntryKeys(entry) {
+    if (Array.isArray(entry?.keys) && entry.keys.length > 0) {
+      return entry.keys.map((k, idx) => ({
+        id: k.id || `k_${idx}`,
+        label: k.label || (idx === 0 ? '主力' : `Key ${idx + 1}`),
+        key: k.key || '',
+        note: k.note || '',
+        lastBalance: k.lastBalance || null,
+      }));
+    }
+    return [{
+      id: 'default',
+      label: '默认',
+      key: entry?.apiKey || '',
+      note: '',
+      lastBalance: entry?.lastBalance || null,
+    }];
+  }
+
+  function getActiveKeyObj(entry) {
+    const keys = getEntryKeys(entry);
+    const activeId = state.activeKeyByEntryId.get(entry.id);
+    return keys.find((k) => k.id === activeId) || keys[0];
+  }
+
+  // ---------------- 渲染：卡片 ----------------
+  function testChip(entry) {
+    const t = entry.lastTest;
+    const modelCount = (entry.models || []).length;
+    if (!t) return `<span class="metric-chip"><span class="dot"></span>未测速</span>`;
+    if (t.ok) {
+      return `<span class="metric-chip clickable" data-action="models" data-id="${esc(entry.id)}" title="查看可用模型">
+        <span class="dot dot-ok"></span>${t.latencyMs}ms · ${modelCount} 模型</span>`;
+    }
+    return `<span class="metric-chip" title="${esc(t.hint || t.error || '')}"><span class="dot dot-err"></span>连接失败 ${t.status || ''}</span>`;
+  }
+
+  function balanceChip(entry, activeKey = null) {
+    const keys = getEntryKeys(entry);
+    const b = (keys.length > 1 && activeKey?.lastBalance) ? activeKey.lastBalance : entry.lastBalance;
+    if (!b) return `<span class="metric-chip"><span class="dot"></span>余额未查</span>`;
+    if (!b.ok) return `<span class="metric-chip" title="${esc(b.error || '')}"><span class="dot dot-warn"></span>余额不可查</span>`;
+    if (b.unlimited) return `<span class="metric-chip"><span class="dot dot-ok"></span>无限额度</span>`;
+    const rem = typeof b.remainingUsd === 'number' ? `$${b.remainingUsd.toFixed(2)}` : '未知';
+    const tot = typeof b.totalUsd === 'number' ? ` / $${b.totalUsd.toFixed(2)}` : '';
+    return `<span class="metric-chip" title="已用 ${b.usedUsd ?? '-'} USD"><span class="dot dot-ok"></span>${rem}${tot}</span>`;
+  }
+
+  function pingChip(entry) {
+    const p = entry.lastPing;
+    if (!p) return '';
+    if (p.ok) {
+      const ttft = p.ttftMs != null ? `TTFT ${p.ttftMs}ms · ` : '';
+      return `<span class="metric-chip clickable" data-action="ping" data-id="${esc(entry.id)}" title="${esc(p.model)}：${esc(p.reply || '')}">
+        <span class="dot dot-ok"></span>${ttft}${p.latencyMs}ms</span>`;
+    }
+    return `<span class="metric-chip clickable" data-action="ping" data-id="${esc(entry.id)}" title="${esc(p.hint || p.error || '')}">
+      <span class="dot dot-err"></span>探针异常</span>`;
+  }
+
+  function cardHtml(entry, index) {
+    const id = esc(entry.id);
+    const keys = getEntryKeys(entry);
+    const activeKey = getActiveKeyObj(entry);
+    const busy = state.busyIds.has(entry.id);
+    const status = entry.lastTest ? (entry.lastTest.ok ? 'st-ok' : 'st-err') : '';
+    const site = safeUrl(entry.siteUrl);
+    const tags = entry.tags || [];
+
+    let keysHtml = '';
+    if (keys.length <= 1) {
+      const k = keys[0];
+      const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
+      keysHtml = `
+        <div class="kv-row">
+          <span class="kv-label">KEY</span>
+          <span class="kv-val">${esc(revealed ? k.key : maskKey(k.key))}</span>
+          <button type="button" class="icon-btn" data-action="toggle-key" data-id="${id}" data-key-id="${esc(k.id)}" title="${revealed ? '隐藏' : '显示明文'}">${ic(revealed ? 'eye-off' : 'eye')}</button>
+          <button type="button" class="icon-btn" data-action="copy-key" data-id="${id}" data-key-id="${esc(k.id)}" title="复制 API Key">${ic('copy')}</button>
+        </div>`;
+    } else {
+      keysHtml = keys
+        .map((k) => {
+          const isActive = k.id === activeKey.id;
+          const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
+          const bal = k.lastBalance;
+          let balBadge = '';
+          if (bal) {
+            if (bal.ok) {
+              const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? `$${bal.remainingUsd.toFixed(2)}` : '已查');
+              balBadge = `<span class="key-bal-badge" title="此 Key 剩余额度">${esc(txt)}</span>`;
+            } else {
+              balBadge = `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
+            }
+          }
+          return `
+            <div class="kv-row kv-key-row ${isActive ? 'is-active' : ''}">
+              <button type="button" class="key-select-badge ${isActive ? 'active' : ''}" data-action="select-key" data-id="${id}" data-key-id="${esc(k.id)}" title="点击选中此 Key 进行测速/探针/查余额">${esc(k.label || 'Key')}</button>
+              <span class="kv-val">${esc(revealed ? k.key : maskKey(k.key))}</span>
+              ${balBadge}
+              <button type="button" class="icon-btn" data-action="toggle-key" data-id="${id}" data-key-id="${esc(k.id)}" title="${revealed ? '隐藏' : '显示明文'}">${ic(revealed ? 'eye-off' : 'eye')}</button>
+              <button type="button" class="icon-btn" data-action="copy-key" data-id="${id}" data-key-id="${esc(k.id)}" title="复制此 Key">${ic('copy')}</button>
+            </div>`;
+        })
+        .join('');
+    }
+
+    return `
+    <article class="glass entry-card ${status} ${entry.pinned ? 'pinned' : ''}" style="animation-delay:${Math.min(index, 12) * 30}ms">
+      <div class="card-head">
+        <div class="avatar" style="--h:${hueOf(entry.name)}">${esc(initialOf(entry.name))}</div>
+        <div class="card-title-wrap">
+          <div class="card-name" title="${esc(entry.name)}">${esc(entry.name)}</div>
+          <div class="card-sub">
+            <span class="badge badge-accent">${esc(providerLabel(entry.providerType))}</span>
+            <span class="badge">${esc(entry.group || DEFAULT_GROUP)}</span>
+            ${entry.priceNote ? `<span class="badge">${esc(entry.priceNote)}</span>` : ''}
+            ${expiryBadge(entry.expiresAt)}
+          </div>
+        </div>
+        <button type="button" class="icon-btn pin-btn ${entry.pinned ? 'active' : ''}" data-action="pin" data-id="${id}" title="${entry.pinned ? '取消置顶' : '置顶'}">${ic('star')}</button>
+      </div>
+
+      <div class="kv-box">
+        <div class="kv-row">
+          <span class="kv-label">URL</span>
+          <span class="kv-val" title="${esc(entry.baseUrl)}">${esc(entry.baseUrl)}</span>
+          <button type="button" class="icon-btn" data-action="copy-url" data-id="${id}" title="复制 Base URL">${ic('copy')}</button>
+        </div>
+        ${keysHtml}
+      </div>
+
+      <div class="metrics-row">${testChip(entry)}${balanceChip(entry, activeKey)}${pingChip(entry)}</div>
+
+      ${tags.length ? `<div class="card-tags">${tags.map((t) => `<button type="button" class="tag-chip" data-tag-click="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+      ${entry.notes ? `<div class="card-notes">${esc(entry.notes)}</div>` : ''}
+
+      <div class="card-actions">
+        <div class="action-main">
+          <button type="button" class="btn btn-sm btn-glass" data-action="test" data-id="${id}" ${busy ? 'disabled' : ''}>${ic(busy ? 'activity' : 'zap', busy ? 'spin' : '')}${busy ? '检测中' : '测速'}</button>
+          <button type="button" class="btn btn-sm btn-glass" data-action="ping" data-id="${id}">${ic('message')}探针</button>
+          <button type="button" class="btn btn-sm btn-glass" data-action="balance" data-id="${id}" ${busy ? 'disabled' : ''}>${ic('wallet')}余额</button>
+        </div>
+        <div class="action-icons">
+          <button type="button" class="icon-btn" data-action="env" data-id="${id}" title="复制环境变量">${ic('terminal')}</button>
+          ${site ? `<a class="icon-btn" href="${esc(site)}" target="_blank" rel="noopener noreferrer" title="打开控制台">${ic('external')}</a>` : ''}
+          <button type="button" class="icon-btn" data-action="clone" data-id="${id}" title="克隆（同站点新 Key）">${ic('duplicate')}</button>
+          <button type="button" class="icon-btn" data-action="edit" data-id="${id}" title="编辑">${ic('pencil')}</button>
+          <button type="button" class="icon-btn danger" data-action="delete" data-id="${id}" title="删除">${ic('trash')}</button>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function syncViewSwitcher() {
+    document.querySelectorAll('#view-switcher .view-btn').forEach((btn) => {
+      const active = btn.dataset.view === state.view;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function setView(view) {
+    state.view = view === 'cards' ? 'cards' : 'grouped';
+    localStorage.setItem(VIEW_KEY, state.view);
+    syncViewSwitcher();
+    renderCards();
+  }
+
+  function keyBalanceBadgeHtml(bal) {
+    if (!bal) return '';
+    if (bal.ok) {
+      const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? `$${bal.remainingUsd.toFixed(2)}` : '已查');
+      return `<span class="key-bal-badge" title="此 Key 剩余额度">${esc(txt)}</span>`;
+    }
+    return `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
+  }
+
+  function siteAccordionHtml(entry, index) {
+    const id = esc(entry.id);
+    const keys = getEntryKeys(entry);
+    const isExpanded = state.expandedSiteIds.has(entry.id);
+    const isInlineAdding = state.inlineAddSiteIds.has(entry.id);
+    const status = entry.lastTest ? (entry.lastTest.ok ? 'st-ok' : 'st-err') : '';
+    const site = safeUrl(entry.siteUrl);
+    const tags = entry.tags || [];
+
+    let bodyHtml = '';
+    if (isExpanded) {
+      const keysListHtml = keys
+        .map((k) => {
+          const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
+          const keyBusy = state.busyKeyIds.has(`${entry.id}:${k.id}`);
+          const balBadge = keyBalanceBadgeHtml(k.lastBalance);
+          return `
+            <div class="site-key-row">
+              <span class="site-key-label" title="${esc(k.note || k.label)}">${esc(k.label || 'Key')}</span>
+              <div class="site-key-secret">
+                <span class="site-key-val">${esc(revealed ? k.key : maskKey(k.key))}</span>
+                <button type="button" class="icon-btn" data-action="toggle-key" data-id="${id}" data-key-id="${esc(k.id)}" title="${revealed ? '隐藏' : '显示明文'}">${ic(revealed ? 'eye-off' : 'eye')}</button>
+                <button type="button" class="icon-btn" data-action="copy-key" data-id="${id}" data-key-id="${esc(k.id)}" title="复制此 Key">${ic('copy')}</button>
+              </div>
+              ${balBadge}
+              <div class="site-key-actions">
+                <button type="button" class="btn btn-xs btn-glass" data-action="test" data-id="${id}" data-key-id="${esc(k.id)}" ${keyBusy ? 'disabled' : ''}>${ic(keyBusy ? 'activity' : 'zap', keyBusy ? 'spin' : '')}${keyBusy ? '测速中' : '测速'}</button>
+                <button type="button" class="btn btn-xs btn-glass" data-action="ping" data-id="${id}" data-key-id="${esc(k.id)}">${ic('message')}探针</button>
+                <button type="button" class="btn btn-xs btn-glass" data-action="balance" data-id="${id}" data-key-id="${esc(k.id)}" ${keyBusy ? 'disabled' : ''}>${ic('wallet')}余额</button>
+                <button type="button" class="btn btn-xs btn-glass" data-action="env" data-id="${id}" data-key-id="${esc(k.id)}">${ic('terminal')}环境变量</button>
+              </div>
+            </div>`;
+        })
+        .join('');
+
+      const metaLeftHtml = (tags.length || entry.notes)
+        ? `<div class="site-acc-meta-left">
+            ${tags.length ? `<div class="card-tags">${tags.map((t) => `<button type="button" class="tag-chip" data-tag-click="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+            ${entry.notes ? `<div class="site-acc-notes">${esc(entry.notes)}</div>` : ''}
+          </div>`
+        : '';
+
+      const addKeyHtml = isInlineAdding
+        ? `<form class="inline-key-form" data-inline-key-form="${id}" autocomplete="off">
+            <input type="text" class="inline-key-label-input" name="label" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="标签（如 Cursor 专用）" />
+            <input type="text" class="mono inline-key-val-input" name="key" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="sk-xxxxxxxxxxxxxxxx" required />
+            <div class="inline-key-form-actions">
+              <button type="submit" class="btn btn-sm btn-primary">保存</button>
+              <button type="button" class="btn btn-sm btn-glass" data-action="cancel-inline-add" data-id="${id}">取消</button>
+            </div>
+          </form>`
+        : `<button type="button" class="btn-add-inline-key" data-action="open-inline-add" data-id="${id}">${ic('plus')}为此中转站添加新 Key</button>`;
+
+      bodyHtml = `
+        <div class="site-acc-body">
+          <div class="site-acc-meta">
+            ${metaLeftHtml}
+            <div class="site-acc-meta-actions">
+              ${site ? `<a class="btn btn-xs btn-glass" href="${esc(site)}" target="_blank" rel="noopener noreferrer">${ic('external')}打开控制台</a>` : ''}
+              <button type="button" class="btn btn-xs btn-glass" data-action="clone" data-id="${id}">${ic('duplicate')}克隆站点</button>
+              <button type="button" class="btn btn-xs btn-glass" data-action="edit" data-id="${id}">${ic('pencil')}编辑站点</button>
+            </div>
+          </div>
+          <div class="site-keys-list">${keysListHtml}</div>
+          <div class="site-add-key-wrap">${addKeyHtml}</div>
+        </div>`;
+    }
+
+    return `
+      <article class="glass site-acc-item ${status} ${entry.pinned ? 'pinned' : ''} ${isExpanded ? 'is-expanded' : ''}" style="animation-delay:${Math.min(index, 12) * 25}ms">
+        <div class="site-acc-head" data-toggle-site="${id}" aria-expanded="${isExpanded ? 'true' : 'false'}">
+          <span class="site-acc-chevron" aria-hidden="true">${ic('chevron-right')}</span>
+          <div class="avatar avatar-sm" style="--h:${hueOf(entry.name)}">${esc(initialOf(entry.name))}</div>
+          <div class="site-acc-main">
+            <span class="site-acc-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
+            <div class="site-acc-badges">
+              <span class="badge badge-soft-keys">${keys.length} 个 Key</span>
+              <span class="badge badge-accent">${esc(providerLabel(entry.providerType))}</span>
+              <span class="badge">${esc(entry.group || DEFAULT_GROUP)}</span>
+              ${entry.priceNote ? `<span class="badge">${esc(entry.priceNote)}</span>` : ''}
+              ${expiryBadge(entry.expiresAt)}
+            </div>
+          </div>
+          <div class="site-acc-url-box" title="${esc(entry.baseUrl)}">
+            <span class="site-acc-url">${esc(entry.baseUrl)}</span>
+            <button type="button" class="icon-btn" data-action="copy-url" data-id="${id}" title="复制 Base URL">${ic('copy')}</button>
+          </div>
+          <div class="site-acc-right">
+            <div class="site-acc-chips">
+              ${testChip(entry)}
+              ${balanceChip(entry)}
+            </div>
+            <div class="site-acc-ops">
+              <button type="button" class="icon-btn pin-btn ${entry.pinned ? 'active' : ''}" data-action="pin" data-id="${id}" title="${entry.pinned ? '取消置顶' : '置顶'}">${ic('star')}</button>
+              <button type="button" class="icon-btn" data-action="edit" data-id="${id}" title="编辑">${ic('pencil')}</button>
+              <button type="button" class="icon-btn danger" data-action="delete" data-id="${id}" title="删除">${ic('trash')}</button>
+            </div>
+          </div>
+        </div>
+        ${bodyHtml}
+      </article>`;
+  }
+
+  function renderCards() {
+    const list = getFilteredEntries();
+    renderHeading(list.length);
+    const grid = $('cards-grid');
+    const acc = $('sites-accordion');
+    const toolbar = $('accordion-toolbar');
+    const empty = $('empty-state');
+    if (list.length === 0) {
+      grid.innerHTML = '';
+      acc.innerHTML = '';
+      grid.classList.add('hidden');
+      acc.classList.add('hidden');
+      toolbar.classList.add('hidden');
+      empty.classList.remove('hidden');
+      const hasAny = state.entries.length > 0;
+      $('empty-title').textContent = hasAny ? '没有匹配的中转站' : '还没有中转站记录';
+      $('empty-desc').textContent = hasAny
+        ? '换个关键词，或在左侧切换分组 / 清除标签筛选。'
+        : '点击「新增中转站」，把网址和 API Key 安全存进来。';
+      $('empty-add').classList.toggle('hidden', hasAny);
+      return;
+    }
+    empty.classList.add('hidden');
+
+    if (state.view === 'grouped') {
+      grid.innerHTML = '';
+      grid.classList.add('hidden');
+      toolbar.classList.remove('hidden');
+      acc.classList.remove('hidden');
+
+      const totalKeys = list.reduce((sum, e) => sum + getEntryKeys(e).length, 0);
+      $('accordion-summary').textContent = `${list.length} 个中转站 · 共 ${totalKeys} 个 Key`;
+      const allExpanded = list.every((e) => state.expandedSiteIds.has(e.id));
+      const toggleAllBtn = $('btn-toggle-all-sites');
+      toggleAllBtn.classList.toggle('is-all-expanded', allExpanded);
+      toggleAllBtn.querySelector('span').textContent = allExpanded ? '全部收起' : '全部展开';
+
+      acc.innerHTML = list.map(siteAccordionHtml).join('');
+      return;
+    }
+
+    acc.innerHTML = '';
+    acc.classList.add('hidden');
+    toolbar.classList.add('hidden');
+    grid.classList.remove('hidden');
+    grid.innerHTML = list.map(cardHtml).join('');
+  }
+
+  function renderAll() {
+    renderSidebar();
+    renderStats();
+    renderCards();
+  }
+
+  // ---------------- 弹窗 ----------------
+  function openModal(id) {
+    closeAllSelects();
+    $(id).classList.remove('hidden');
+  }
+
+  function closeModal(id) {
+    closeAllSelects();
+    $(id).classList.add('hidden');
+  }
+
+  function shakeModal(backdropEl) {
+    const modal = backdropEl?.querySelector('.modal');
+    if (!modal) return;
+    modal.classList.remove('modal-shake');
+    void modal.offsetWidth;
+    modal.classList.add('modal-shake');
+    setTimeout(() => modal.classList.remove('modal-shake'), 320);
+  }
+
+  function createKeyEditorRow(item = {}) {
+    const row = document.createElement('div');
+    row.className = 'key-edit-row';
+    if (item.id && item.id !== 'default') row.dataset.keyId = item.id;
+    if (item.note) row.dataset.keyNote = item.note;
+    row.innerHTML = `
+      <input type="text" class="key-label-input" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="标签（如 主力）" value="${esc(item.label || '')}" />
+      <input type="text" class="mono key-val-input" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="sk-xxxxxxxxxxxxxxxx" value="${esc(item.key || '')}" required />
+      <button type="button" class="icon-btn danger key-remove-btn" title="删除此 Key" aria-label="删除此 Key">${ic('trash')}</button>
+    `;
+    return row;
+  }
+
+  function syncKeyRemoveButtons() {
+    const rows = $('entry-keys-list').querySelectorAll('.key-edit-row');
+    const single = rows.length <= 1;
+    rows.forEach((row) => {
+      const btn = row.querySelector('.key-remove-btn');
+      if (btn) btn.disabled = single;
+    });
+  }
+
+  function renderKeyEditorRows(keys) {
+    const list = $('entry-keys-list');
+    list.innerHTML = '';
+    const items = keys && keys.length ? keys : [{ label: '主力', key: '' }];
+    items.forEach((item) => list.appendChild(createKeyEditorRow(item)));
+    syncKeyRemoveButtons();
+  }
+
+  function openEntryModal(entry = null, isClone = false) {
+    $('entry-id').value = entry && !isClone ? entry.id : '';
+    $('entry-modal-title').textContent = entry ? (isClone ? '克隆中转站（填写新 Key）' : '编辑中转站') : '新增中转站';
+    $('entry-name').value = entry ? (isClone ? `${entry.name} (备用)` : entry.name) : '';
+    $('entry-provider').value = entry?.providerType || 'new-api';
+    refreshSelect($('entry-provider'));
+    $('entry-baseurl').value = entry?.baseUrl || '';
+
+    if (entry && !isClone) {
+      renderKeyEditorRows(getEntryKeys(entry));
+    } else {
+      renderKeyEditorRows([{ label: '主力', key: '' }]);
+    }
+
+    const defaultGroup = state.group !== ALL && state.group !== PINNED ? state.group : (state.groups[0] || DEFAULT_GROUP);
+    populateGroupSelect(entry?.group || defaultGroup);
+    $('entry-tags').value = (entry?.tags || []).join(', ');
+    $('entry-price').value = entry?.priceNote || '';
+    $('entry-expires').value = entry?.expiresAt || '';
+    $('entry-siteurl').value = entry?.siteUrl || '';
+    $('entry-notes').value = entry?.notes || '';
+    openModal('entry-modal');
+    setTimeout(() => {
+      const target = isClone ? $('entry-keys-list').querySelector('.key-val-input') : $('entry-name');
+      target?.focus();
+    }, 40);
+  }
+
+  function openGroupModal({ oldName = '', fromEntryModal = false } = {}) {
+    state.groupModalTargetSelect = Boolean(fromEntryModal);
+    $('group-old-name').value = oldName;
+    $('group-modal-title').textContent = oldName ? '重命名分组' : '新建分组';
+    $('group-submit-btn').textContent = oldName ? '保存' : '创建';
+    $('group-name-input').value = oldName;
+    openModal('group-modal');
+    setTimeout(() => {
+      $('group-name-input').focus();
+      $('group-name-input').select();
+    }, 40);
+  }
+
+  function openModelsModal(entry) {
+    state.activeModelsEntryId = entry.id;
+    $('models-modal-title').textContent = `${entry.name} · 可用模型`;
+    $('models-filter').value = '';
+    renderModelsList(entry, '');
+    openModal('models-modal');
+  }
+
+  function renderModelsList(entry, keyword) {
+    const models = entry.models || [];
+    const kw = keyword.trim().toLowerCase();
+    const filtered = kw ? models.filter((m) => m.toLowerCase().includes(kw)) : models;
+    $('models-count').textContent = `共 ${models.length} 个模型，显示 ${filtered.length} 个 · 点模型名复制，点「探针」直接测试`;
+    $('models-list').innerHTML = filtered.length
+      ? filtered
+          .map((m) => `<div class="model-item"><button type="button" class="model-name-btn" data-copy-model="${esc(m)}">${esc(m)}</button><button type="button" class="model-ping-mini" data-ping-model="${esc(m)}">探针</button></div>`)
+          .join('')
+      : `<div class="muted-line">暂无匹配模型，请先点击「测速」拉取列表。</div>`;
+  }
+
+  function openPingModal(entry, presetModel = '', keyId = '') {
+    const keys = getEntryKeys(entry);
+    const activeKey = keyId ? (keys.find((k) => k.id === keyId) || getActiveKeyObj(entry)) : getActiveKeyObj(entry);
+    $('ping-entry-id').value = entry.id;
+    $('ping-key-id').value = activeKey.id === 'default' ? '' : activeKey.id;
+    $('ping-modal-title').textContent = `对话探针 · ${entry.name}${keys.length > 1 ? ` [${activeKey.label}]` : ''}`;
+    $('ping-protocol').value = protocolFromProvider(entry.providerType);
+    refreshSelect($('ping-protocol'));
+    const models = entry.models || [];
+    $('ping-model-datalist').innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join('');
+    $('ping-model').value = presetModel || entry.lastPing?.model || models[0] || '';
+    if (entry.lastPing && !presetModel) {
+      renderPingResult(entry.lastPing);
+    } else {
+      $('ping-output').classList.add('hidden');
+      $('ping-output').innerHTML = '';
+    }
+    openModal('ping-modal');
+  }
+
+  function renderPingResult(r) {
+    const out = $('ping-output');
+    out.classList.remove('hidden');
+    const badge = r.ok
+      ? `<span class="badge badge-ok">HTTP ${r.status} · 正常</span>`
+      : `<span class="badge badge-err">HTTP ${r.status || 'ERR'} · 失败</span>`;
+    const timing = [
+      r.ttftMs != null ? `TTFT ${r.ttftMs}ms` : null,
+      r.latencyMs != null ? `总耗时 ${r.latencyMs}ms` : null,
+      r.model || null,
+    ].filter(Boolean).join(' · ');
+    const headers = Object.entries(r.headers || {});
+    out.innerHTML = `
+      <div class="probe-head">${badge}<span class="probe-timing">${esc(timing)}</span></div>
+      ${r.hint ? `<div class="probe-hint">诊断：${esc(r.hint)}</div>` : ''}
+      ${r.reply ? `<div><div class="probe-label">模型回复</div><pre class="probe-pre">${esc(r.reply)}</pre></div>` : ''}
+      ${r.reasoning ? `<div><div class="probe-label">思考过程</div><pre class="probe-pre">${esc(r.reasoning)}</pre></div>` : ''}
+      ${r.error ? `<div><div class="probe-label">原始错误</div><pre class="probe-pre">${esc(r.error)}</pre></div>` : ''}
+      ${r.usage ? `<div class="probe-meta">Usage: ${esc(JSON.stringify(r.usage))}</div>` : ''}
+      ${headers.length ? `<div class="probe-meta">${esc(headers.map(([k, v]) => `${k}=${v}`).join(' | '))}</div>` : ''}`;
+  }
+
+  function openEnvModal(entry, activeKey = null) {
+    const keys = getEntryKeys(entry);
+    const k = activeKey || getActiveKeyObj(entry);
+    const apiKeyVal = k?.key || entry.apiKey || '';
+    $('env-modal-title').textContent = `环境变量 · ${entry.name}${keys.length > 1 ? ` [${k.label}]` : ''}`;
+    const prefix = entry.providerType === 'anthropic' ? 'ANTHROPIC' : entry.providerType === 'gemini' ? 'GEMINI' : 'OPENAI';
+    const urlKey = prefix === 'GEMINI' ? 'GEMINI_API_BASE_URL' : `${prefix}_BASE_URL`;
+    const keyKey = `${prefix}_API_KEY`;
+    $('env-dotenv').value = `${urlKey}=${entry.baseUrl}\n${keyKey}=${apiKeyVal}`;
+    $('env-ps').value = `$env:${urlKey}="${entry.baseUrl}"\n$env:${keyKey}="${apiKeyVal}"`;
+    $('env-bash').value = `export ${urlKey}="${entry.baseUrl}"\nexport ${keyKey}="${apiKeyVal}"`;
+    openModal('env-modal');
+  }
+
+  // ---------------- 业务操作 ----------------
+  function replaceLocalEntry(updated) {
+    const idx = state.entries.findIndex((e) => e.id === updated.id);
+    if (idx >= 0) state.entries[idx] = updated;
+    else state.entries.unshift(updated);
+    renderAll();
+  }
+
+  async function runTestEntry(id, quiet = false, keyId = '') {
+    const entry = state.entries.find((e) => e.id === id);
+    const resolvedKeyId = keyId || (entry ? getActiveKeyObj(entry).id : '');
+    const busyKeyToken = resolvedKeyId ? `${id}:${resolvedKeyId}` : '';
+    const body = resolvedKeyId && resolvedKeyId !== 'default' ? { keyId: resolvedKeyId } : {};
+    state.busyIds.add(id);
+    if (busyKeyToken) state.busyKeyIds.add(busyKeyToken);
+    renderCards();
+    try {
+      const res = await api(`/api/entries/${encodeURIComponent(id)}/test`, { method: 'POST', body });
+      state.busyIds.delete(id);
+      if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
+      replaceLocalEntry(res.entry);
+      const t = res.entry.lastTest;
+      if (!quiet) {
+        if (t?.ok) showToast(`${res.entry.name}：${t.latencyMs}ms，${t.modelCount} 个模型`);
+        else showToast(`${res.entry.name} 连接失败：${t?.hint || t?.error || '未知错误'}`, 'err');
+      }
+      return Boolean(t?.ok);
+    } catch (err) {
+      if (!quiet) showToast(err.message, 'err');
+      return false;
+    } finally {
+      state.busyIds.delete(id);
+      if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
+      renderCards();
+    }
+  }
+
+  async function runBalanceEntry(id, keyId = '') {
+    const entry = state.entries.find((e) => e.id === id);
+    const resolvedKeyId = keyId || (entry ? getActiveKeyObj(entry).id : '');
+    const busyKeyToken = resolvedKeyId ? `${id}:${resolvedKeyId}` : '';
+    const body = resolvedKeyId && resolvedKeyId !== 'default' ? { keyId: resolvedKeyId } : {};
+    state.busyIds.add(id);
+    if (busyKeyToken) state.busyKeyIds.add(busyKeyToken);
+    renderCards();
+    try {
+      const res = await api(`/api/entries/${encodeURIComponent(id)}/balance`, { method: 'POST', body });
+      state.busyIds.delete(id);
+      if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
+      replaceLocalEntry(res.entry);
+      const b = res.balance;
+      if (b?.ok) showToast(`${res.entry.name}：${b.unlimited ? '无限额度' : `剩余 $${(b.remainingUsd ?? 0).toFixed(2)}`}`);
+      else showToast(b?.error || '余额查询失败', 'err');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      state.busyIds.delete(id);
+      if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
+      renderCards();
+    }
+  }
+
+  // ---------------- 事件绑定 ----------------
+  $('auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = $('auth-password').value;
+    const errEl = $('auth-error');
+    const submitBtn = $('auth-submit');
+    errEl.classList.add('hidden');
+
+    if (!state.initialized) {
+      if (password.length < state.minPasswordLength) {
+        errEl.textContent = `主密码长度至少为 ${state.minPasswordLength} 位`;
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (password !== $('auth-password-confirm').value) {
+        errEl.textContent = '两次输入的密码不一致';
+        errEl.classList.remove('hidden');
+        return;
+      }
+    }
+
+    submitBtn.disabled = true;
+    try {
+      const endpoint = state.initialized ? '/api/unlock' : '/api/setup';
+      const res = await api(endpoint, { method: 'POST', body: { password } });
+      state.initialized = true;
+      state.token = res.token;
+      state.lastTouchAt = Date.now();
+      sessionStorage.setItem(TOKEN_KEY, res.token);
+      showMain();
+      await loadEntries();
+      showToast(endpoint === '/api/setup' ? '保险库已创建并加密' : '解锁成功');
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+      $('auth-password').select();
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  $('theme-switcher').addEventListener('click', (e) => {
+    const btn = e.target.closest('.theme-swatch');
+    if (btn) applyTheme(btn.dataset.themeVal);
+  });
+
+  $('btn-add').addEventListener('click', () => openEntryModal(null));
+  $('empty-add').addEventListener('click', () => openEntryModal(null));
+  $('btn-backup').addEventListener('click', () => openModal('backup-modal'));
+  $('btn-password').addEventListener('click', () => {
+    $('password-form').reset();
+    openModal('password-modal');
+  });
+
+  $('btn-lock').addEventListener('click', async () => {
+    try {
+      await api('/api/lock', { method: 'POST' });
+    } catch {
+      // 网络异常时也在前端锁定
+    }
+    handleLocked();
+    showToast('保险库已上锁');
+  });
+
+  $('btn-test-all').addEventListener('click', async () => {
+    const list = getFilteredEntries();
+    if (!list.length) return showToast('当前列表为空', 'err');
+    const btn = $('btn-test-all');
+    btn.disabled = true;
+    showToast(`开始检测 ${list.length} 个中转站...`);
+    let okCount = 0;
+    for (const item of list) {
+      const activeKey = getActiveKeyObj(item);
+      if (await runTestEntry(item.id, true, activeKey.id)) okCount += 1;
+    }
+    btn.disabled = false;
+    showToast(`测速完成：${okCount} / ${list.length} 个连通正常`, okCount === list.length ? 'ok' : 'err');
+  });
+
+  $('search-input').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderCards();
+  });
+
+  $('sort-select').addEventListener('change', (e) => {
+    state.sort = e.target.value;
+    renderCards();
+  });
+
+  $('view-switcher').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-view]');
+    if (!btn || btn.dataset.view === state.view) return;
+    setView(btn.dataset.view);
+  });
+
+  $('btn-toggle-all-sites').addEventListener('click', () => {
+    const list = getFilteredEntries();
+    if (!list.length) return;
+    const allExpanded = list.every((e) => state.expandedSiteIds.has(e.id));
+    if (allExpanded) list.forEach((e) => state.expandedSiteIds.delete(e.id));
+    else list.forEach((e) => state.expandedSiteIds.add(e.id));
+    renderCards();
+  });
+
+  // 按同站合并 Key
+  $('btn-merge-sites').addEventListener('click', async () => {
+    const btn = $('btn-merge-sites');
+    document.body.classList.remove('sidebar-open');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/entries/merge-preview', { method: 'POST' });
+      if (!res.groupCount) {
+        showToast('当前没有重复 Base URL 的中转站，已经很整齐啦');
+        return;
+      }
+      $('merge-modal-sub').textContent = `发现 ${res.groupCount} 组相同 Base URL（共 ${res.totalRecords} 条记录），合并后将无损保留全部 API Key`;
+      $('merge-plan-list').innerHTML = (res.plan || [])
+        .map((item) => `
+          <div class="merge-plan-item">
+            <div class="merge-plan-top">
+              <span class="merge-plan-url">${esc(item.baseUrl)}</span>
+              <span class="badge badge-accent">${item.count} 条记录归并</span>
+            </div>
+            <div class="merge-plan-sources">
+              <span class="merge-plan-label">合并前：</span>
+              ${(item.names || []).map((n) => `<span class="merge-plan-source-tag">${esc(n)}</span>`).join('')}
+            </div>
+            <div class="merge-plan-target">
+              ${ic('check')}
+              <span>合并后保留为「${esc(item.primaryName)}」+ 全部 Key</span>
+            </div>
+          </div>`)
+        .join('');
+      openModal('merge-modal');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btn-confirm-merge').addEventListener('click', async () => {
+    const btn = $('btn-confirm-merge');
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `${ic('activity', 'spin')}合并中...`;
+    try {
+      const res = await api('/api/entries/merge-by-site', { method: 'POST' });
+      state.entries = res.entries || [];
+      if (Array.isArray(res.groups)) state.groups = res.groups;
+      const validIds = new Set(state.entries.map((e) => e.id));
+      for (const id of Array.from(state.expandedSiteIds)) {
+        if (!validIds.has(id)) state.expandedSiteIds.delete(id);
+      }
+      for (const id of Array.from(state.inlineAddSiteIds)) {
+        if (!validIds.has(id)) state.inlineAddSiteIds.delete(id);
+      }
+      for (const id of Array.from(state.activeKeyByEntryId.keys())) {
+        if (!validIds.has(id)) state.activeKeyByEntryId.delete(id);
+      }
+      renderAll();
+      closeModal('merge-modal');
+      showToast(`已完成合并：归并 ${res.mergedGroups} 组中转站，精简 ${res.removedCount} 条重复记录`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml;
+    }
+  });
+
+  // 侧边栏：分组与标签
+  function onNavClick(e) {
+    const groupBtn = e.target.closest('[data-group]');
+    if (groupBtn) {
+      state.group = groupBtn.dataset.group;
+      document.body.classList.remove('sidebar-open');
+      renderSidebar();
+      renderCards();
+    }
+  }
+  $('nav-main').addEventListener('click', onNavClick);
+  $('nav-groups').addEventListener('click', async (e) => {
+    const renameBtn = e.target.closest('[data-rename-group]');
+    if (renameBtn) {
+      e.stopPropagation();
+      return openGroupModal({ oldName: renameBtn.dataset.renameGroup, fromEntryModal: false });
+    }
+    const delBtn = e.target.closest('[data-delete-group]');
+    if (delBtn) {
+      e.stopPropagation();
+      const name = delBtn.dataset.deleteGroup;
+      if (!confirm(`确定要删除分组「${name}」吗？该分组下的中转站将移回「默认」。`)) return;
+      try {
+        const res = await api(`/api/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        state.groups = Array.isArray(res.groups) ? res.groups : state.groups.filter((g) => g !== name);
+        if (Array.isArray(res.entries)) state.entries = res.entries;
+        if (state.group === name) state.group = ALL;
+        renderAll();
+        showToast(`已删除分组「${name}」`);
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
+      return;
+    }
+    onNavClick(e);
+  });
+
+  $('btn-add-group').addEventListener('click', () => openGroupModal({ oldName: '', fromEntryModal: false }));
+  $('btn-entry-add-group').addEventListener('click', () => openGroupModal({ oldName: '', fromEntryModal: true }));
+
+  $('group-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const oldName = $('group-old-name').value.trim();
+    const name = $('group-name-input').value.trim();
+    if (!name) return showToast('请输入分组名称', 'err');
+    if (name === ALL || name === PINNED || name === DEFAULT_GROUP) {
+      return showToast(`不能使用保留名称「${name}」`, 'err');
+    }
+
+    try {
+      if (oldName) {
+        if (name === oldName) return closeModal('group-modal');
+        const res = await api(`/api/groups/${encodeURIComponent(oldName)}`, {
+          method: 'PUT',
+          body: { name },
+        });
+        state.groups = Array.isArray(res.groups) ? res.groups : state.groups.map((g) => (g === oldName ? name : g));
+        if (Array.isArray(res.entries)) state.entries = res.entries;
+        if (state.group === oldName) state.group = name;
+        renderAll();
+        closeModal('group-modal');
+        showToast(`已重命名为「${name}」`);
+      } else {
+        const res = await api('/api/groups', {
+          method: 'POST',
+          body: { name },
+        });
+        state.groups = Array.isArray(res.groups) ? res.groups : Array.from(new Set([...state.groups, name]));
+        const shouldSelectInEntry = state.groupModalTargetSelect;
+        renderAll();
+        if (shouldSelectInEntry && !$('entry-modal').classList.contains('hidden')) {
+          populateGroupSelect(name);
+        }
+        closeModal('group-modal');
+        showToast(`已创建分组「${name}」`);
+      }
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  $('nav-tags').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tag]');
+    if (!btn) return;
+    state.tag = state.tag === btn.dataset.tag ? '' : btn.dataset.tag;
+    renderSidebar();
+    renderCards();
+  });
+
+  $('tag-clear').addEventListener('click', () => {
+    state.tag = '';
+    renderSidebar();
+    renderCards();
+  });
+
+  $('sidebar-toggle').addEventListener('click', () => document.body.classList.toggle('sidebar-open'));
+  $('sidebar-backdrop').addEventListener('click', () => document.body.classList.remove('sidebar-open'));
+
+  // 卡片与手风琴集合操作
+  async function handleEntryContainerClick(e) {
+    const tagEl = e.target.closest('[data-tag-click]');
+    if (tagEl) {
+      const t = tagEl.dataset.tagClick;
+      state.tag = state.tag === t ? '' : t;
+      renderSidebar();
+      renderCards();
+      return;
+    }
+
+    const actionEl = e.target.closest('[data-action]');
+    if (actionEl) {
+      e.stopPropagation();
+      const { action, id, keyId } = actionEl.dataset;
+      const entry = state.entries.find((item) => item.id === id);
+      if (!entry) return;
+      const keys = getEntryKeys(entry);
+      const targetKey = keyId ? (keys.find((k) => k.id === keyId) || getActiveKeyObj(entry)) : getActiveKeyObj(entry);
+
+      switch (action) {
+        case 'select-key':
+          state.activeKeyByEntryId.set(id, targetKey.id);
+          return renderCards();
+        case 'open-inline-add':
+          state.expandedSiteIds.add(id);
+          state.inlineAddSiteIds.add(id);
+          renderCards();
+          requestAnimationFrame(() => {
+            const form = $('sites-accordion').querySelector(`[data-inline-key-form="${CSS.escape(id)}"]`);
+            form?.querySelector('.inline-key-label-input')?.focus();
+          });
+          return;
+        case 'cancel-inline-add':
+          state.inlineAddSiteIds.delete(id);
+          return renderCards();
+        case 'copy-url':
+          return copyText(entry.baseUrl, ' Base URL');
+        case 'copy-key':
+          return copyText(targetKey.key, keys.length > 1 ? ` ${targetKey.label} Key` : ' API Key');
+        case 'toggle-key': {
+          const revealKey = `${id}:${targetKey.id}`;
+          if (state.revealedIds.has(revealKey)) state.revealedIds.delete(revealKey);
+          else state.revealedIds.add(revealKey);
+          return renderCards();
+        }
+        case 'pin':
+          try {
+            const res = await api(`/api/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: { pinned: !entry.pinned } });
+            replaceLocalEntry(res.entry);
+          } catch (err) {
+            showToast(err.message, 'err');
+          }
+          return;
+        case 'test':
+          return runTestEntry(id, false, targetKey.id);
+        case 'balance':
+          return runBalanceEntry(id, targetKey.id);
+        case 'models':
+          return openModelsModal(entry);
+        case 'ping':
+          return openPingModal(entry, '', targetKey.id);
+        case 'env':
+          return openEnvModal(entry, targetKey);
+        case 'clone':
+          return openEntryModal(entry, true);
+        case 'edit':
+          return openEntryModal(entry, false);
+        case 'delete':
+          if (!confirm(`确定要删除「${entry.name}」吗？此操作不可撤销。`)) return;
+          try {
+            await api(`/api/entries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            state.entries = state.entries.filter((item) => item.id !== id);
+            state.activeKeyByEntryId.delete(id);
+            state.expandedSiteIds.delete(id);
+            state.inlineAddSiteIds.delete(id);
+            renderAll();
+            showToast(`已删除「${entry.name}」`);
+          } catch (err) {
+            showToast(err.message, 'err');
+          }
+          return;
+        default:
+          return;
+      }
+    }
+
+    const headEl = e.target.closest('[data-toggle-site]');
+    if (headEl) {
+      if (e.target.closest('button, a, input')) return;
+      const id = headEl.dataset.toggleSite;
+      if (state.expandedSiteIds.has(id)) state.expandedSiteIds.delete(id);
+      else state.expandedSiteIds.add(id);
+      renderCards();
+    }
+  }
+
+  $('cards-grid').addEventListener('click', handleEntryContainerClick);
+  $('sites-accordion').addEventListener('click', handleEntryContainerClick);
+
+  // 手风琴行内新增 Key
+  $('sites-accordion').addEventListener('submit', async (e) => {
+    const form = e.target.closest('[data-inline-key-form]');
+    if (!form) return;
+    e.preventDefault();
+    const id = form.dataset.inlineKeyForm;
+    const labelInput = form.querySelector('.inline-key-label-input');
+    const keyInput = form.querySelector('.inline-key-val-input');
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const label = labelInput.value.trim();
+    const key = keyInput.value.trim();
+    if (!key) {
+      keyInput.focus();
+      return showToast('请输入 API Key', 'err');
+    }
+
+    submitBtn.disabled = true;
+    try {
+      const res = await api(`/api/entries/${encodeURIComponent(id)}/keys`, {
+        method: 'POST',
+        body: { label, key, note: '' },
+      });
+      state.inlineAddSiteIds.delete(id);
+      state.expandedSiteIds.add(id);
+      replaceLocalEntry(res.entry);
+      showToast('已添加新 Key');
+    } catch (err) {
+      showToast(err.message, 'err');
+      submitBtn.disabled = false;
+    }
+  });
+
+  // 多 Key 编辑器行操作
+  $('btn-add-key').addEventListener('click', () => {
+    const list = $('entry-keys-list');
+    const row = createKeyEditorRow({ label: '', key: '' });
+    list.appendChild(row);
+    syncKeyRemoveButtons();
+    row.querySelector('.key-label-input')?.focus();
+  });
+
+  $('entry-keys-list').addEventListener('click', (e) => {
+    const removeBtn = e.target.closest('.key-remove-btn');
+    if (!removeBtn) return;
+    const rows = $('entry-keys-list').querySelectorAll('.key-edit-row');
+    if (rows.length <= 1) return;
+    removeBtn.closest('.key-edit-row')?.remove();
+    syncKeyRemoveButtons();
+  });
+
+  // 新增 / 编辑
+  $('entry-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = $('entry-id').value.trim();
+    const siteRaw = $('entry-siteurl').value.trim();
+    if (siteRaw && !safeUrl(siteRaw)) {
+      return showToast('控制台网址仅支持 http:// 或 https://', 'err');
+    }
+
+    const keys = Array.from($('entry-keys-list').querySelectorAll('.key-edit-row'))
+      .map((row, idx) => {
+        const label = row.querySelector('.key-label-input').value.trim() || (idx === 0 ? '主力' : `Key ${idx + 1}`);
+        const key = row.querySelector('.key-val-input').value.trim();
+        const note = row.dataset.keyNote || '';
+        const existingId = row.dataset.keyId || '';
+        return existingId ? { id: existingId, label, key, note } : { label, key, note };
+      })
+      .filter((k) => k.key);
+
+    if (!keys.length) {
+      $('entry-keys-list').querySelector('.key-val-input')?.focus();
+      return showToast('请填写至少一个 API Key', 'err');
+    }
+
+    const groupVal = $('entry-group').value.trim() || DEFAULT_GROUP;
+    const payload = {
+      name: $('entry-name').value.trim(),
+      providerType: $('entry-provider').value,
+      baseUrl: $('entry-baseurl').value.trim(),
+      apiKey: keys[0].key,
+      keys,
+      group: groupVal,
+      tags: $('entry-tags').value.trim(),
+      priceNote: $('entry-price').value.trim(),
+      expiresAt: $('entry-expires').value.trim(),
+      siteUrl: siteRaw,
+      notes: $('entry-notes').value.trim(),
+    };
+    try {
+      const res = id
+        ? await api(`/api/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: payload })
+        : await api('/api/entries', { method: 'POST', body: payload });
+      if (Array.isArray(res.groups)) state.groups = res.groups;
+      else if (groupVal !== DEFAULT_GROUP && !state.groups.includes(groupVal)) state.groups.push(groupVal);
+      replaceLocalEntry(res.entry);
+      closeModal('entry-modal');
+      showToast(id ? '已更新' : '已加密保存');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  // 模型弹窗
+  $('models-filter').addEventListener('input', (e) => {
+    const entry = state.entries.find((item) => item.id === state.activeModelsEntryId);
+    if (entry) renderModelsList(entry, e.target.value);
+  });
+
+  $('models-copy-all').addEventListener('click', () => {
+    const entry = state.entries.find((item) => item.id === state.activeModelsEntryId);
+    if (entry && (entry.models || []).length) copyText(entry.models.join('\n'), '全部模型');
+  });
+
+  $('models-list').addEventListener('click', (e) => {
+    const copyBtn = e.target.closest('[data-copy-model]');
+    if (copyBtn) return copyText(copyBtn.dataset.copyModel, ` ${copyBtn.dataset.copyModel}`);
+    const pingBtn = e.target.closest('[data-ping-model]');
+    if (pingBtn) {
+      const entry = state.entries.find((item) => item.id === state.activeModelsEntryId);
+      if (entry) {
+        closeModal('models-modal');
+        openPingModal(entry, pingBtn.dataset.pingModel);
+      }
+    }
+  });
+
+  // 对话探针
+  $('ping-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('ping-submit');
+    btn.disabled = true;
+    btn.innerHTML = `${ic('activity', 'spin')}探测中...`;
+    try {
+      const keyId = $('ping-key-id').value.trim();
+      const body = {
+        model: $('ping-model').value.trim(),
+        protocol: $('ping-protocol').value,
+        prompt: $('ping-prompt').value.trim(),
+        maxTokens: Number($('ping-max-tokens').value) || 256,
+        stream: $('ping-stream').checked,
+      };
+      if (keyId) body.keyId = keyId;
+      const res = await api(`/api/entries/${encodeURIComponent($('ping-entry-id').value)}/ping`, {
+        method: 'POST',
+        body,
+      });
+      replaceLocalEntry(res.entry);
+      renderPingResult(res.result);
+      showToast(res.result.ok ? '探针响应正常' : `探针异常：${res.result.hint || res.result.error}`, res.result.ok ? 'ok' : 'err');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `${ic('message')}发送探针`;
+    }
+  });
+
+  // 备份导出
+  async function downloadBackup(mode) {
+    try {
+      if (mode === 'plain' && !confirm('明文备份包含未加密的 API Key，请务必妥善保管。确定导出吗？')) return;
+      const res = await api(`/api/backup/export?mode=${mode}`);
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const filename = mode === 'plain' ? `api-key-vault-plain-${dateStr}.json` : `api-key-vault-${dateStr}.enc.json`;
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${filename}`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  $('btn-export-enc').addEventListener('click', () => downloadBackup('encrypted'));
+  $('btn-export-plain').addEventListener('click', () => downloadBackup('plain'));
+
+  $('import-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const file = $('import-file').files?.[0];
+    if (!file) return showToast('请选择备份文件', 'err');
+    try {
+      const data = JSON.parse(await file.text());
+      const res = await api('/api/backup/import', {
+        method: 'POST',
+        body: { data, mode: $('import-mode').value, backupPassword: $('import-password').value },
+      });
+      state.entries = res.entries || [];
+      if (Array.isArray(res.groups)) state.groups = res.groups;
+      else await loadEntries();
+      renderAll();
+      closeModal('backup-modal');
+      $('import-form').reset();
+      refreshSelect($('import-mode'));
+      showToast(`导入成功：新增 ${res.summary.imported} 条，共 ${res.summary.total} 条`);
+    } catch (err) {
+      showToast(`导入失败：${err.message}`, 'err');
+    }
+  });
+
+  // 修改主密码
+  $('password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const newPassword = $('pwd-new').value;
+    if (newPassword.length < state.minPasswordLength) return showToast(`新主密码至少 ${state.minPasswordLength} 位`, 'err');
+    if (newPassword !== $('pwd-confirm').value) return showToast('两次输入的新密码不一致', 'err');
+    try {
+      await api('/api/password', { method: 'POST', body: { currentPassword: $('pwd-current').value, newPassword } });
+      closeModal('password-modal');
+      showToast('主密码已修改，保险库已重新加密');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  // 通用：关闭弹窗（区分表单类弹窗防误触与浏览类弹窗拖选保护）、复制按钮
+  let backdropMouseDownTarget = null;
+  document.addEventListener('mousedown', (e) => {
+    backdropMouseDownTarget = e.target;
+  });
+
+  document.addEventListener('click', (e) => {
+    const closeBtn = e.target.closest('[data-close-modal]');
+    if (closeBtn) {
+      backdropMouseDownTarget = null;
+      return closeModal(closeBtn.dataset.closeModal);
+    }
+    if (e.target.classList.contains('modal-backdrop')) {
+      const sameTarget = backdropMouseDownTarget === e.target;
+      backdropMouseDownTarget = null;
+      if (!sameTarget) return;
+      if (NO_BACKDROP_CLOSE_MODALS.has(e.target.id)) {
+        return shakeModal(e.target);
+      }
+      return closeModal(e.target.id);
+    }
+    backdropMouseDownTarget = null;
+    const copyBtn = e.target.closest('[data-copy-target]');
+    if (copyBtn) {
+      const target = $(copyBtn.dataset.copyTarget);
+      if (target) copyText(target.value, '环境变量');
+    }
+  });
+
+  // 快捷键：Ctrl/Cmd+K 搜索，Esc 优先收起下拉菜单，其次按弹窗类型关闭
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !$('main-screen').classList.contains('hidden')) {
+      e.preventDefault();
+      $('search-input').focus();
+      $('search-input').select();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (activeSelectEl) {
+        e.preventDefault();
+        closeAllSelects();
+        return;
+      }
+      const open = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)')).pop();
+      if (open) {
+        if (NO_ESC_CLOSE_MODALS.has(open.id)) return;
+        closeModal(open.id);
+      } else {
+        document.body.classList.remove('sidebar-open');
+      }
+    }
+  });
+
+  // 会话续期与锁定同步
+  ['pointerdown', 'keydown', 'wheel'].forEach((evt) => document.addEventListener(evt, touchSession, { passive: true }));
+  setInterval(syncLockState, 30 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncLockState();
+  });
+
+  syncViewSwitcher();
+  enhanceSelects();
+  bootstrap();
+})();

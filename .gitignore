@@ -1,0 +1,15 @@
+# 本地加密数据与备份（严禁提交到公开仓库！）
+data/
+*.enc.json
+*plain*.json
+
+# Windows 桌面端编译产物与自动下载的 WebView2 控件
+APIKeyVault.exe
+desktop/lib/
+desktop/app.ico
+
+# 常规忽略
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
