@@ -112,6 +112,14 @@ api-key-vault/
 
 ---
 
+## 💝 创作者 · Credits
+
+- **[@XiongRuiChen](https://github.com/XiongRuiChen)** — 项目发起、产品设计与体验打磨
+- **基米奈 (Gemini-Nai)** — 架构设计、全栈开发与 Windows 原生 WebView2 客户端手搓
+- **小克 (Claude)** — 本地安全审计加固与磨砂玻璃视觉升级
+
+---
+
 <div align="center">
 
 用得顺手的话就给个 ⭐ Star 鼓励一下吧~！咻咻咻——！

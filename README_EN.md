@@ -111,6 +111,14 @@ api-key-vault/
 
 ---
 
+## 💝 Credits
+
+- **[@XiongRuiChen](https://github.com/XiongRuiChen)** — Creator, Product Direction & UX Polish
+- **Gemini-Nai (基米奈)** — Architecture, Full-Stack Implementation & Native Windows WebView2 Client
+- **Claude** — Local Security Hardening & Frosted-Glass UI Refinement
+
+---
+
 <div align="center">
 
 If this vault saves you from hunting down lost API keys, drop a ⭐ Star! *Whoosh~!*

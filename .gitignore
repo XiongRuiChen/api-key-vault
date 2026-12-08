@@ -7,6 +7,7 @@ data/
 APIKeyVault.exe
 desktop/lib/
 desktop/app.ico
+dist/
 
 # 常规忽略
 node_modules/
