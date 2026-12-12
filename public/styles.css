@@ -2905,3 +2905,89 @@ select option {
     flex-basis: 100%;
   }
 }
+
+/* =========================================================
+   主密码强度提示与明文导出警告
+   ========================================================= */
+.pwd-strength {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pwd-strength-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pwd-bars {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.pwd-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.2s ease, opacity 0.2s ease;
+  opacity: 0.45;
+}
+
+.pwd-bar.on {
+  opacity: 1;
+}
+
+.pwd-strength.lv-weak .pwd-bar.on { background: var(--err); }
+.pwd-strength.lv-fair .pwd-bar.on { background: var(--warn); }
+.pwd-strength.lv-good .pwd-bar.on { background: var(--accent); }
+.pwd-strength.lv-strong .pwd-bar.on { background: var(--ok); }
+
+.pwd-strength-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.pwd-strength.lv-weak .pwd-strength-label { color: var(--err); }
+.pwd-strength.lv-fair .pwd-strength-label { color: var(--warn); }
+.pwd-strength.lv-good .pwd-strength-label { color: var(--accent); }
+.pwd-strength.lv-strong .pwd-strength-label { color: var(--ok); }
+
+.pwd-strength-tip {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.field-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.danger-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: var(--err-soft);
+  border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+  color: var(--text-1);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.danger-callout .ic {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--err);
+}

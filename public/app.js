@@ -11,8 +11,8 @@
   const ALL = '全部';
   const PINNED = '已置顶';
   const DEFAULT_GROUP = '默认';
-  const NO_BACKDROP_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'backup-modal', 'group-modal', 'merge-modal']);
-  const NO_ESC_CLOSE_MODALS = new Set(['entry-modal', 'password-modal']);
+  const NO_BACKDROP_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'backup-modal', 'group-modal', 'merge-modal', 'plain-export-modal']);
+  const NO_ESC_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'plain-export-modal']);
 
   const state = {
     initialized: false,
@@ -371,6 +371,52 @@
     $('pwd-new-label').textContent = `新主密码（至少 ${state.minPasswordLength} 位）`;
   }
 
+  function evaluatePasswordStrength(pwd) {
+    const s = String(pwd || '');
+    if (!s) {
+      return { level: 0, cls: '', label: '', tip: '建议使用 12 位以上随机口令或密码短语' };
+    }
+    let score = 0;
+    if (s.length >= 8) score += 1;
+    if (s.length >= 12) score += 1;
+    if (s.length >= 16) score += 1;
+    const classes = [/[a-z]/.test(s), /[A-Z]/.test(s), /\d/.test(s), /[^A-Za-z0-9]/.test(s)].filter(Boolean).length;
+    if (classes >= 2) score += 1;
+    if (classes >= 3) score += 1;
+    if (classes === 4 && s.length >= 12) score += 1;
+    // 惩罚纯重复或常见弱序列
+    if (/^(.)\1+$/.test(s) || /^(0123456789|12345678|password|qwerty|admin)/i.test(s)) {
+      score = Math.min(score, 1);
+    }
+
+    if (s.length < state.minPasswordLength || score <= 1) {
+      return { level: 1, cls: 'lv-weak', label: '较弱', tip: 'AES-256 的安全性依赖强主密码，建议 12 位以上并混合字符' };
+    }
+    if (score <= 3) {
+      return { level: 2, cls: 'lv-fair', label: '一般', tip: '可增加长度至 12 位以上或加入大小写与符号进一步增强' };
+    }
+    if (score <= 4) {
+      return { level: 3, cls: 'lv-good', label: '较强', tip: '强度不错，请妥善牢记（主密码无法找回）' };
+    }
+    return { level: 4, cls: 'lv-strong', label: '极强', tip: '高强度主密码，抗离线暴力破解能力优秀' };
+  }
+
+  function renderPasswordStrength(containerId, pwd) {
+    const el = $(containerId);
+    if (!el) return;
+    const info = evaluatePasswordStrength(pwd);
+    const bars = [1, 2, 3, 4]
+      .map((i) => `<span class="pwd-bar ${i <= info.level ? 'on' : ''}"></span>`)
+      .join('');
+    el.className = `pwd-strength ${info.cls}`.trim();
+    el.innerHTML = `
+      <div class="pwd-strength-top">
+        <div class="pwd-bars">${bars}</div>
+        ${info.label ? `<span class="pwd-strength-label">${info.label}</span>` : ''}
+      </div>
+      <div class="pwd-strength-tip">${esc(info.tip)}</div>`;
+  }
+
   function showAuthScreen() {
     $('main-screen').classList.add('hidden');
     $('auth-screen').classList.remove('hidden');
@@ -383,14 +429,17 @@
       $('auth-title').textContent = '欢迎回来';
       $('auth-desc').textContent = '保险库已加密锁定，输入主密码解锁。';
       $('auth-confirm-wrap').classList.add('hidden');
+      $('auth-pwd-strength').classList.add('hidden');
       $('auth-submit').textContent = '解锁保险库';
       $('auth-password').placeholder = '请输入主密码';
     } else {
       $('auth-title').textContent = '创建加密保险库';
-      $('auth-desc').textContent = '首次使用请设置主密码，所有 API Key 都会加密后保存在本机。主密码无法找回，请牢记。';
+      $('auth-desc').textContent = '首次使用请设置强主密码，建议使用 12 位以上随机口令或密码短语。主密码无法找回，请牢记。';
       $('auth-confirm-wrap').classList.remove('hidden');
+      $('auth-pwd-strength').classList.remove('hidden');
+      renderPasswordStrength('auth-pwd-strength', '');
       $('auth-submit').textContent = '创建并进入';
-      $('auth-password').placeholder = `至少 ${state.minPasswordLength} 位`;
+      $('auth-password').placeholder = `至少 ${state.minPasswordLength} 位，推荐 12 位以上`;
     }
     setTimeout(() => $('auth-password').focus(), 50);
   }
@@ -1234,7 +1283,18 @@
   $('btn-backup').addEventListener('click', () => openModal('backup-modal'));
   $('btn-password').addEventListener('click', () => {
     $('password-form').reset();
+    renderPasswordStrength('pwd-new-strength', '');
     openModal('password-modal');
+  });
+
+  $('auth-password').addEventListener('input', (e) => {
+    if (!state.initialized) {
+      renderPasswordStrength('auth-pwd-strength', e.target.value);
+    }
+  });
+
+  $('pwd-new').addEventListener('input', (e) => {
+    renderPasswordStrength('pwd-new-strength', e.target.value);
   });
 
   $('btn-lock').addEventListener('click', async () => {
@@ -1709,28 +1769,74 @@
     }
   });
 
-  // 备份导出
-  async function downloadBackup(mode) {
+  // 备份导出（加密备份直接导出；明文备份必须二次输入主密码校验）
+  function triggerJsonDownload(data, filename) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function downloadEncryptedBackup() {
     try {
-      if (mode === 'plain' && !confirm('明文备份包含未加密的 API Key，请务必妥善保管。确定导出吗？')) return;
-      const res = await api(`/api/backup/export?mode=${mode}`);
+      const res = await api('/api/backup/export?mode=encrypted');
       const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const filename = mode === 'plain' ? `api-key-vault-plain-${dateStr}.json` : `api-key-vault-${dateStr}.enc.json`;
-      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      const filename = `api-key-vault-${dateStr}.enc.json`;
+      triggerJsonDownload(res.data, filename);
       showToast(`已导出 ${filename}`);
     } catch (err) {
       showToast(err.message, 'err');
     }
   }
 
-  $('btn-export-enc').addEventListener('click', () => downloadBackup('encrypted'));
-  $('btn-export-plain').addEventListener('click', () => downloadBackup('plain'));
+  function openPlainExportModal() {
+    $('plain-export-form').reset();
+    $('plain-export-error').classList.add('hidden');
+    openModal('plain-export-modal');
+    setTimeout(() => $('plain-export-password').focus(), 40);
+  }
+
+  $('btn-export-enc').addEventListener('click', downloadEncryptedBackup);
+  $('btn-export-plain').addEventListener('click', openPlainExportModal);
+
+  $('plain-export-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pwdInput = $('plain-export-password');
+    const errEl = $('plain-export-error');
+    const submitBtn = $('plain-export-submit');
+    const password = pwdInput.value;
+    errEl.classList.add('hidden');
+
+    if (!password) {
+      errEl.textContent = '请输入当前主密码';
+      errEl.classList.remove('hidden');
+      pwdInput.focus();
+      return;
+    }
+
+    submitBtn.disabled = true;
+    try {
+      const res = await api('/api/backup/export', {
+        method: 'POST',
+        body: { mode: 'plain', password },
+      });
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const filename = `api-key-vault-plain-${dateStr}.json`;
+      triggerJsonDownload(res.data, filename);
+      $('plain-export-form').reset();
+      closeModal('plain-export-modal');
+      showToast(`已导出 ${filename}，请注意妥善保管`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+      pwdInput.select();
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
 
   $('import-form').addEventListener('submit', async (e) => {
     e.preventDefault();

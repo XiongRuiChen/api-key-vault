@@ -26,14 +26,14 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 
 ## 🌟 Highlights & Features
 
-### 🔐 1. Local-Only Strong Encryption
-- **AES-256-GCM + scrypt**: Derives a 256-bit key from your master password and writes atomically to `data/vault.enc.json`. Zero plaintext keys ever touch your disk!
+### 🔐 1. Local-First Strong Encryption (Secrets at Rest Stay Local)
+- **AES-256-GCM + scrypt (`N=65536, r=8, p=1`)**: Derives a 256-bit key from your master password and writes atomically to `data/vault.enc.json`. Zero plaintext keys ever touch your disk! Legacy vaults (`N=16384`) are seamlessly upgraded upon unlock.
 - **Defense-in-Depth Local Server**:
   - Binds strictly to `127.0.0.1` with `Host`, `Origin`, and custom client-header verification to block CSRF and DNS rebinding attacks.
-  - Exponential backoff rate limiting (`429`) after 3 consecutive failed unlock attempts.
-  - **15-minute idle auto-lock** that wipes in-memory keys automatically, plus instant one-click lock.
+  - Exponential backoff rate limiting (`429`) after 3 consecutive failed unlock or re-authentication attempts.
+  - **15-minute idle auto-lock** that zeroes the in-memory key buffer automatically, plus instant one-click lock.
   - Disables browser autofill & password-saving bubbles at both the form level and the native WebView2 API level.
-- **Encrypted Backup & Restore**: Export `.enc.json` encrypted backups (or confirmed plaintext JSON) and import with **Merge (deduplicated)** or **Replace** modes.
+- **Encrypted Backup & Restore**: Recommends `.enc.json` encrypted backups; **exporting plaintext JSON requires re-entering your master password** with a clear security warning; supports **Merge (deduplicated)** or **Replace** import modes.
 
 ### 🗂️ 2. Site-Grouped Accordion · Multi-Key per Relay · Custom Groups
 - **Site Accordion & Card Grid Views**:
@@ -103,11 +103,25 @@ api-key-vault/
 
 ---
 
-## ⚠️ Security Notes
+## 🛡️ Security Model & Known Limitations
 
-- **Remember your master password!** Everything is encrypted locally—if you lose it, even I can't recover your vault!
-- Periodically use **"Backup & Import → Export Encrypted Backup"** to keep a safe copy of your `.enc.json` file.
-- **Never** commit your `data/` folder or plaintext backups to a public repository (already excluded in `.gitignore`).
+To keep expectations transparent and accurate, here are the exact security boundaries of API Key Vault:
+
+1. **Master Password Strength Matters**:
+   - The minimum master password length is 8 characters, using `scrypt (N=65536, r=8, p=1)` to derive the AES-256-GCM key (legacy `N=16384` vaults are automatically upgraded on unlock).
+   - **Do not rely on AES-256 to excuse a weak password.** Always use a **12+ character unique random password or passphrase**—the UI provides a real-time strength indicator during setup and password changes.
+2. **API Keys Leave Your Machine During Active Probing**:
+   - Your encrypted vault file and master password **never leave your local machine**.
+   - However, when you actively trigger **Connectivity Test / Fetch Models / Chat Probe / Balance Check**, the app must place the selected API key in the HTTP request headers sent to the relay endpoint URL you configured. Always verify that you trust the relay provider you configure.
+3. **In-Memory Security Boundaries (Node.js / V8)**:
+   - Locking the vault zeroes the derived key `Buffer` (`key.fill(0)`) and drops references to decrypted objects. Because JavaScript strings are immutable and garbage-collected by V8, physical erasure of every historical string copy in RAM cannot be strictly guaranteed.
+   - This tool is designed to protect **secrets at rest** (e.g., disk theft, cloud-sync leaks, accidental Git commits), not to defend against privileged memory-dumping malware on an already-compromised host.
+4. **Plaintext Backup Risk & Password Re-Verification**:
+   - Prefer **"Export Encrypted Backup (`.enc.json`)"** for routine backups.
+   - **"Export Plaintext JSON"** requires re-verifying your current master password via `POST /api/backup/export` (protected by the same brute-force backoff). Anyone who obtains an exported plaintext JSON file has direct access to all keys inside—store it carefully and delete it once no longer needed.
+5. **General Reminders**:
+   - **Remember your master password!** Everything is encrypted locally—if you lose it, even I can't recover your vault!
+   - **Never** commit your `data/` folder or plaintext backups to a public repository (already excluded in `.gitignore`).
 
 ---
 

@@ -396,10 +396,20 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, entry: updated, balance });
     }
 
-    // 6. 备份导入导出
+    // 6. 备份导入导出（GET 仅允许加密备份；明文备份必须走 POST 并通过主密码校验）
     if (pathname === '/api/backup/export' && method === 'GET') {
-      const mode = urlObj.searchParams.get('mode') === 'plain' ? 'plain' : 'encrypted';
-      const data = vault.exportBackup(mode);
+      const requestedMode = urlObj.searchParams.get('mode');
+      if (requestedMode === 'plain') {
+        return sendJson(res, 400, { ok: false, error: '导出明文备份必须通过 POST /api/backup/export 并验证主密码' });
+      }
+      const data = vault.exportBackup('encrypted');
+      return sendJson(res, 200, { ok: true, mode: 'encrypted', data });
+    }
+
+    if (pathname === '/api/backup/export' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const mode = body.mode === 'plain' ? 'plain' : 'encrypted';
+      const data = vault.exportBackup(mode, body.password);
       return sendJson(res, 200, { ok: true, mode, data });
     }
 

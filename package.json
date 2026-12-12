@@ -1,6 +1,6 @@
 {
   "name": "api-key-vault",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "本地加密的 AI 中转站与 API Key 管理工具",
   "type": "module",
   "scripts": {

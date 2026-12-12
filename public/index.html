@@ -83,6 +83,7 @@
             <svg class="ic"><use href="#i-lock"/></svg>
             <input id="auth-password" type="password" autocomplete="current-password" placeholder="请输入主密码" required />
           </div>
+          <div id="auth-pwd-strength" class="pwd-strength hidden" aria-live="polite"></div>
         </div>
         <div id="auth-confirm-wrap" class="field hidden">
           <label for="auth-password-confirm">确认主密码</label>
@@ -96,7 +97,7 @@
       </form>
       <div class="auth-foot">
         <svg class="ic"><use href="#i-shield"/></svg>
-        <span>scrypt + AES-256-GCM 本地加密 · 数据不出本机</span>
+        <span>scrypt + AES-256-GCM 本地加密 · 静态密钥不出本机</span>
       </div>
     </div>
   </section>
@@ -419,8 +420,9 @@
         <label>导出备份</label>
         <div class="inline-row wrap">
           <button type="button" id="btn-export-enc" class="btn btn-primary"><svg class="ic"><use href="#i-lock"/></svg>导出加密备份</button>
-          <button type="button" id="btn-export-plain" class="btn btn-danger">导出明文 JSON</button>
+          <button type="button" id="btn-export-plain" class="btn btn-danger">导出明文 JSON（需验密）</button>
         </div>
+        <p class="field-hint">日常备份请优先使用加密备份（.enc.json）；明文 JSON 包含未加密 API Key，导出前需验证主密码。</p>
       </div>
       <div class="divider"></div>
       <form id="import-form" autocomplete="off">
@@ -464,6 +466,7 @@
         <div class="field">
           <label for="pwd-new" id="pwd-new-label">新主密码（至少 8 位）</label>
           <input id="pwd-new" type="password" autocomplete="new-password" data-lpignore="true" data-form-type="other" required />
+          <div id="pwd-new-strength" class="pwd-strength" aria-live="polite"></div>
         </div>
         <div class="field">
           <label for="pwd-confirm">确认新主密码</label>
@@ -515,6 +518,33 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-glass" data-close-modal="group-modal">取消</button>
           <button type="submit" class="btn btn-primary" id="group-submit-btn">确定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：明文导出二次验密 -->
+  <div id="plain-export-modal" class="modal-backdrop modal-layer-top hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2>验证主密码以导出明文</h2>
+        <button type="button" class="icon-btn" data-close-modal="plain-export-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="danger-callout">
+        <svg class="ic"><use href="#i-shield"/></svg>
+        <div>
+          <strong>安全提示：</strong>明文 JSON 包含所有未加密的 API Key，一旦泄露密钥将直接暴露。日常备份请优先使用「导出加密备份」，导出后请妥善保管并及时清理。
+        </div>
+      </div>
+      <form id="plain-export-form" autocomplete="off">
+        <div class="field">
+          <label for="plain-export-password">当前主密码 *</label>
+          <input id="plain-export-password" type="password" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="请输入当前主密码以确认" required />
+        </div>
+        <p id="plain-export-error" class="error-text hidden"></p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close-modal="plain-export-modal">取消</button>
+          <button type="submit" id="plain-export-submit" class="btn btn-danger">确认导出明文</button>
         </div>
       </form>
     </div>
