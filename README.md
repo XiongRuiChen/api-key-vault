@@ -59,24 +59,28 @@
 
 ### 环境要求
 - **Node.js 20+**（后端零第三方依赖，不需要 `npm install`！）
-- 如需编译 Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 `.NET Framework 4.x` 编译器 `csc.exe` 与 WebView2 Runtime）
+- Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
-### 方式一：直接作为本地 Web 应用运行（Windows / macOS / Linux 通用）
+### 方式一：直接下载 Windows 绿色版（推荐 · 开箱即用）
+1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v1.0.1-win-x64.zip` 并解压到任意目录。
+2. 双击 **`APIKeyVault.exe`** 启动，首次进入设置一个强主密码（推荐 12 位以上随机口令或密码短语）即可使用！
+3. 右键右下角托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
+> 升级提示：从 `v1.0.0` 升级时，请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
+
+### 方式二：源码直接运行（Windows / macOS / Linux 通用）
 ```bash
 git clone https://github.com/XiongRuiChen/api-key-vault.git
 cd api-key-vault
 npm start
 ```
-启动后在浏览器打开 `http://127.0.0.1:3842`，首次进入设置一个至少 8 位的主密码就能开用啦！
+启动后在浏览器打开 `http://127.0.0.1:3842` 即可使用！
 > 小贴士：默认端口 `3842`，可通过环境变量 `PORT=4000` 自定义；闲置自动上锁时长默认 15 分钟，可通过 `VAULT_IDLE_MINUTES=30` 调整（设为 `0` 关闭）。
 
-### 方式二：编译并使用 Windows 原生桌面客户端 (`APIKeyVault.exe`)
+### 方式三：自行编译 Windows 原生桌面客户端 (`APIKeyVault.exe`)
 ```powershell
 npm run build:exe
 ```
 构建脚本会自动生成多尺寸高清图标、拉取官方 `Microsoft.Web.WebView2` 控件到 `desktop/lib/`，并在根目录编译出 **`APIKeyVault.exe`**！
-之后只要**双击 `APIKeyVault.exe`** 就行：
-- 右键右下角托盘图标可以一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」！
 
 ---
 

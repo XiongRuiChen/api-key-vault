@@ -59,23 +59,28 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 
 ### Requirements
 - **Node.js 20+** (zero npm dependencies—no `npm install` needed!)
-- Optional for building the Windows `.exe`: Windows 10/11 (uses built-in `.NET Framework 4.x` `csc.exe` and WebView2 Runtime)
+- Windows native desktop `.exe`: Windows 10/11 (uses built-in WebView2 Runtime; `.NET Framework 4.x` `csc.exe` is only needed if building from source)
 
-### Option 1: Run as a Local Web App (Windows / macOS / Linux)
+### Option 1: Download Portable Windows Release (Recommended)
+1. Download the latest `APIKeyVault-v1.0.1-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) and extract it anywhere.
+2. Double-click **`APIKeyVault.exe`** and set a strong master password (12+ character random password or passphrase recommended) on first launch!
+3. Right-click its system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
+> Upgrading from `v1.0.0`: keep your existing `data/` folder and overwrite the remaining files; your vault's `scrypt` parameters will seamlessly upgrade to `N=65536` on next unlock.
+
+### Option 2: Run from Source (Windows / macOS / Linux)
 ```bash
 git clone https://github.com/XiongRuiChen/api-key-vault.git
 cd api-key-vault
 npm start
 ```
-Open `http://127.0.0.1:3842` in your browser and set a master password (8+ characters) on first launch!
+Open `http://127.0.0.1:3842` in your browser!
 > Tip: Customize the port via `PORT=4000`, or adjust idle auto-lock minutes via `VAULT_IDLE_MINUTES=30` (`0` disables auto-lock).
 
-### Option 2: Build & Run the Native Windows Client (`APIKeyVault.exe`)
+### Option 3: Build the Native Windows Client (`APIKeyVault.exe`) from Source
 ```powershell
 npm run build:exe
 ```
 This script generates the HD multi-size icon, fetches the official `Microsoft.Web.WebView2` assemblies into `desktop/lib/`, and compiles **`APIKeyVault.exe`** in the project root.
-Simply double-click **`APIKeyVault.exe`** to launch—and right-click its system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit!
 
 ---
 
