@@ -639,17 +639,292 @@ function formatDate(date) {
 }
 
 /**
- * 查询中转站余额/额度（兼容 One-API / New-API / Veloera 等常见协议）
- * @param {{ baseUrl: string, apiKey: string }} entry
+ * 将 JSON 值安全解析为有限数字（兼容 "12.34" 这类数字字符串）
+ * @param {unknown} val
+ * @returns {number|null}
+ */
+function toFiniteNumber(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const cleaned = val.trim().replace(/,/g, '');
+    if (cleaned && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(cleaned)) {
+      const num = Number(cleaned);
+      if (Number.isFinite(num)) return num;
+    }
+  }
+  return null;
+}
+
+/**
+ * 按点路径读取对象属性（支持 data.quota、balance_infos.0.total_balance、balance_infos[0].total_balance）
+ * @param {any} obj
+ * @param {string} pathStr
+ */
+function readDotPath(obj, pathStr) {
+  const clean = String(pathStr || '').trim();
+  if (!clean || !obj || typeof obj !== 'object') return undefined;
+  const parts = clean.replace(/\[(\d+)\]/g, '.$1').split('.').map((s) => s.trim()).filter(Boolean);
+  let cur = obj;
+  for (const seg of parts) {
+    if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return undefined;
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+/**
+ * 解析多行自定义请求头（支持 JSON 对象或每行 "Header: Value"，支持 {{key}} 占位符）
+ * @param {string} rawText
+ * @param {string} apiKey
+ */
+function parseCustomHeaders(rawText, apiKey) {
+  const result = {};
+  const text = String(rawText || '').trim();
+  if (!text) return result;
+
+  const replaceVars = (v) => String(v ?? '').replace(/\{\{\s*key\s*\}\}/gi, apiKey || '');
+
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const [k, v] of Object.entries(obj)) {
+          const name = String(k || '').trim();
+          if (name && !/[\r\n:]/.test(name)) {
+            result[name] = replaceVars(v).replace(/[\r\n]/g, '');
+          }
+        }
+        return result;
+      }
+    } catch {
+      // 回退按逐行解析
+    }
+  }
+
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const idx = trimmed.indexOf(':');
+    if (idx <= 0) continue;
+    const name = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    if (name && !/[\r\n]/.test(name)) {
+      result[name] = replaceVars(val).replace(/[\r\n]/g, '');
+    }
+  }
+  return result;
+}
+
+/**
+ * 当用户未指定余额字段路径时，按常见字段名自动猜测数值
+ * @param {any} json
+ */
+function guessBalanceNumber(json) {
+  const candidates = [
+    'data.quota',
+    'data.totalBalance',
+    'data.balance',
+    'data.remaining',
+    'data.total_available',
+    'balance_infos.0.total_balance',
+    'total_available',
+    'remaining',
+    'balance',
+    'quota',
+    'credit',
+    'data.credit',
+  ];
+  for (const p of candidates) {
+    const num = toFiniteNumber(readDotPath(json, p));
+    if (num !== null) return { num, matchedPath: p };
+  }
+  return { num: null, matchedPath: '' };
+}
+
+/**
+ * 执行自定义余额查询接口
+ * @param {{ baseUrl?: string, apiKey?: string, balanceConfig?: object }} entry
+ * @param {{ includeRaw?: boolean }} [options]
+ */
+export async function queryCustomBalance(entry, options = {}) {
+  const checkedAt = new Date().toISOString();
+  const cfg = entry?.balanceConfig;
+  const includeRaw = Boolean(options.includeRaw);
+  const currency = String(cfg?.currency || '$').trim() || '$';
+  const scope = cfg?.scope === 'token' ? 'token' : 'wallet';
+  const divisor = Number(cfg?.divisor) > 0 ? Number(cfg.divisor) : 1;
+
+  if (!cfg || !cfg.url) {
+    return {
+      ok: false,
+      unlimited: false,
+      totalUsd: null,
+      usedUsd: null,
+      remainingUsd: null,
+      currency,
+      scope,
+      source: 'custom',
+      checkedAt,
+      error: '请填写自定义余额接口地址',
+    };
+  }
+
+  let requestUrl = '';
+  try {
+    const rawUrl = String(cfg.url).trim();
+    if (rawUrl.startsWith('/')) {
+      const { origin } = parseBaseUrl(entry.baseUrl);
+      requestUrl = `${origin}${rawUrl}`;
+    } else {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        throw new Error('自定义余额地址仅支持 http:// 或 https://');
+      }
+      requestUrl = u.href;
+    }
+
+    const method = String(cfg.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+    const authType = String(cfg.authType || 'bearer');
+    const customHeaders = parseCustomHeaders(cfg.headers || '', entry.apiKey || '');
+    const headers = {
+      Accept: 'application/json',
+      'User-Agent': 'api-key-vault/1.1',
+      ...customHeaders,
+    };
+
+    const hasHeader = (target) => Object.keys(headers).some((k) => k.toLowerCase() === target);
+    if (authType === 'bearer' && entry.apiKey && !hasHeader('authorization')) {
+      headers.Authorization = `Bearer ${entry.apiKey}`;
+    } else if (authType === 'x-api-key' && entry.apiKey && !hasHeader('x-api-key')) {
+      headers['x-api-key'] = entry.apiKey;
+    } else if (authType === 'query' && entry.apiKey) {
+      const u = new URL(requestUrl);
+      u.searchParams.set(cfg.queryParam || 'key', entry.apiKey);
+      requestUrl = u.href;
+    }
+
+    const res = await fetchWithTimeout(requestUrl, { method, headers }, 10000);
+    const rawPreview = res.json !== null
+      ? JSON.stringify(res.json, null, 2).slice(0, 6000)
+      : String(res.text || '').slice(0, 2000);
+
+    if (!res.ok) {
+      const errMsg = res.json?.error?.message || res.json?.message || `HTTP ${res.status}`;
+      return {
+        ok: false,
+        unlimited: false,
+        totalUsd: null,
+        usedUsd: null,
+        remainingUsd: null,
+        currency,
+        scope,
+        source: cfg.url,
+        checkedAt,
+        error: `接口返回异常（${errMsg}）`,
+        ...(includeRaw ? { rawJson: rawPreview, requestUrl, status: res.status } : {}),
+      };
+    }
+
+    if (!res.json || typeof res.json !== 'object') {
+      return {
+        ok: false,
+        unlimited: false,
+        totalUsd: null,
+        usedUsd: null,
+        remainingUsd: null,
+        currency,
+        scope,
+        source: cfg.url,
+        checkedAt,
+        error: '接口未返回有效的 JSON 数据',
+        ...(includeRaw ? { rawJson: rawPreview, requestUrl, status: res.status } : {}),
+      };
+    }
+
+    let remRaw = cfg.remainingPath ? toFiniteNumber(readDotPath(res.json, cfg.remainingPath)) : null;
+    const usedRaw = cfg.usedPath ? toFiniteNumber(readDotPath(res.json, cfg.usedPath)) : null;
+    const totalRaw = cfg.totalPath ? toFiniteNumber(readDotPath(res.json, cfg.totalPath)) : null;
+    let matchedPath = cfg.remainingPath || '';
+
+    if (remRaw === null && totalRaw !== null && usedRaw !== null) {
+      remRaw = Math.max(0, totalRaw - usedRaw);
+      matchedPath = `${cfg.totalPath} - ${cfg.usedPath}`;
+    } else if (remRaw === null && !cfg.remainingPath) {
+      const guessed = guessBalanceNumber(res.json);
+      remRaw = guessed.num;
+      matchedPath = guessed.matchedPath;
+    }
+
+    if (remRaw === null && totalRaw === null) {
+      return {
+        ok: false,
+        unlimited: false,
+        totalUsd: null,
+        usedUsd: null,
+        remainingUsd: null,
+        currency,
+        scope,
+        source: cfg.url,
+        checkedAt,
+        error: cfg.remainingPath
+          ? `未在 JSON 中找到数值字段「${cfg.remainingPath}」，请对照预览 JSON 调整路径`
+          : '未能自动识别余额字段，请填写「余额字段路径」',
+        ...(includeRaw ? { rawJson: rawPreview, requestUrl, status: res.status } : {}),
+      };
+    }
+
+    const totalVal = totalRaw !== null ? roundUsd(totalRaw / divisor) : null;
+    const usedVal = usedRaw !== null ? roundUsd(usedRaw / divisor) : null;
+    const remainingVal = remRaw !== null ? roundUsd(remRaw / divisor) : totalVal;
+
+    return {
+      ok: true,
+      unlimited: false,
+      totalUsd: totalVal,
+      usedUsd: usedVal,
+      remainingUsd: remainingVal,
+      currency,
+      scope,
+      matchedPath,
+      source: cfg.url,
+      checkedAt,
+      error: null,
+      ...(includeRaw ? { rawJson: rawPreview, requestUrl, status: res.status } : {}),
+    };
+  } catch (err) {
+    const message = err?.name === 'AbortError' ? '自定义余额接口超时（10秒）' : (err?.message || '自定义余额查询失败');
+    return {
+      ok: false,
+      unlimited: false,
+      totalUsd: null,
+      usedUsd: null,
+      remainingUsd: null,
+      currency,
+      scope,
+      source: cfg.url,
+      checkedAt,
+      error: message,
+      ...(includeRaw ? { rawJson: '', requestUrl, status: 0 } : {}),
+    };
+  }
+}
+
+/**
+ * 查询中转站余额/额度（优先执行自定义余额配置，未配置时自动兼容 One-API / New-API 等常见协议）
+ * @param {{ baseUrl: string, apiKey: string, balanceConfig?: object|null }} entry
  */
 export async function queryBalance(entry) {
+  if (entry?.balanceConfig && entry.balanceConfig.url) {
+    return queryCustomBalance(entry, { includeRaw: false });
+  }
   const checkedAt = new Date().toISOString();
   try {
     const { clean, origin, pathname } = parseBaseUrl(entry.baseUrl);
     const headers = {
       Authorization: `Bearer ${entry.apiKey}`,
       Accept: 'application/json',
-      'User-Agent': 'api-key-vault/1.0',
+      'User-Agent': 'api-key-vault/1.1',
     };
 
     // 1. 优先尝试 New-API / One-API 令牌余额接口 (/api/usage/token)
@@ -687,6 +962,8 @@ export async function queryBalance(entry) {
             totalUsd,
             usedUsd,
             remainingUsd,
+            currency: '$',
+            scope: 'token',
             expiresAt: d.expires_at && Number(d.expires_at) > 0
               ? new Date(Number(d.expires_at) * 1000).toISOString().slice(0, 10)
               : null,
@@ -737,6 +1014,8 @@ export async function queryBalance(entry) {
         totalUsd: totalUsd >= 100000000 ? null : totalUsd,
         usedUsd,
         remainingUsd: totalUsd >= 100000000 ? null : remainingUsd,
+        currency: '$',
+        scope: 'token',
         expiresAt: accessUntil,
         source: '/v1/dashboard/billing/*',
         checkedAt,
@@ -751,9 +1030,11 @@ export async function queryBalance(entry) {
       totalUsd: null,
       usedUsd: null,
       remainingUsd: null,
+      currency: '$',
+      scope: 'token',
       source: null,
       checkedAt,
-      error: `该站点未开放 Key 余额查询接口（${errMsg}）`,
+      error: `该站点未开放 Key 余额查询接口（${errMsg}），可在编辑中配置自定义余额接口`,
     };
   } catch (err) {
     const message = err?.name === 'AbortError' ? '余额查询超时' : (err?.message || '余额查询失败');
@@ -763,6 +1044,8 @@ export async function queryBalance(entry) {
       totalUsd: null,
       usedUsd: null,
       remainingUsd: null,
+      currency: '$',
+      scope: 'token',
       source: null,
       checkedAt,
       error: message,

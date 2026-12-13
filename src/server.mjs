@@ -2,8 +2,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MIN_PASSWORD_LENGTH, VaultManager } from './vault.mjs';
-import { executeChatProbe, queryBalance, testConnectivityAndModels } from './probe.mjs';
+import { MIN_PASSWORD_LENGTH, VaultManager, normalizeBalanceConfig } from './vault.mjs';
+import { executeChatProbe, queryBalance, queryCustomBalance, testConnectivityAndModels } from './probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -368,7 +368,24 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, entry: updated, result: pingResult });
     }
 
-    // 5. 余额 / 额度查询
+    // 5. 余额 / 额度查询（支持站点自定义余额接口与实时预览）
+    if (pathname === '/api/balance/preview' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const balanceConfig = normalizeBalanceConfig(body.balanceConfig);
+      if (!balanceConfig) {
+        return sendJson(res, 400, { ok: false, error: '请填写有效的自定义余额接口地址（/相对路径 或 http(s)://）' });
+      }
+      const result = await queryCustomBalance(
+        {
+          baseUrl: String(body.baseUrl || '').trim(),
+          apiKey: String(body.apiKey || '').trim(),
+          balanceConfig,
+        },
+        { includeRaw: true },
+      );
+      return sendJson(res, 200, { ok: true, result });
+    }
+
     const balanceMatch = pathname.match(/^\/api\/entries\/([^/]+)\/balance$/);
     if (balanceMatch && method === 'POST') {
       const id = decodeURIComponent(balanceMatch[1]);
@@ -386,7 +403,7 @@ const server = http.createServer(async (req, res) => {
         );
       }
       const isPrimaryKey = !targetKeyObj || !body.keyId || entry.keys?.[0]?.id === targetKeyObj.id;
-      if (isPrimaryKey) {
+      if (isPrimaryKey || balance.scope === 'wallet') {
         patch.lastBalance = balance;
       }
       if (balance.ok && balance.expiresAt && !entry.expiresAt) {

@@ -47,7 +47,9 @@
 ### ⚡ 3. 三协议测速拉模型 & 真实对话探针
 - **测连通性 & 拉取模型列表**：兼容 **OpenAI / Anthropic / Gemini** 三大协议，记录真实延迟，点击弹窗里的任意模型名一键复制！
 - **真实对话探针（Chat Ping）**：选定模型直接发真实请求，支持流式 SSE 精准测量 **TTFT 首字延迟**、总耗时、正文回复、思考过程（Reasoning）、Token 用量、诊断响应头与常见 HTTP 报错中文诊断！
-- **余额 / 额度查询（实验性 / 持续完善中）**：目前仅做了常见 New-API / One-API 的 `/api/usage/token` 与 `/v1/dashboard/billing/*` 基础适配；由于各家中转站魔改差异较大或出于安全关闭了令牌查额接口，部分站点可能暂时无法查询，欢迎提 Issue / PR 一起补充适配！
+- **余额 / 账号钱包查询（支持自定义接口！）**：
+  - 默认自动尝试 New-API / One-API 的令牌额度接口（`/api/usage/token` 与 `/v1/dashboard/billing/*`）。
+  - 在编辑中转站底部展开 **「高级：自定义余额 / 钱包查询接口」**，可自定义 URL、GET/POST、鉴权方式（Bearer / `x-api-key` / Query / 自定义请求头如 `New-Api-User` + Access Token）、JSON 点路径（如 `data.quota`、`balance_infos.0.total_balance`）、换算除数、货币单位（`$` / `¥`）与口径（钱包余额 / Key 额度），内置 **New-API 账号钱包、DeepSeek、SiliconFlow、OpenRouter** 一键模板，并支持**实时试跑预览原始 JSON**！
 
 ### 🎨 4. 旗舰磨砂玻璃 UI + Windows 11 原生桌面客户端
 - 内置四套高颜值磨砂玻璃主题：**琉璃暗（Obsidian）** / **画册瓷白（Porcelain）** / **极简灰（GPT）** / **极光深海（Aurora）**，连自定义下拉菜单也是磨砂的！
@@ -62,7 +64,7 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版（推荐 · 开箱即用）
-1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v1.0.1-win-x64.zip` 并解压到任意目录。
+1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v1.1.0-win-x64.zip` 并解压到任意目录。
 2. 双击 **`APIKeyVault.exe`** 启动，首次进入设置一个强主密码（推荐 12 位以上随机口令或密码短语）即可使用！
 3. 右键右下角托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
 > 升级提示：从 `v1.0.0` 升级时，请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。

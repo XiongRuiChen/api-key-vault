@@ -640,23 +640,34 @@
   }
 
   // ---------------- 渲染：统计与标题 ----------------
+  function formatMoney(amount, currency = '$') {
+    const cur = currency || '$';
+    return `${cur}${Number(amount).toFixed(2)}`;
+  }
+
   function renderStats() {
     const entries = state.entries;
-    let balanceSum = 0;
+    const sumsByCur = new Map();
     let balanceSites = 0;
     const allModels = new Set();
     for (const e of entries) {
       if (e.lastBalance?.ok) {
         balanceSites += 1;
-        if (!e.lastBalance.unlimited && typeof e.lastBalance.remainingUsd === 'number') balanceSum += e.lastBalance.remainingUsd;
+        if (!e.lastBalance.unlimited && typeof e.lastBalance.remainingUsd === 'number') {
+          const cur = e.lastBalance.currency || '$';
+          sumsByCur.set(cur, (sumsByCur.get(cur) || 0) + e.lastBalance.remainingUsd);
+        }
       }
       for (const m of e.models || []) allModels.add(m);
     }
+    const statBalanceText = sumsByCur.size
+      ? Array.from(sumsByCur.entries()).map(([cur, val]) => formatMoney(val, cur)).join(' + ')
+      : '$0.00';
     $('stat-total').textContent = String(entries.length);
     $('stat-pinned').textContent = `${entries.filter((e) => e.pinned).length} 个已置顶`;
     $('stat-healthy').textContent = String(entries.filter((e) => e.lastTest?.ok).length);
     $('stat-tested').textContent = `${entries.filter((e) => e.lastTest).length} 个已检测`;
-    $('stat-balance').textContent = `$${balanceSum.toFixed(2)}`;
+    $('stat-balance').textContent = statBalanceText;
     $('stat-balance-sub').textContent = `${balanceSites} 个站点已查到额度`;
     $('stat-models').textContent = String(allModels.size);
   }
@@ -711,9 +722,12 @@
     if (!b) return `<span class="metric-chip"><span class="dot"></span>余额未查</span>`;
     if (!b.ok) return `<span class="metric-chip" title="${esc(b.error || '')}"><span class="dot dot-warn"></span>余额不可查</span>`;
     if (b.unlimited) return `<span class="metric-chip"><span class="dot dot-ok"></span>无限额度</span>`;
-    const rem = typeof b.remainingUsd === 'number' ? `$${b.remainingUsd.toFixed(2)}` : '未知';
-    const tot = typeof b.totalUsd === 'number' ? ` / $${b.totalUsd.toFixed(2)}` : '';
-    return `<span class="metric-chip" title="已用 ${b.usedUsd ?? '-'} USD"><span class="dot dot-ok"></span>${rem}${tot}</span>`;
+    const cur = b.currency || '$';
+    const prefix = b.scope === 'wallet' ? '钱包 ' : '';
+    const rem = typeof b.remainingUsd === 'number' ? formatMoney(b.remainingUsd, cur) : '未知';
+    const tot = typeof b.totalUsd === 'number' ? ` / ${formatMoney(b.totalUsd, cur)}` : '';
+    const usedTip = b.usedUsd != null ? `已用 ${formatMoney(b.usedUsd, cur)}` : (b.scope === 'wallet' ? '账号钱包余额' : 'Key 额度');
+    return `<span class="metric-chip" title="${esc(`${usedTip}${b.source ? ` · ${b.source}` : ''}`)}"><span class="dot dot-ok"></span>${prefix}${rem}${tot}</span>`;
   }
 
   function pingChip(entry) {
@@ -757,8 +771,9 @@
           let balBadge = '';
           if (bal) {
             if (bal.ok) {
-              const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? `$${bal.remainingUsd.toFixed(2)}` : '已查');
-              balBadge = `<span class="key-bal-badge" title="此 Key 剩余额度">${esc(txt)}</span>`;
+              const cur = bal.currency || '$';
+              const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? formatMoney(bal.remainingUsd, cur) : '已查');
+              balBadge = `<span class="key-bal-badge" title="${esc(bal.scope === 'wallet' ? '账号钱包余额' : '此 Key 剩余额度')}">${esc(txt)}</span>`;
             } else {
               balBadge = `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
             }
@@ -840,8 +855,9 @@
   function keyBalanceBadgeHtml(bal) {
     if (!bal) return '';
     if (bal.ok) {
-      const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? `$${bal.remainingUsd.toFixed(2)}` : '已查');
-      return `<span class="key-bal-badge" title="此 Key 剩余额度">${esc(txt)}</span>`;
+      const cur = bal.currency || '$';
+      const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? formatMoney(bal.remainingUsd, cur) : '已查');
+      return `<span class="key-bal-badge" title="${esc(bal.scope === 'wallet' ? '账号钱包余额' : '此 Key 剩余额度')}">${esc(txt)}</span>`;
     }
     return `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
   }
@@ -1053,6 +1069,118 @@
     syncKeyRemoveButtons();
   }
 
+  // ---------------- 自定义余额接口表单辅助 ----------------
+  const BALANCE_PRESETS = {
+    'newapi-wallet': {
+      url: '/api/user/self',
+      method: 'GET',
+      authType: 'custom',
+      headers: 'Authorization: Bearer 请替换为系统访问令牌(AccessToken)\nNew-Api-User: 请替换为你的用户ID',
+      remainingPath: 'data.quota',
+      usedPath: 'data.used_quota',
+      totalPath: '',
+      divisor: 500000,
+      currency: '$',
+      scope: 'wallet',
+    },
+    deepseek: {
+      url: '/user/balance',
+      method: 'GET',
+      authType: 'bearer',
+      headers: '',
+      remainingPath: 'balance_infos.0.total_balance',
+      usedPath: '',
+      totalPath: '',
+      divisor: 1,
+      currency: '¥',
+      scope: 'wallet',
+    },
+    siliconflow: {
+      url: '/v1/user/info',
+      method: 'GET',
+      authType: 'bearer',
+      headers: '',
+      remainingPath: 'data.totalBalance',
+      usedPath: '',
+      totalPath: '',
+      divisor: 1,
+      currency: '¥',
+      scope: 'wallet',
+    },
+    openrouter: {
+      url: '/api/v1/credits',
+      method: 'GET',
+      authType: 'bearer',
+      headers: '',
+      remainingPath: '',
+      usedPath: 'data.total_usage',
+      totalPath: 'data.total_credits',
+      divisor: 1,
+      currency: '$',
+      scope: 'wallet',
+    },
+  };
+
+  function populateBalanceConfigForm(cfg = null) {
+    $('bal-preset').value = '';
+    refreshSelect($('bal-preset'));
+    $('bal-url').value = cfg?.url || '';
+    $('bal-method').value = cfg?.method === 'POST' ? 'POST' : 'GET';
+    refreshSelect($('bal-method'));
+    $('bal-auth').value = cfg?.authType || 'bearer';
+    refreshSelect($('bal-auth'));
+    $('bal-headers').value = cfg?.headers || '';
+    $('bal-rem-path').value = cfg?.remainingPath || '';
+    $('bal-used-path').value = cfg?.usedPath || '';
+    $('bal-total-path').value = cfg?.totalPath || '';
+    $('bal-divisor').value = cfg?.divisor != null ? String(cfg.divisor) : '1';
+    $('bal-currency').value = cfg?.currency === '¥' ? '¥' : '$';
+    refreshSelect($('bal-currency'));
+    $('bal-scope').value = cfg?.scope === 'token' ? 'token' : 'wallet';
+    refreshSelect($('bal-scope'));
+    $('bal-preview-box').classList.add('hidden');
+    $('bal-preview-box').innerHTML = '';
+    $('entry-balance-details').open = Boolean(cfg?.url);
+    updateBalanceHostWarning();
+  }
+
+  function readBalanceConfigForm() {
+    const url = $('bal-url').value.trim();
+    if (!url) return null;
+    const rawDiv = Number($('bal-divisor').value);
+    return {
+      url,
+      method: $('bal-method').value === 'POST' ? 'POST' : 'GET',
+      authType: $('bal-auth').value || 'bearer',
+      headers: $('bal-headers').value.trim(),
+      remainingPath: $('bal-rem-path').value.trim(),
+      usedPath: $('bal-used-path').value.trim(),
+      totalPath: $('bal-total-path').value.trim(),
+      divisor: Number.isFinite(rawDiv) && rawDiv > 0 ? rawDiv : 1,
+      currency: $('bal-currency').value || '$',
+      scope: $('bal-scope').value === 'token' ? 'token' : 'wallet',
+    };
+  }
+
+  function updateBalanceHostWarning() {
+    const balUrl = $('bal-url').value.trim();
+    const baseUrl = $('entry-baseurl').value.trim();
+    $('bal-config-badge').classList.toggle('hidden', !balUrl);
+    const warnEl = $('bal-host-warn');
+    if (!balUrl || balUrl.startsWith('/')) {
+      warnEl.classList.add('hidden');
+      return;
+    }
+    try {
+      const bu = new URL(balUrl);
+      const baseHost = baseUrl ? new URL(/^https?:\/\//i.test(baseUrl) ? baseUrl : `https://${baseUrl}`).hostname.toLowerCase() : '';
+      const diffHost = Boolean(baseHost && bu.hostname.toLowerCase() !== baseHost);
+      warnEl.classList.toggle('hidden', !diffHost);
+    } catch {
+      warnEl.classList.add('hidden');
+    }
+  }
+
   function openEntryModal(entry = null, isClone = false) {
     $('entry-id').value = entry && !isClone ? entry.id : '';
     $('entry-modal-title').textContent = entry ? (isClone ? '克隆中转站（填写新 Key）' : '编辑中转站') : '新增中转站';
@@ -1074,6 +1202,7 @@
     $('entry-expires').value = entry?.expiresAt || '';
     $('entry-siteurl').value = entry?.siteUrl || '';
     $('entry-notes').value = entry?.notes || '';
+    populateBalanceConfigForm(entry?.balanceConfig || null);
     openModal('entry-modal');
     setTimeout(() => {
       const target = isClone ? $('entry-keys-list').querySelector('.key-val-input') : $('entry-name');
@@ -1221,8 +1350,11 @@
       if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
       replaceLocalEntry(res.entry);
       const b = res.balance;
-      if (b?.ok) showToast(`${res.entry.name}：${b.unlimited ? '无限额度' : `剩余 $${(b.remainingUsd ?? 0).toFixed(2)}`}`);
-      else showToast(b?.error || '余额查询失败', 'err');
+      if (b?.ok) {
+        const cur = b.currency || '$';
+        const prefix = b.scope === 'wallet' ? '钱包剩余' : '剩余';
+        showToast(`${res.entry.name}：${b.unlimited ? '无限额度' : `${prefix} ${formatMoney(b.remainingUsd ?? 0, cur)}`}`);
+      } else showToast(b?.error || '余额查询失败', 'err');
     } catch (err) {
       showToast(err.message, 'err');
     } finally {
@@ -1687,6 +1819,7 @@
     }
 
     const groupVal = $('entry-group').value.trim() || DEFAULT_GROUP;
+    const balanceConfig = readBalanceConfigForm();
     const payload = {
       name: $('entry-name').value.trim(),
       providerType: $('entry-provider').value,
@@ -1699,6 +1832,7 @@
       expiresAt: $('entry-expires').value.trim(),
       siteUrl: siteRaw,
       notes: $('entry-notes').value.trim(),
+      balanceConfig,
     };
     try {
       const res = id
@@ -1711,6 +1845,60 @@
       showToast(id ? '已更新' : '已加密保存');
     } catch (err) {
       showToast(err.message, 'err');
+    }
+  });
+
+  // 自定义余额接口：模板填充、跨域名提示与实时 JSON 预览
+  $('bal-preset').addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    if (val === 'clear') {
+      populateBalanceConfigForm(null);
+      $('entry-balance-details').open = true;
+      showToast('已清空自定义余额配置，保存后恢复默认探测');
+      return;
+    }
+    const preset = BALANCE_PRESETS[val];
+    if (preset) {
+      populateBalanceConfigForm(preset);
+      $('entry-balance-details').open = true;
+      showToast('已套用模板，可按需修改后点「试跑并预览」验证');
+    }
+  });
+
+  $('bal-url').addEventListener('input', updateBalanceHostWarning);
+  $('entry-baseurl').addEventListener('input', updateBalanceHostWarning);
+
+  $('btn-bal-preview').addEventListener('click', async () => {
+    const balanceConfig = readBalanceConfigForm();
+    if (!balanceConfig) return showToast('请先填写自定义余额接口地址', 'err');
+    const baseUrl = $('entry-baseurl').value.trim();
+    const firstKey = $('entry-keys-list').querySelector('.key-val-input')?.value.trim() || '';
+    const btn = $('btn-bal-preview');
+    const box = $('bal-preview-box');
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `${ic('activity', 'spin')}测试中...`;
+    try {
+      const res = await api('/api/balance/preview', {
+        method: 'POST',
+        body: { baseUrl, apiKey: firstKey, balanceConfig },
+      });
+      const r = res.result || {};
+      const cur = r.currency || '$';
+      const summary = r.ok
+        ? `<div class="bal-preview-ok">解析成功：${r.scope === 'wallet' ? '钱包' : 'Key'}剩余 <strong>${formatMoney(r.remainingUsd ?? 0, cur)}</strong>${r.usedUsd != null ? ` · 已用 ${formatMoney(r.usedUsd, cur)}` : ''}${r.matchedPath ? `（字段：<code>${esc(r.matchedPath)}</code>）` : ''}</div>`
+        : `<div class="bal-preview-err">解析未成功：${esc(r.error || '未知错误')}</div>`;
+      const meta = r.requestUrl ? `<div class="bal-preview-meta">${esc(r.requestUrl)}${r.status ? ` · HTTP ${r.status}` : ''}</div>` : '';
+      const raw = r.rawJson ? `<pre class="bal-preview-raw">${esc(r.rawJson)}</pre>` : '';
+      box.innerHTML = summary + meta + raw;
+      box.classList.remove('hidden');
+    } catch (err) {
+      box.innerHTML = `<div class="bal-preview-err">${esc(err.message)}</div>`;
+      box.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml;
     }
   });
 

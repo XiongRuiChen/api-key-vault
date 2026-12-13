@@ -18,7 +18,7 @@ const DEFAULT_GROUPS = ['主力', '备用', '公益白嫖', '官转高稳', '测
 // 用户可编辑的内容字段，只有这些字段变化时才刷新 updatedAt
 const CONTENT_FIELDS = [
   'name', 'baseUrl', 'apiKey', 'keys', 'siteUrl', 'providerType',
-  'group', 'tags', 'priceNote', 'expiresAt', 'notes',
+  'group', 'tags', 'priceNote', 'expiresAt', 'notes', 'balanceConfig',
 ];
 
 /**
@@ -94,6 +94,49 @@ function sanitizeHttpUrl(raw) {
   } catch {
     return '';
   }
+}
+
+/**
+ * 规范化自定义余额查询配置（仅当填写了合法 URL/相对路径时保留）
+ * @param {any} raw
+ */
+export function normalizeBalanceConfig(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  let url = String(raw.url || '').trim();
+  if (!url) return null;
+
+  // 允许以 / 开头的站内相对路径，或 http/https 绝对 URL
+  if (!url.startsWith('/')) {
+    url = sanitizeHttpUrl(url);
+    if (!url) return null;
+  }
+
+  const method = String(raw.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+  const allowedAuth = new Set(['bearer', 'x-api-key', 'query', 'custom']);
+  const authType = allowedAuth.has(raw.authType) ? raw.authType : 'bearer';
+  const queryParam = String(raw.queryParam || 'key').trim().replace(/[^a-zA-Z0-9_.-]/g, '') || 'key';
+  const headers = String(raw.headers || '').trim();
+  const remainingPath = String(raw.remainingPath || '').trim();
+  const usedPath = String(raw.usedPath || '').trim();
+  const totalPath = String(raw.totalPath || '').trim();
+  const rawDivisor = Number(raw.divisor);
+  const divisor = Number.isFinite(rawDivisor) && rawDivisor > 0 ? rawDivisor : 1;
+  const currency = String(raw.currency || '$').trim().slice(0, 6) || '$';
+  const scope = raw.scope === 'token' ? 'token' : 'wallet';
+
+  return {
+    url,
+    method,
+    authType,
+    queryParam,
+    headers,
+    remainingPath,
+    usedPath,
+    totalPath,
+    divisor,
+    currency,
+    scope,
+  };
 }
 
 /**
@@ -197,6 +240,9 @@ function normalizeEntry(input, existing = null, touch = true) {
     priceNote: String(input.priceNote ?? existing?.priceNote ?? '').trim(),
     expiresAt: String(input.expiresAt ?? existing?.expiresAt ?? '').trim(),
     notes: String(input.notes ?? existing?.notes ?? '').trim(),
+    balanceConfig: input.balanceConfig !== undefined
+      ? normalizeBalanceConfig(input.balanceConfig)
+      : normalizeBalanceConfig(existing?.balanceConfig),
     models,
     pinned: Boolean(input.pinned ?? existing?.pinned ?? false),
     lastTest: input.lastTest !== undefined ? input.lastTest : existing?.lastTest ?? null,
@@ -898,6 +944,7 @@ export class VaultManager {
       const siteUrl = ordered.map((e) => String(e.siteUrl || '').trim()).find(Boolean) || '';
       const priceNote = ordered.map((e) => String(e.priceNote || '').trim()).find(Boolean) || '';
       const expiresAt = ordered.map((e) => String(e.expiresAt || '').trim()).find(Boolean) || '';
+      const balanceConfig = ordered.map((e) => normalizeBalanceConfig(e.balanceConfig)).find(Boolean) || null;
       const notes = [
         ...new Set(
           ordered
@@ -916,6 +963,7 @@ export class VaultManager {
         siteUrl,
         priceNote,
         expiresAt,
+        balanceConfig,
         notes,
         lastBalance: primary.lastBalance ?? mergedKeys[0]?.lastBalance ?? null,
         updatedAt: now,

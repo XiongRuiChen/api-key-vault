@@ -2991,3 +2991,131 @@ select option {
   margin-top: 1px;
   color: var(--err);
 }
+
+/* =========================================================
+   高级折叠区：自定义余额接口与 JSON 预览
+   ========================================================= */
+.advanced-section {
+  margin: 14px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  overflow: hidden;
+}
+
+.advanced-section > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  user-select: none;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.advanced-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-section > summary:hover {
+  background: var(--surface);
+  color: var(--text-1);
+}
+
+.advanced-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.advanced-summary-title .ic {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+
+.advanced-body {
+  padding: 2px 14px 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.field-row.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.code-area-sm {
+  min-height: 68px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.field-hint.flat {
+  margin: 0;
+}
+
+.warn-inline {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.bal-preview-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bal-preview-ok {
+  font-size: 12.5px;
+  color: var(--ok);
+}
+
+.bal-preview-err {
+  font-size: 12.5px;
+  color: var(--err);
+}
+
+.bal-preview-meta {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--text-3);
+  word-break: break-all;
+}
+
+.bal-preview-raw {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .field-row.three-col {
+    grid-template-columns: 1fr;
+  }
+}
