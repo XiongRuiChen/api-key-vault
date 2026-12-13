@@ -203,9 +203,9 @@
 }
 
 :root {
-  /* 字体栈：优先 Windows 11 原生可变字体与系统等宽字体 */
-  --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  /* 字体栈：优先本地思源黑体（Noto Sans SC / Source Han Sans），平滑回退至系统字体 */
+  --font-display: "Noto Sans SC", "Source Han Sans SC", "Source Han Sans CN", "Noto Sans CJK SC", "Segoe UI Variable Display", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-sans: "Noto Sans SC", "Source Han Sans SC", "Source Han Sans CN", "Noto Sans CJK SC", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", ui-monospace, Consolas, monospace;
 
   /* 6 级字号体系 */
@@ -639,12 +639,13 @@ select option {
   position: relative;
 }
 
-.input-icon .ic {
+.input-icon > .ic {
   position: absolute;
   left: 12px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-3);
+  pointer-events: none;
 }
 
 .input-icon input {
@@ -4707,8 +4708,8 @@ select {
     0 24px 60px -26px rgba(20, 14, 12, 0.18);
 }
 
-.auth-card.auth-shake {
-  animation: auth-shake 0.38s var(--ease);
+#auth-form.auth-shake {
+  animation: auth-shake 0.36s var(--ease);
 }
 
 @keyframes auth-shake {
@@ -4748,6 +4749,8 @@ select {
 }
 
 .input-trail-btn .ic {
+  position: static;
+  transform: none;
   width: 15px;
   height: 15px;
 }

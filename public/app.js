@@ -1717,12 +1717,12 @@
   }
 
   function shakeAuthCard() {
-    const card = document.querySelector('#auth-screen .auth-card');
-    if (!card) return;
-    card.classList.remove('auth-shake');
-    void card.offsetWidth;
-    card.classList.add('auth-shake');
-    setTimeout(() => card.classList.remove('auth-shake'), 420);
+    const form = $('auth-form');
+    if (!form) return;
+    form.classList.remove('auth-shake');
+    void form.offsetWidth;
+    form.classList.add('auth-shake');
+    setTimeout(() => form.classList.remove('auth-shake'), 380);
   }
 
   // ---------------- 事件绑定 ----------------
