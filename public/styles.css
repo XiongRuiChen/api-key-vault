@@ -4273,3 +4273,237 @@ select {
   width: 26px;
   height: 26px;
 }
+
+/* =========================================================
+   建筑感静奢微动效系统（Quiet Luxury Micro-Motion）
+   ========================================================= */
+/* 1. 主按钮丝绸斜光扫过（Sheen Sweep）+ 轻盈抬升 */
+.btn-primary {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: -40% auto -40% -70%;
+  width: 55%;
+  background: linear-gradient(105deg, transparent 15%, rgba(255, 255, 255, 0.34) 50%, transparent 85%);
+  transform: skewX(-22deg) translateX(0);
+  pointer-events: none;
+  opacity: 0;
+  transition: transform 0.65s var(--ease), opacity 0.25s ease;
+}
+
+[data-theme="porcelain"] .btn-primary::after {
+  background: linear-gradient(105deg, transparent 15%, rgba(245, 241, 234, 0.24) 50%, transparent 85%);
+}
+
+.btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.btn-primary:hover:not(:disabled)::after {
+  opacity: 1;
+  transform: skewX(-22deg) translateX(360%);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+/* 2. 统计卡 / 中转站卡片 / 手风琴项：微抬升 + 古铜细边点亮 */
+.stat-card {
+  transition: transform 0.28s var(--ease), border-color 0.24s ease, box-shadow 0.28s var(--ease);
+  animation: stat-enter 0.48s var(--ease) both;
+}
+
+.stat-card:nth-child(1) { animation-delay: 20ms; }
+.stat-card:nth-child(2) { animation-delay: 65ms; }
+.stat-card:nth-child(3) { animation-delay: 110ms; }
+.stat-card:nth-child(4) { animation-delay: 155ms; }
+
+@keyframes stat-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+}
+
+.entry-card,
+.site-acc-item {
+  transition: transform 0.26s var(--ease), border-color 0.24s ease, box-shadow 0.26s var(--ease), background 0.24s ease;
+}
+
+.entry-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+}
+
+.site-acc-item:hover {
+  border-color: var(--border-strong);
+}
+
+/* 3. 手风琴展开丝滑揭幕 + 内部 Key 行级联显现 */
+.site-acc-chevron {
+  transition: transform 0.3s var(--ease), color 0.2s ease;
+}
+
+.site-acc-item.is-expanded .site-acc-body {
+  animation: acc-reveal 0.28s var(--ease) both;
+}
+
+.site-acc-item.is-expanded .site-key-row {
+  animation: key-row-in 0.26s var(--ease) both;
+}
+
+.site-acc-item.is-expanded .site-key-row:nth-child(1) { animation-delay: 20ms; }
+.site-acc-item.is-expanded .site-key-row:nth-child(2) { animation-delay: 50ms; }
+.site-acc-item.is-expanded .site-key-row:nth-child(3) { animation-delay: 80ms; }
+.site-acc-item.is-expanded .site-key-row:nth-child(4) { animation-delay: 110ms; }
+
+@keyframes acc-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes key-row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 4. 三段式 Tab 切换平滑滑入 */
+.entry-tab-panel:not(.hidden) {
+  animation: tab-glide 0.24s var(--ease) both;
+}
+
+@keyframes tab-glide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 5. 单卡局部刷新后古铜高光呼吸提示（patchEntry 视觉确认） */
+.just-patched {
+  animation: patch-glow 0.72s var(--ease) both;
+}
+
+@keyframes patch-glow {
+  0% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 var(--edge-hi-strong);
+  }
+  100% {
+    border-color: var(--border);
+  }
+}
+
+/* 6. 侧栏导航项微动 + 主题色块弹性反馈 + 命令面板选中左轨 */
+.nav-item .ic {
+  transition: transform 0.22s var(--ease), color 0.18s ease;
+}
+
+.nav-item:hover .ic {
+  transform: translateX(2px);
+}
+
+.palette-item {
+  position: relative;
+}
+
+.palette-item.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--accent);
+  animation: rail-in 0.18s var(--ease) both;
+}
+
+@keyframes rail-in {
+  from {
+    transform: scaleY(0.2);
+    opacity: 0;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+/* 7. 预警横条与健康状态呼吸微光 + Toast 建筑左轨 */
+.alert-strip:not(.hidden) {
+  animation: acc-reveal 0.26s var(--ease) both;
+}
+
+.alert-pill.tone-err .dot,
+.alert-pill.tone-warn .dot {
+  animation: calm-breathe 2.8s ease-in-out infinite;
+}
+
+@keyframes calm-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.86); }
+}
+
+.toast {
+  border-left: 2px solid var(--accent);
+}
+
+.toast.ok {
+  border-left-color: var(--ok);
+}
+
+.toast.err {
+  border-left-color: var(--err);
+}
+
+/* 8. 复制按钮触感微脉冲 */
+.copy-pulse {
+  animation: copy-pop 0.36s var(--ease);
+}
+
+@keyframes copy-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(0.88); color: var(--ok); }
+  100% { transform: scale(1); }
+}
+
+/* 无障碍：尊重系统减弱动态效果偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

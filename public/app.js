@@ -1157,11 +1157,17 @@
     if (!container || container.classList.contains('hidden')) return renderCards();
     const existing = container.querySelector(`article[data-entry-id="${CSS.escape(id)}"]`);
     if (!existing) return renderCards();
+    const wasExpanded = existing.classList.contains('is-expanded');
     const html = state.view === 'grouped' ? siteAccordionHtml(entry, 0) : cardHtml(entry, 0);
     const tpl = document.createElement('template');
     tpl.innerHTML = html.trim();
     const nextNode = tpl.content.firstElementChild;
     if (nextNode) {
+      const isExpanded = nextNode.classList.contains('is-expanded');
+      if (wasExpanded === isExpanded) {
+        nextNode.classList.add('just-patched');
+        setTimeout(() => nextNode.classList.remove('just-patched'), 760);
+      }
       existing.replaceWith(nextNode);
       syncAccordionToolbar();
     }
