@@ -17,10 +17,10 @@ const PORT = Number(process.env.PORT) || 3842;
 const vault = new VaultManager(DATA_DIR);
 
 const THEME_META = {
-  obsidian: { themeColor: '#0e0f22', bgColor: '#07080f' },
-  porcelain: { themeColor: '#f4eade', bgColor: '#efe9df' },
-  gpt: { themeColor: '#181d1b', bgColor: '#141414' },
-  aurora: { themeColor: '#062428', bgColor: '#04121a' },
+  obsidian: { themeColor: '#140e0c', bgColor: '#140e0c' },
+  porcelain: { themeColor: '#f5f1ea', bgColor: '#f5f1ea' },
+  gpt: { themeColor: '#141414', bgColor: '#141414' },
+  aurora: { themeColor: '#071318', bgColor: '#071318' },
 };
 let currentUiTheme = 'obsidian';
 

@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0e0f22" />
+  <meta name="theme-color" content="#140e0c" />
   <title>API Key Vault</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <script>
     (function(){
-      var map = { obsidian:'#0e0f22', porcelain:'#f4eade', gpt:'#181d1b', aurora:'#062428' };
+      var map = { obsidian:'#140e0c', porcelain:'#f5f1ea', gpt:'#141414', aurora:'#071318' };
       var t = localStorage.getItem('api_key_vault_theme') || 'obsidian';
       if (!map[t]) t = 'obsidian';
       document.documentElement.setAttribute('data-theme', t);
@@ -73,6 +73,7 @@
       <div class="auth-logo">
         <div class="logo-badge lg"><svg class="ic"><use href="#i-key"/></svg></div>
       </div>
+      <div class="auth-eyebrow">LOCAL ENCRYPTED ARCHIVE</div>
       <h1 id="auth-title">API Key Vault</h1>
       <p id="auth-desc" class="auth-desc">正在检查本地保险库状态...</p>
 
@@ -111,7 +112,7 @@
         <div class="logo-badge"><svg class="ic"><use href="#i-key"/></svg></div>
         <div class="brand-text">
           <div class="brand-title">API Key Vault</div>
-          <div class="brand-sub">中转站密钥保险库</div>
+          <div class="brand-sub">PRIVATE API ARCHIVE</div>
         </div>
       </div>
 
@@ -144,10 +145,10 @@
         <div class="theme-row">
           <span class="nav-heading flat">主题</span>
           <div id="theme-switcher" class="theme-switcher">
-            <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="琉璃暗"></button>
-            <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="瓷白"></button>
-            <button type="button" class="theme-swatch sw-gpt" data-theme-val="gpt" title="极简灰"></button>
-            <button type="button" class="theme-swatch sw-aurora" data-theme-val="aurora" title="极光"></button>
+            <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="静奢暗金 · Atelier"></button>
+            <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="暖象牙 · Ivory"></button>
+            <button type="button" class="theme-swatch sw-gpt" data-theme-val="gpt" title="极简石墨 · Graphite"></button>
+            <button type="button" class="theme-swatch sw-aurora" data-theme-val="aurora" title="静奢深青 · Abyss"></button>
           </div>
         </div>
         <button type="button" id="btn-merge-sites" class="nav-item">
@@ -224,7 +225,7 @@
           <div class="glass stat-card">
             <div class="stat-icon si-1"><svg class="ic"><use href="#i-server"/></svg></div>
             <div class="stat-body">
-              <div class="stat-label">已保存中转站</div>
+              <div class="stat-label"><span class="stat-idx">01</span><span>已保存中转站</span></div>
               <div class="stat-value" id="stat-total">0</div>
               <div class="stat-sub" id="stat-pinned">0 个已置顶</div>
             </div>
@@ -232,7 +233,7 @@
           <div class="glass stat-card">
             <div class="stat-icon si-2"><svg class="ic"><use href="#i-activity"/></svg></div>
             <div class="stat-body">
-              <div class="stat-label">连通正常</div>
+              <div class="stat-label"><span class="stat-idx">02</span><span>连通正常</span></div>
               <div class="stat-value" id="stat-healthy">0</div>
               <div class="stat-sub" id="stat-tested">0 个已检测</div>
             </div>
@@ -240,7 +241,7 @@
           <div class="glass stat-card">
             <div class="stat-icon si-3"><svg class="ic"><use href="#i-wallet"/></svg></div>
             <div class="stat-body">
-              <div class="stat-label">已知剩余额度</div>
+              <div class="stat-label"><span class="stat-idx">03</span><span>已知剩余额度</span></div>
               <div class="stat-value" id="stat-balance">$0.00</div>
               <div class="stat-sub" id="stat-balance-sub">0 个站点已查到额度</div>
             </div>
@@ -248,7 +249,7 @@
           <div class="glass stat-card">
             <div class="stat-icon si-4"><svg class="ic"><use href="#i-cpu"/></svg></div>
             <div class="stat-body">
-              <div class="stat-label">已收录模型</div>
+              <div class="stat-label"><span class="stat-idx">04</span><span>已收录模型</span></div>
               <div class="stat-value" id="stat-models">0</div>
               <div class="stat-sub">搜索框可直接搜模型名</div>
             </div>
@@ -291,15 +292,18 @@
 
       <div id="entry-tabs" class="segmented-tabs" role="tablist" aria-label="编辑分区">
         <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-entry-tab="basic">
+          <span class="tab-num">01</span>
           <span>基础信息</span>
           <span class="tab-err-dot hidden" data-tab-err="basic"></span>
         </button>
         <button type="button" class="seg-tab" role="tab" aria-selected="false" data-entry-tab="keys">
+          <span class="tab-num">02</span>
           <span>API Keys</span>
           <span id="entry-tab-keys-count" class="tab-count">1</span>
           <span class="tab-err-dot hidden" data-tab-err="keys"></span>
         </button>
         <button type="button" class="seg-tab" role="tab" aria-selected="false" data-entry-tab="balance">
+          <span class="tab-num">03</span>
           <span>余额接口</span>
           <span id="bal-config-badge" class="tab-active-dot hidden" title="已配置自定义余额接口"></span>
         </button>

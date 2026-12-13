@@ -141,34 +141,34 @@ namespace ApiKeyVault
             _theme = theme;
 
             int darkMode = 1;
-            int captionColor = MakeColorRef(14, 15, 34);
-            int textColor = MakeColorRef(218, 224, 244);
-            int borderColor = MakeColorRef(50, 54, 96);
-            Color bgColor = Color.FromArgb(7, 8, 15);
+            int captionColor = MakeColorRef(20, 14, 12);
+            int textColor = MakeColorRef(245, 241, 234);
+            int borderColor = MakeColorRef(68, 54, 46);
+            Color bgColor = Color.FromArgb(20, 14, 12);
 
             if (string.Equals(theme, "porcelain", StringComparison.OrdinalIgnoreCase))
             {
                 darkMode = 0;
-                captionColor = MakeColorRef(245, 234, 221);
-                textColor = MakeColorRef(34, 38, 56);
-                borderColor = MakeColorRef(216, 206, 194);
-                bgColor = Color.FromArgb(239, 233, 223);
+                captionColor = MakeColorRef(245, 241, 234);
+                textColor = MakeColorRef(20, 14, 12);
+                borderColor = MakeColorRef(212, 202, 190);
+                bgColor = Color.FromArgb(245, 241, 234);
             }
             else if (string.Equals(theme, "gpt", StringComparison.OrdinalIgnoreCase))
             {
                 darkMode = 1;
-                captionColor = MakeColorRef(25, 32, 29);
-                textColor = MakeColorRef(226, 230, 228);
-                borderColor = MakeColorRef(56, 62, 60);
+                captionColor = MakeColorRef(20, 20, 20);
+                textColor = MakeColorRef(240, 240, 240);
+                borderColor = MakeColorRef(56, 56, 56);
                 bgColor = Color.FromArgb(20, 20, 20);
             }
             else if (string.Equals(theme, "aurora", StringComparison.OrdinalIgnoreCase))
             {
                 darkMode = 1;
-                captionColor = MakeColorRef(6, 38, 42);
-                textColor = MakeColorRef(216, 248, 250);
-                borderColor = MakeColorRef(24, 92, 100);
-                bgColor = Color.FromArgb(4, 18, 26);
+                captionColor = MakeColorRef(7, 19, 24);
+                textColor = MakeColorRef(238, 251, 250);
+                borderColor = MakeColorRef(28, 82, 92);
+                bgColor = Color.FromArgb(7, 19, 24);
             }
 
             try

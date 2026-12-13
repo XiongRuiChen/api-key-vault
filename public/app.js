@@ -3,10 +3,10 @@
   const THEME_KEY = 'api_key_vault_theme';
   const VIEW_KEY = 'api_key_vault_view';
   const THEME_COLORS = {
-    obsidian: '#0e0f22',
-    porcelain: '#f4eade',
-    gpt: '#181d1b',
-    aurora: '#062428',
+    obsidian: '#140e0c',
+    porcelain: '#f5f1ea',
+    gpt: '#141414',
+    aurora: '#071318',
   };
   const ALL = '全部';
   const PINNED = '已置顶';
@@ -2529,10 +2529,10 @@
       { id: 'cmd-bal-all', section: '快捷命令', icon: 'wallet', title: '全部查余额（3 并发）', sub: '刷新当前列表所有站点余额 / 账号钱包', hint: '命令', run: () => runBatchBalance() },
       { id: 'cmd-merge', section: '快捷命令', icon: 'layers', title: '按同站合并 Key', sub: '预览并无损归并相同 Base URL 的记录', hint: '命令', run: () => $('btn-merge-sites').click() },
       { id: 'cmd-export-enc', section: '快捷命令', icon: 'archive', title: '导出加密备份 (.enc.json)', sub: '下载本地加密备份文件', hint: '命令', run: () => downloadEncryptedBackup() },
-      { id: 'cmd-theme-obsidian', section: '切换主题', icon: 'sparkle', title: '主题：琉璃暗 (Obsidian)', sub: '深空磨砂暗色皮肤', hint: '主题', run: () => applyTheme('obsidian') },
-      { id: 'cmd-theme-porcelain', section: '切换主题', icon: 'sparkle', title: '主题：画册瓷白 (Porcelain)', sub: '轻盈浅色柔光皮肤', hint: '主题', run: () => applyTheme('porcelain') },
-      { id: 'cmd-theme-gpt', section: '切换主题', icon: 'sparkle', title: '主题：极简灰 (GPT)', sub: '克制中性深灰皮肤', hint: '主题', run: () => applyTheme('gpt') },
-      { id: 'cmd-theme-aurora', section: '切换主题', icon: 'sparkle', title: '主题：极光深海 (Aurora)', sub: '深青极光皮肤', hint: '主题', run: () => applyTheme('aurora') },
+      { id: 'cmd-theme-obsidian', section: '切换主题', icon: 'sparkle', title: '主题：静奢暗金 (Atelier)', sub: '深意式浓缩黑 · 香槟古铜高定皮肤', hint: '主题', run: () => applyTheme('obsidian') },
+      { id: 'cmd-theme-porcelain', section: '切换主题', icon: 'sparkle', title: '主题：暖象牙 (Ivory)', sub: '暖象牙石材 · 深棕墨色画册皮肤', hint: '主题', run: () => applyTheme('porcelain') },
+      { id: 'cmd-theme-gpt', section: '切换主题', icon: 'sparkle', title: '主题：极简石墨 (Graphite)', sub: '克制中性深灰建筑皮肤', hint: '主题', run: () => applyTheme('gpt') },
+      { id: 'cmd-theme-aurora', section: '切换主题', icon: 'sparkle', title: '主题：静奢深青 (Abyss)', sub: '深青墨色微光皮肤', hint: '主题', run: () => applyTheme('aurora') },
       { id: 'cmd-lock', section: '安全', icon: 'lock', title: '立即上锁保险库', sub: '清空内存密钥并返回解锁页', hint: '安全', run: () => $('btn-lock').click() },
     ];
   }
