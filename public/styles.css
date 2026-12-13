@@ -1308,11 +1308,15 @@ select option {
   background: var(--input-bg);
 }
 
-.search-wrap kbd {
+.search-wrap kbd,
+.search-wrap .kbd-btn {
   position: absolute;
   right: 9px;
   top: 50%;
   transform: translateY(-50%);
+}
+
+.search-wrap kbd {
   padding: 2px 6px;
   border-radius: 6px;
   border: 1px solid var(--border);
