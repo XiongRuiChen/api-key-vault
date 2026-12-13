@@ -2,6 +2,7 @@
   const TOKEN_KEY = 'api_key_vault_session_token';
   const THEME_KEY = 'api_key_vault_theme';
   const VIEW_KEY = 'api_key_vault_view';
+  const DENSITY_KEY = 'api_key_vault_density';
   const THEME_COLORS = {
     obsidian: '#140e0c',
     porcelain: '#f5f1ea',
@@ -272,9 +273,8 @@
     return `<span class="badge">${esc(expiresAt)} 到期</span>`;
   }
 
-  // ---------------- 主题 ----------------
-  function applyTheme(theme) {
-    const target = THEME_COLORS[theme] ? theme : 'obsidian';
+  // ---------------- 主题（支持 View Transitions 径向扩散） ----------------
+  function commitTheme(target) {
     document.documentElement.setAttribute('data-theme', target);
     localStorage.setItem(THEME_KEY, target);
     // 重建 theme-color 标签以触发 Edge/Chrome 标题栏实时重绘
@@ -292,6 +292,55 @@
       headers: { 'Content-Type': 'application/json', 'X-Vault-Client': '1' },
       body: JSON.stringify({ theme: target }),
     }).catch(() => {});
+  }
+
+  function applyTheme(theme, origin = null) {
+    const target = THEME_COLORS[theme] ? theme : 'obsidian';
+    const current = document.documentElement.getAttribute('data-theme');
+    const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const canTransition = origin && current !== target && typeof document.startViewTransition === 'function' && !prefersReduced;
+
+    if (!canTransition) {
+      commitTheme(target);
+      return;
+    }
+
+    const x = typeof origin.x === 'number' ? origin.x : window.innerWidth / 2;
+    const y = typeof origin.y === 'number' ? origin.y : window.innerHeight / 2;
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+    document.documentElement.style.setProperty('--vt-x', `${x}px`);
+    document.documentElement.style.setProperty('--vt-y', `${y}px`);
+    document.documentElement.style.setProperty('--vt-r', `${Math.ceil(endRadius)}px`);
+
+    try {
+      const vt = document.startViewTransition(() => commitTheme(target));
+      vt.finished.catch(() => {});
+    } catch {
+      commitTheme(target);
+    }
+  }
+
+  // ---------------- 显示密度（舒适 / 紧凑） ----------------
+  function applyDensity(density, announce = false) {
+    const target = density === 'compact' ? 'compact' : 'comfortable';
+    document.documentElement.setAttribute('data-density', target);
+    localStorage.setItem(DENSITY_KEY, target);
+    const btn = $('btn-density');
+    const label = $('btn-density-label');
+    if (btn) {
+      btn.classList.toggle('is-compact', target === 'compact');
+      btn.setAttribute('aria-pressed', String(target === 'compact'));
+      btn.title = target === 'compact' ? '当前：紧凑密度（点击切换舒适）' : '当前：舒适密度（点击切换紧凑）';
+    }
+    if (label) {
+      label.textContent = target === 'compact' ? '紧凑' : '舒适';
+    }
+    if (announce) {
+      showToast(target === 'compact' ? '已切换为紧凑密度' : '已切换为舒适密度');
+    }
   }
 
   // ---------------- Toast ----------------
@@ -349,6 +398,7 @@
   // ---------------- 认证流转 ----------------
   async function bootstrap() {
     applyTheme(localStorage.getItem(THEME_KEY) || 'obsidian');
+    applyDensity(localStorage.getItem(DENSITY_KEY) || 'comfortable');
     try {
       const status = await api('/api/status');
       state.initialized = status.initialized;
@@ -1648,7 +1698,16 @@
 
   $('theme-switcher').addEventListener('click', (e) => {
     const btn = e.target.closest('.theme-swatch');
-    if (btn) applyTheme(btn.dataset.themeVal);
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const x = e.clientX || rect.left + rect.width / 2;
+    const y = e.clientY || rect.top + rect.height / 2;
+    applyTheme(btn.dataset.themeVal, { x, y });
+  });
+
+  $('btn-density')?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-density');
+    applyDensity(cur === 'compact' ? 'comfortable' : 'compact', true);
   });
 
   $('btn-add').addEventListener('click', () => openEntryModal(null));
@@ -2529,10 +2588,14 @@
       { id: 'cmd-bal-all', section: '快捷命令', icon: 'wallet', title: '全部查余额（3 并发）', sub: '刷新当前列表所有站点余额 / 账号钱包', hint: '命令', run: () => runBatchBalance() },
       { id: 'cmd-merge', section: '快捷命令', icon: 'layers', title: '按同站合并 Key', sub: '预览并无损归并相同 Base URL 的记录', hint: '命令', run: () => $('btn-merge-sites').click() },
       { id: 'cmd-export-enc', section: '快捷命令', icon: 'archive', title: '导出加密备份 (.enc.json)', sub: '下载本地加密备份文件', hint: '命令', run: () => downloadEncryptedBackup() },
-      { id: 'cmd-theme-obsidian', section: '切换主题', icon: 'sparkle', title: '主题：静奢暗金 (Atelier)', sub: '深意式浓缩黑 · 香槟古铜高定皮肤', hint: '主题', run: () => applyTheme('obsidian') },
-      { id: 'cmd-theme-porcelain', section: '切换主题', icon: 'sparkle', title: '主题：暖象牙 (Ivory)', sub: '暖象牙石材 · 深棕墨色画册皮肤', hint: '主题', run: () => applyTheme('porcelain') },
-      { id: 'cmd-theme-gpt', section: '切换主题', icon: 'sparkle', title: '主题：极简石墨 (Graphite)', sub: '克制中性深灰建筑皮肤', hint: '主题', run: () => applyTheme('gpt') },
-      { id: 'cmd-theme-aurora', section: '切换主题', icon: 'sparkle', title: '主题：静奢深青 (Abyss)', sub: '深青墨色微光皮肤', hint: '主题', run: () => applyTheme('aurora') },
+      { id: 'cmd-density', section: '快捷操作', icon: 'density', title: document.documentElement.getAttribute('data-density') === 'compact' ? '切换为舒适密度' : '切换为紧凑密度', sub: '调整卡片、列表与统计栏间距，提升单屏信息量', hint: '界面', run: () => {
+        const cur = document.documentElement.getAttribute('data-density');
+        applyDensity(cur === 'compact' ? 'comfortable' : 'compact', true);
+      } },
+      { id: 'cmd-theme-obsidian', section: '切换主题', icon: 'sparkle', title: '主题：静奢暗金 (Atelier)', sub: '深意式浓缩黑 · 香槟古铜高定皮肤', hint: '主题', run: () => applyTheme('obsidian', { x: window.innerWidth / 2, y: 80 }) },
+      { id: 'cmd-theme-porcelain', section: '切换主题', icon: 'sparkle', title: '主题：暖象牙 (Ivory)', sub: '暖象牙石材 · 深棕墨色画册皮肤', hint: '主题', run: () => applyTheme('porcelain', { x: window.innerWidth / 2, y: 80 }) },
+      { id: 'cmd-theme-gpt', section: '切换主题', icon: 'sparkle', title: '主题：极简石墨 (Graphite)', sub: '克制中性深灰建筑皮肤', hint: '主题', run: () => applyTheme('gpt', { x: window.innerWidth / 2, y: 80 }) },
+      { id: 'cmd-theme-aurora', section: '切换主题', icon: 'sparkle', title: '主题：静奢深青 (Abyss)', sub: '深青墨色微光皮肤', hint: '主题', run: () => applyTheme('aurora', { x: window.innerWidth / 2, y: 80 }) },
       { id: 'cmd-lock', section: '安全', icon: 'lock', title: '立即上锁保险库', sub: '清空内存密钥并返回解锁页', hint: '安全', run: () => $('btn-lock').click() },
     ];
   }

@@ -14,6 +14,8 @@
       var t = localStorage.getItem('api_key_vault_theme') || 'obsidian';
       if (!map[t]) t = 'obsidian';
       document.documentElement.setAttribute('data-theme', t);
+      var d = localStorage.getItem('api_key_vault_density') === 'compact' ? 'compact' : 'comfortable';
+      document.documentElement.setAttribute('data-density', d);
       var m = document.querySelector('meta[name="theme-color"]');
       if (m) m.setAttribute('content', map[t]);
     })();
@@ -57,6 +59,7 @@
       <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
       <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
       <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="i-density" viewBox="0 0 24 24"><path d="M4 5h16M4 10h16M4 15h16M4 20h16"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
     </defs>
   </svg>
@@ -208,6 +211,9 @@
               <svg class="ic"><use href="#i-grid"/></svg><span class="hide-md">卡片</span>
             </button>
           </div>
+          <button type="button" id="btn-density" class="btn btn-glass density-btn" title="切换舒适 / 紧凑显示密度" aria-pressed="false">
+            <svg class="ic"><use href="#i-density"/></svg><span class="hide-md" id="btn-density-label">舒适</span>
+          </button>
           <button type="button" id="btn-test-all" class="btn btn-glass" title="对当前列表全部测速">
             <svg class="ic"><use href="#i-zap"/></svg><span class="hide-sm">全部测速</span>
           </button>

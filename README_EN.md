@@ -51,8 +51,8 @@ Tried a dozen different AI API relays and now your API keys are scattered across
   - Automatically probes standard New-API / One-API token endpoints (`/api/usage/token` and `/v1/dashboard/billing/*`) by default.
   - Expand **"Advanced: Custom Balance / Wallet Endpoint"** in the relay editor to configure any custom URL, HTTP method, auth mode (Bearer / `x-api-key` / Query / custom headers such as `New-Api-User` + Access Token), JSON dot-paths (e.g. `data.quota`, `balance_infos.0.total_balance`), divisor, currency (`$` / `¥`), and scope (Account Wallet vs. Key Quota). Includes one-click presets for **New-API Account Wallet, DeepSeek, SiliconFlow, and OpenRouter**, plus a **live test & raw JSON preview** button!
 
-### 🎨 4. Frosted Glass UI & Native Windows 11 Desktop Client
-- Four handcrafted frosted-glass themes (**Obsidian**, **Porcelain**, **GPT Minimal**, and **Aurora**) with unified design tokens, depth-layered glass, zero-flicker single-card partial patching, a 3-tab relay editor (drag-to-reorder keys + side-by-side JSON preview), frosted double-click danger confirmations, a `Ctrl+K` Command Palette, 3-way concurrent batch speed/balance queues with a live progress bar, and an expiry/low-balance alert strip!
+### 🎨 4. Quiet Editorial Luxury UI & Native Windows 11 Desktop Client
+- Redesigned around an **Architectural Quiet Editorial Luxury** design language with four curated themes (**Atelier**, **Ivory**, **Graphite**, and **Abyss**), featuring **View Transitions radial theme diffusion**, **Comfortable / Compact density toggle**, crisp 1px hairlines, inverted high-contrast CTAs, zero-flicker single-card partial patching, a numbered 3-tab relay editor (`01`–`03` + drag-to-reorder keys + equal-height JSON preview), frosted double-click danger confirmations, a `Ctrl+K` Command Palette, 3-way concurrent batch speed/balance queues with a live progress bar, and an expiry/low-balance alert strip!
 - Build a native **Windows WebView2 `APIKeyVault.exe`** in one command: no console window, custom multi-size HD icon, single-instance focus, system tray controls, automatic backend cleanup on exit, and **live DWM titlebar color syncing** across all four themes!
 
 ---
@@ -64,7 +64,7 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 - Windows native desktop `.exe`: Windows 10/11 (uses built-in WebView2 Runtime; `.NET Framework 4.x` `csc.exe` is only needed if building from source)
 
 ### Option 1: Download Portable Windows Release (Recommended)
-1. Download the latest `APIKeyVault-v1.2.0-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) and extract it anywhere.
+1. Download the latest `APIKeyVault-v1.3.0-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) and extract it anywhere.
 2. Double-click **`APIKeyVault.exe`** and set a strong master password (12+ character random password or passphrase recommended) on first launch!
 3. Right-click its system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
 > Upgrading from `v1.0.0`: keep your existing `data/` folder and overwrite the remaining files; your vault's `scrypt` parameters will seamlessly upgrade to `N=65536` on next unlock.
