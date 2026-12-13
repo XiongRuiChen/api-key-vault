@@ -265,166 +265,194 @@
     </div>
   </div>
 
-  <!-- 弹窗：新增/编辑 -->
+  <!-- 弹窗：新增/编辑（三段式 Tab 布局） -->
   <div id="entry-modal" class="modal-backdrop hidden">
-    <div class="modal">
+    <div class="modal modal-entry">
       <div class="modal-header">
         <h2 id="entry-modal-title">新增中转站</h2>
         <button type="button" class="icon-btn" data-close-modal="entry-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
-      <form id="entry-form" autocomplete="off">
-        <input type="hidden" id="entry-id" />
-        <div class="field-row">
-          <div class="field">
-            <label for="entry-name">站点名称 *</label>
-            <input id="entry-name" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：主力 New-API / 公益站 A" required />
-          </div>
-          <div class="field">
-            <label for="entry-provider">协议 / 站点类型</label>
-            <select id="entry-provider">
-              <option value="new-api">New-API / One-API (OpenAI 兼容)</option>
-              <option value="openai">OpenAI 标准协议</option>
-              <option value="anthropic">Anthropic 原生协议</option>
-              <option value="gemini">Gemini 原生协议</option>
-              <option value="custom">其他自定义</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="entry-baseurl">Base URL（接口地址）*</label>
-          <input id="entry-baseurl" class="mono" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="https://api.example.com/v1" required />
-        </div>
-        <div class="field">
-          <div class="label-row">
-            <label>API Keys *</label>
-            <button type="button" id="btn-add-key" class="btn btn-xs btn-glass"><svg class="ic"><use href="#i-plus"/></svg>添加 Key</button>
-          </div>
-          <div id="entry-keys-list" class="keys-editor-list"></div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="entry-group">分组</label>
-            <div class="inline-select-add">
-              <select id="entry-group"></select>
-              <button type="button" id="btn-entry-add-group" class="btn btn-glass btn-icon-sq" title="新建分组" aria-label="新建分组">
-                <svg class="ic"><use href="#i-plus"/></svg>
-              </button>
-            </div>
-          </div>
-          <div class="field">
-            <label for="entry-tags">标签（逗号或空格分隔）</label>
-            <input id="entry-tags" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="Claude, 低倍率, 稳定" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="entry-price">倍率 / 价格备注</label>
-            <input id="entry-price" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：1元=1刀 / 0.5x" />
-          </div>
-          <div class="field">
-            <label for="entry-expires">到期日期（可选）</label>
-            <input id="entry-expires" type="date" autocomplete="off" data-lpignore="true" data-form-type="other" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="entry-siteurl">控制台网址（可选，仅支持 http/https）</label>
-          <input id="entry-siteurl" class="mono" type="url" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="https://example.com" />
-        </div>
-        <div class="field">
-          <label for="entry-notes">备注</label>
-          <textarea id="entry-notes" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="账号邮箱、渠道特性、限流情况..."></textarea>
-        </div>
 
-        <details id="entry-balance-details" class="advanced-section">
-          <summary>
-            <span class="advanced-summary-title">
-              <svg class="ic"><use href="#i-wallet"/></svg>
-              <span>高级：自定义余额 / 钱包查询接口（可选）</span>
-            </span>
-            <span id="bal-config-badge" class="badge hidden">已配置</span>
-          </summary>
-          <div class="advanced-body">
-            <div class="field">
-              <label for="bal-preset">快捷模板（一键填充常见钱包余额接口）</label>
-              <select id="bal-preset">
-                <option value="">选择模板一键填充...</option>
-                <option value="newapi-wallet">New-API / One-API 账号钱包余额 (/api/user/self)</option>
-                <option value="deepseek">DeepSeek 官方钱包余额 (/user/balance)</option>
-                <option value="siliconflow">SiliconFlow 钱包余额 (/v1/user/info)</option>
-                <option value="openrouter">OpenRouter 钱包余额 (/api/v1/credits)</option>
-                <option value="clear">清空自定义（恢复默认 Key 额度探测）</option>
-              </select>
+      <div id="entry-tabs" class="segmented-tabs" role="tablist" aria-label="编辑分区">
+        <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-entry-tab="basic">
+          <span>基础信息</span>
+          <span class="tab-err-dot hidden" data-tab-err="basic"></span>
+        </button>
+        <button type="button" class="seg-tab" role="tab" aria-selected="false" data-entry-tab="keys">
+          <span>API Keys</span>
+          <span id="entry-tab-keys-count" class="tab-count">1</span>
+          <span class="tab-err-dot hidden" data-tab-err="keys"></span>
+        </button>
+        <button type="button" class="seg-tab" role="tab" aria-selected="false" data-entry-tab="balance">
+          <span>余额接口</span>
+          <span id="bal-config-badge" class="tab-active-dot hidden" title="已配置自定义余额接口"></span>
+        </button>
+      </div>
+
+      <form id="entry-form" class="entry-tab-form" autocomplete="off" novalidate>
+        <input type="hidden" id="entry-id" />
+
+        <div class="entry-tab-scroll">
+          <!-- Tab 1: 基础信息 -->
+          <div class="entry-tab-panel" data-entry-panel="basic">
+            <div class="field-row">
+              <div class="field">
+                <label for="entry-name">站点名称 *</label>
+                <input id="entry-name" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：主力 New-API / 公益站 A" required />
+              </div>
+              <div class="field">
+                <label for="entry-provider">协议 / 站点类型</label>
+                <select id="entry-provider">
+                  <option value="new-api">New-API / One-API (OpenAI 兼容)</option>
+                  <option value="openai">OpenAI 标准协议</option>
+                  <option value="anthropic">Anthropic 原生协议</option>
+                  <option value="gemini">Gemini 原生协议</option>
+                  <option value="custom">其他自定义</option>
+                </select>
+              </div>
             </div>
             <div class="field">
-              <label for="bal-url">余额接口地址（填相对路径如 /api/user/self 或完整 https:// URL，留空走默认）</label>
-              <input id="bal-url" class="mono" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="/api/user/self 或 https://api.example.com/user/balance" />
-              <div id="bal-host-warn" class="warn-inline hidden">注意：自定义余额域名与 Base URL 不同，查询时会向该地址发送鉴权信息，请确认信任。</div>
+              <label for="entry-baseurl">Base URL（接口地址）*</label>
+              <input id="entry-baseurl" class="mono" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="https://api.example.com/v1" required />
             </div>
             <div class="field-row">
               <div class="field">
-                <label for="bal-method">请求方法</label>
-                <select id="bal-method">
-                  <option value="GET">GET</option>
-                  <option value="POST">POST</option>
-                </select>
+                <label for="entry-group">分组</label>
+                <div class="inline-select-add">
+                  <select id="entry-group"></select>
+                  <button type="button" id="btn-entry-add-group" class="btn btn-glass btn-icon-sq" title="新建分组" aria-label="新建分组">
+                    <svg class="ic"><use href="#i-plus"/></svg>
+                  </button>
+                </div>
               </div>
               <div class="field">
-                <label for="bal-auth">鉴权方式</label>
-                <select id="bal-auth">
-                  <option value="bearer">Authorization: Bearer &lt;API Key&gt;</option>
-                  <option value="x-api-key">x-api-key: &lt;API Key&gt;</option>
-                  <option value="query">URL 参数 (?key=&lt;API Key&gt;)</option>
-                  <option value="custom">仅使用下方自定义请求头（如 Access Token）</option>
-                </select>
+                <label for="entry-tags">标签（逗号或空格分隔）</label>
+                <input id="entry-tags" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="Claude, 低倍率, 稳定" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="entry-price">倍率 / 价格备注</label>
+                <input id="entry-price" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如：1元=1刀 / 0.5x" />
+              </div>
+              <div class="field">
+                <label for="entry-expires">到期日期（可选）</label>
+                <input id="entry-expires" type="date" autocomplete="off" data-lpignore="true" data-form-type="other" />
               </div>
             </div>
             <div class="field">
-              <label for="bal-headers">自定义请求头（可选，每行 Header: Value 或 JSON，支持 {{key}} 占位符）</label>
-              <textarea id="bal-headers" class="mono code-area-sm" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如 New-API 查账号钱包：&#10;Authorization: Bearer 你的系统访问令牌&#10;New-Api-User: 你的用户ID"></textarea>
+              <label for="entry-siteurl">控制台网址（可选，仅支持 http/https）</label>
+              <input id="entry-siteurl" class="mono" type="url" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="https://example.com" />
             </div>
-            <div class="field-row three-col">
-              <div class="field">
-                <label for="bal-rem-path">剩余余额路径</label>
-                <input id="bal-rem-path" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="如 data.quota（留空自动猜）" />
-              </div>
-              <div class="field">
-                <label for="bal-used-path">已用路径（可选）</label>
-                <input id="bal-used-path" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="如 data.used_quota" />
-              </div>
-              <div class="field">
-                <label for="bal-total-path">总额路径（可选）</label>
-                <input id="bal-total-path" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="如 data.total_credits" />
-              </div>
+            <div class="field">
+              <label for="entry-notes">备注</label>
+              <textarea id="entry-notes" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="账号邮箱、渠道特性、限流情况..."></textarea>
             </div>
-            <div class="field-row three-col">
-              <div class="field">
-                <label for="bal-divisor">换算除数</label>
-                <input id="bal-divisor" class="mono" type="number" step="any" min="0.0001" value="1" placeholder="1 或 500000" />
-              </div>
-              <div class="field">
-                <label for="bal-currency">货币符号</label>
-                <select id="bal-currency">
-                  <option value="$">$ (USD)</option>
-                  <option value="¥">¥ (CNY)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="bal-scope">余额口径</label>
-                <select id="bal-scope">
-                  <option value="wallet">账号钱包余额</option>
-                  <option value="token">单个 Key 额度</option>
-                </select>
-              </div>
-            </div>
-            <div class="inline-row">
-              <button type="button" id="btn-bal-preview" class="btn btn-sm btn-glass"><svg class="ic"><use href="#i-activity"/></svg>试跑并预览原始 JSON</button>
-              <span class="field-hint flat">自定义请求头与 Token 同样以 AES-256-GCM 加密保存。</span>
-            </div>
-            <div id="bal-preview-box" class="bal-preview-box hidden"></div>
           </div>
-        </details>
 
-        <div class="modal-footer">
+          <!-- Tab 2: API Keys -->
+          <div class="entry-tab-panel hidden" data-entry-panel="keys">
+            <div class="field">
+              <div class="label-row">
+                <label>API Keys * <span class="label-sub">（拖拽左侧手柄可调整顺序，首条为主力 Key）</span></label>
+                <button type="button" id="btn-add-key" class="btn btn-xs btn-glass"><svg class="ic"><use href="#i-plus"/></svg>添加 Key</button>
+              </div>
+              <div id="entry-keys-list" class="keys-editor-list"></div>
+            </div>
+          </div>
+
+          <!-- Tab 3: 自定义余额 / 钱包查询接口 -->
+          <div class="entry-tab-panel hidden" data-entry-panel="balance">
+            <div class="balance-split-layout">
+              <div class="balance-config-col">
+                <div class="field">
+                  <label for="bal-preset">快捷模板（一键填充常见钱包余额接口）</label>
+                  <select id="bal-preset">
+                    <option value="">选择模板一键填充...</option>
+                    <option value="newapi-wallet">New-API / One-API 账号钱包余额 (/api/user/self)</option>
+                    <option value="deepseek">DeepSeek 官方钱包余额 (/user/balance)</option>
+                    <option value="siliconflow">SiliconFlow 钱包余额 (/v1/user/info)</option>
+                    <option value="openrouter">OpenRouter 钱包余额 (/api/v1/credits)</option>
+                    <option value="clear">清空自定义（恢复默认 Key 额度探测）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="bal-url">余额接口地址（/相对路径 或 https://，留空走默认）</label>
+                  <input id="bal-url" class="mono" type="text" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="/api/user/self 或 https://api.example.com/user/balance" />
+                  <div id="bal-host-warn" class="warn-inline hidden">注意：自定义余额域名与 Base URL 不同，查询时会向该地址发送鉴权信息，请确认信任。</div>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="bal-method">请求方法</label>
+                    <select id="bal-method">
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="bal-auth">鉴权方式</label>
+                    <select id="bal-auth">
+                      <option value="bearer">Authorization: Bearer &lt;API Key&gt;</option>
+                      <option value="x-api-key">x-api-key: &lt;API Key&gt;</option>
+                      <option value="query">URL 参数 (?key=&lt;API Key&gt;)</option>
+                      <option value="custom">仅使用自定义请求头（如 Access Token）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="bal-headers">自定义请求头（每行 Header: Value 或 JSON，支持 {{key}}）</label>
+                  <textarea id="bal-headers" class="mono code-area-sm" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="例如 New-API 查账号钱包：&#10;Authorization: Bearer 你的系统访问令牌&#10;New-Api-User: 你的用户ID"></textarea>
+                </div>
+                <div class="field-row three-col">
+                  <div class="field">
+                    <label for="bal-rem-path">剩余余额路径</label>
+                    <input id="bal-rem-path" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="data.quota" />
+                  </div>
+                  <div class="field">
+                    <label for="bal-used-path">已用路径</label>
+                    <input id="bal-used-path" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="data.used_quota" />
+                  </div>
+                  <div class="field">
+                    <label for="bal-total-path">总额路径</label>
+                    <input id="bal-total-path" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="data.total_credits" />
+                  </div>
+                </div>
+                <div class="field-row three-col">
+                  <div class="field">
+                    <label for="bal-divisor">换算除数</label>
+                    <input id="bal-divisor" class="mono" type="number" step="any" min="0.0001" value="1" placeholder="1 或 500000" />
+                  </div>
+                  <div class="field">
+                    <label for="bal-currency">货币符号</label>
+                    <select id="bal-currency">
+                      <option value="$">$ (USD)</option>
+                      <option value="¥">¥ (CNY)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="bal-scope">余额口径</label>
+                    <select id="bal-scope">
+                      <option value="wallet">账号钱包余额</option>
+                      <option value="token">单个 Key 额度</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="balance-preview-col">
+                <div class="balance-preview-head">
+                  <span class="balance-preview-title">实时调试与 JSON 预览</span>
+                  <button type="button" id="btn-bal-preview" class="btn btn-xs btn-glass"><svg class="ic"><use href="#i-activity"/></svg>试跑预览</button>
+                </div>
+                <div id="bal-preview-box" class="bal-preview-box">
+                  <div class="bal-preview-placeholder">填写接口地址后点击「试跑预览」，即可直接查看返回的原始 JSON 并核对字段路径。<br><br>自定义请求头与 Access Token 同样以 AES-256-GCM 加密保存在本地。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer modal-footer-sticky">
           <button type="button" class="btn btn-glass" data-close-modal="entry-modal">取消</button>
           <button type="submit" class="btn btn-primary">保存</button>
         </div>
@@ -610,6 +638,21 @@
           <button type="submit" class="btn btn-primary" id="group-submit-btn">确定</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：通用磨砂确认框 -->
+  <div id="confirm-modal" class="modal-backdrop modal-layer-top hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="confirm-modal-title">请确认</h2>
+        <button type="button" class="icon-btn" id="confirm-modal-x" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <p id="confirm-modal-msg" class="confirm-modal-msg"></p>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-glass" id="confirm-modal-cancel">取消</button>
+        <button type="button" class="btn btn-danger" id="confirm-modal-ok">确定</button>
+      </div>
     </div>
   </div>
 

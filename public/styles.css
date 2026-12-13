@@ -10,6 +10,7 @@
   --orb-3: rgba(45, 212, 191, 0.32);
 
   --glass: rgba(20, 22, 38, 0.52);
+  --glass-card: rgba(20, 22, 38, 0.72);
   --glass-side: rgba(16, 18, 32, 0.58);
   --glass-top: rgba(18, 20, 36, 0.62);
   --glass-strong: rgba(20, 23, 40, 0.86);
@@ -21,7 +22,8 @@
 
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.18);
-  --edge-hi: rgba(255, 255, 255, 0.16);
+  --edge-hi: rgba(255, 255, 255, 0.14);
+  --edge-hi-strong: rgba(255, 255, 255, 0.28);
   --edge-lo: rgba(255, 255, 255, 0.02);
 
   --text: #f3f5fb;
@@ -55,6 +57,7 @@
   --orb-3: rgba(45, 212, 191, 0.3);
 
   --glass: rgba(255, 255, 255, 0.5);
+  --glass-card: rgba(255, 255, 255, 0.72);
   --glass-side: rgba(255, 255, 255, 0.55);
   --glass-top: rgba(255, 255, 255, 0.62);
   --glass-strong: rgba(255, 255, 255, 0.9);
@@ -66,7 +69,8 @@
 
   --border: rgba(30, 34, 52, 0.09);
   --border-strong: rgba(30, 34, 52, 0.18);
-  --edge-hi: rgba(255, 255, 255, 0.95);
+  --edge-hi: rgba(255, 255, 255, 0.92);
+  --edge-hi-strong: rgba(255, 255, 255, 1);
   --edge-lo: rgba(255, 255, 255, 0.3);
 
   --text: #161925;
@@ -100,6 +104,7 @@
   --orb-3: rgba(56, 189, 248, 0.18);
 
   --glass: rgba(36, 36, 36, 0.55);
+  --glass-card: rgba(34, 34, 34, 0.78);
   --glass-side: rgba(30, 30, 30, 0.62);
   --glass-top: rgba(32, 32, 32, 0.66);
   --glass-strong: rgba(38, 38, 38, 0.92);
@@ -111,7 +116,8 @@
 
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.18);
-  --edge-hi: rgba(255, 255, 255, 0.12);
+  --edge-hi: rgba(255, 255, 255, 0.11);
+  --edge-hi-strong: rgba(255, 255, 255, 0.22);
   --edge-lo: rgba(255, 255, 255, 0.02);
 
   --text: #ececec;
@@ -145,6 +151,7 @@
   --orb-3: rgba(139, 92, 246, 0.38);
 
   --glass: rgba(10, 30, 38, 0.5);
+  --glass-card: rgba(10, 30, 38, 0.72);
   --glass-side: rgba(8, 26, 34, 0.58);
   --glass-top: rgba(9, 28, 36, 0.62);
   --glass-strong: rgba(10, 30, 38, 0.9);
@@ -156,7 +163,8 @@
 
   --border: rgba(148, 240, 224, 0.11);
   --border-strong: rgba(148, 240, 224, 0.24);
-  --edge-hi: rgba(204, 251, 241, 0.18);
+  --edge-hi: rgba(204, 251, 241, 0.16);
+  --edge-hi-strong: rgba(204, 251, 241, 0.32);
   --edge-lo: rgba(204, 251, 241, 0.02);
 
   --text: #ecfeff;
@@ -183,12 +191,41 @@
 }
 
 :root {
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  /* 字体栈：优先 Windows 11 原生可变字体与系统等宽字体 */
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", ui-monospace, Consolas, monospace;
-  --blur: blur(26px) saturate(170%);
-  --blur-strong: blur(34px) saturate(180%);
-  --radius-lg: 20px;
-  --radius: 14px;
+
+  /* 6 级字号体系 */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-base: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+
+  /* 4px 间距网格 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  /* 4 级圆角体系 */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --radius: var(--r-md);
+  --radius-lg: var(--r-xl);
+
+  /* 玻璃景深分层：侧栏(L0) / 卡片(L1 无模糊) / 浮层(L2) / 模态(L3) */
+  --blur-l0: blur(20px) saturate(160%);
+  --blur: blur(28px) saturate(175%);
+  --blur-strong: blur(36px) saturate(185%);
+
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --noise: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
 }
@@ -1587,21 +1624,44 @@ select option {
   gap: 14px;
 }
 
+/* 卡片层（L1）：采用轻盈半透明假玻璃 + 1px 顶部高光，拉开与浮层远近层次并提升滚动帧率 */
+.stat-card.glass,
+.entry-card.glass,
+.site-acc-item.glass {
+  background: linear-gradient(160deg, var(--glass-hi), transparent 42%), var(--glass-card);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: var(--r-lg);
+}
+
+.sidebar.glass {
+  backdrop-filter: var(--blur-l0);
+  -webkit-backdrop-filter: var(--blur-l0);
+}
+
+.metric-chip,
+.key-bal-badge,
+.stat-value {
+  font-variant-numeric: tabular-nums;
+}
+
 .entry-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 16px 12px;
-  border-radius: 18px;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
+  border-radius: var(--r-lg);
   overflow: hidden;
-  animation: rise 0.45s var(--ease) both;
-  transition: transform 0.25s var(--ease), border-color 0.2s ease, box-shadow 0.25s ease;
+  transition: border-color 0.2s ease, box-shadow 0.22s ease;
+}
+
+.cards-grid.is-entering .entry-card {
+  animation: rise 0.38s var(--ease) both;
 }
 
 .entry-card:hover {
-  transform: translateY(-2px);
   border-color: var(--border-strong);
-  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-lg);
+  box-shadow: inset 0 1px 0 var(--edge-hi-strong), var(--shadow-lg);
 }
 
 /* 顶部状态光条 */
@@ -2390,14 +2450,18 @@ select option {
 }
 
 .site-acc-item {
-  border-radius: 16px;
+  border-radius: var(--r-lg);
   overflow: hidden;
-  animation: rise 0.4s var(--ease) both;
-  transition: border-color 0.2s ease, box-shadow 0.25s ease;
+  transition: border-color 0.2s ease, box-shadow 0.22s ease;
+}
+
+.sites-accordion.is-entering .site-acc-item {
+  animation: rise 0.34s var(--ease) both;
 }
 
 .site-acc-item:hover {
   border-color: var(--border-strong);
+  box-shadow: inset 0 1px 0 var(--edge-hi-strong), var(--shadow);
 }
 
 .site-acc-item.pinned {
@@ -3112,6 +3176,235 @@ select option {
   color: var(--text-2);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* 磨砂确认弹窗 */
+.confirm-modal-msg {
+  margin: 0 0 6px;
+  font-size: var(--fs-base);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+#confirm-modal-ok.is-armed {
+  background: var(--err);
+  border-color: var(--err);
+  color: #fff;
+  box-shadow: 0 0 0 3px var(--err-soft);
+}
+
+/* =========================================================
+   三段式 Tab 编辑弹窗与多 Key 拖拽排序
+   ========================================================= */
+.modal-entry {
+  max-width: min(820px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 20px 24px 18px;
+}
+
+.modal-entry .modal-header {
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.segmented-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.seg-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 13px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-base);
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.seg-tab:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.seg-tab.active {
+  background: var(--surface-hover);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 var(--edge-hi), 0 2px 8px -2px rgba(0, 0, 0, 0.25);
+}
+
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.tab-active-dot,
+.tab-err-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tab-active-dot {
+  background: var(--ok);
+  box-shadow: 0 0 6px var(--ok);
+}
+
+.tab-err-dot {
+  background: var(--err);
+  box-shadow: 0 0 6px var(--err);
+}
+
+.entry-tab-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.entry-tab-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.modal-footer-sticky {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.label-sub {
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.key-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  color: var(--text-3);
+  cursor: grab;
+  user-select: none;
+  font-size: 13px;
+  letter-spacing: -1px;
+  flex-shrink: 0;
+}
+
+.key-drag-handle:active {
+  cursor: grabbing;
+}
+
+.key-edit-row.is-dragging {
+  opacity: 0.45;
+  border-radius: var(--r-sm);
+}
+
+.key-primary-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 余额接口 Tab：宽屏左右分栏（左表单、右 JSON 预览） */
+.balance-split-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.balance-preview-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+}
+
+.balance-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.balance-preview-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.balance-preview-col .bal-preview-box {
+  margin-top: 0;
+  min-height: 220px;
+}
+
+.balance-preview-col .bal-preview-raw {
+  max-height: 280px;
+}
+
+.bal-preview-placeholder {
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--text-3);
+  padding: 6px 2px;
+}
+
+@media (max-width: 860px) {
+  .balance-split-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .balance-preview-col {
+    position: static;
+  }
+
+  .balance-preview-col .bal-preview-box {
+    min-height: 110px;
+  }
 }
 
 @media (max-width: 640px) {

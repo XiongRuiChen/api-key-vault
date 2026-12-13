@@ -11,7 +11,7 @@
   const ALL = '全部';
   const PINNED = '已置顶';
   const DEFAULT_GROUP = '默认';
-  const NO_BACKDROP_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'backup-modal', 'group-modal', 'merge-modal', 'plain-export-modal']);
+  const NO_BACKDROP_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'backup-modal', 'group-modal', 'merge-modal', 'plain-export-modal', 'confirm-modal']);
   const NO_ESC_CLOSE_MODALS = new Set(['entry-modal', 'password-modal', 'plain-export-modal']);
 
   const state = {
@@ -479,7 +479,7 @@
       }
       state.expandedInitialized = true;
     }
-    renderAll();
+    renderAll({ animate: true });
   }
 
   // 与服务端同步锁定状态（闲置超时由服务端判定）
@@ -742,6 +742,16 @@
       <span class="dot dot-err"></span>探针异常</span>`;
   }
 
+  function balanceBadge(bal) {
+    if (!bal) return '';
+    if (bal.ok) {
+      const cur = bal.currency || '$';
+      const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? formatMoney(bal.remainingUsd, cur) : '已查');
+      return `<span class="key-bal-badge" title="${esc(bal.scope === 'wallet' ? '账号钱包余额' : '此 Key 剩余额度')}">${esc(txt)}</span>`;
+    }
+    return `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
+  }
+
   function cardHtml(entry, index) {
     const id = esc(entry.id);
     const keys = getEntryKeys(entry);
@@ -767,17 +777,7 @@
         .map((k) => {
           const isActive = k.id === activeKey.id;
           const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
-          const bal = k.lastBalance;
-          let balBadge = '';
-          if (bal) {
-            if (bal.ok) {
-              const cur = bal.currency || '$';
-              const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? formatMoney(bal.remainingUsd, cur) : '已查');
-              balBadge = `<span class="key-bal-badge" title="${esc(bal.scope === 'wallet' ? '账号钱包余额' : '此 Key 剩余额度')}">${esc(txt)}</span>`;
-            } else {
-              balBadge = `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
-            }
-          }
+          const balBadge = balanceBadge(k.lastBalance);
           return `
             <div class="kv-row kv-key-row ${isActive ? 'is-active' : ''}">
               <button type="button" class="key-select-badge ${isActive ? 'active' : ''}" data-action="select-key" data-id="${id}" data-key-id="${esc(k.id)}" title="点击选中此 Key 进行测速/探针/查余额">${esc(k.label || 'Key')}</button>
@@ -791,7 +791,7 @@
     }
 
     return `
-    <article class="glass entry-card ${status} ${entry.pinned ? 'pinned' : ''}" style="animation-delay:${Math.min(index, 12) * 30}ms">
+    <article class="glass entry-card ${status} ${entry.pinned ? 'pinned' : ''}" data-entry-id="${id}" style="animation-delay:${Math.min(index, 12) * 28}ms">
       <div class="card-head">
         <div class="avatar" style="--h:${hueOf(entry.name)}">${esc(initialOf(entry.name))}</div>
         <div class="card-title-wrap">
@@ -849,17 +849,7 @@
     state.view = view === 'cards' ? 'cards' : 'grouped';
     localStorage.setItem(VIEW_KEY, state.view);
     syncViewSwitcher();
-    renderCards();
-  }
-
-  function keyBalanceBadgeHtml(bal) {
-    if (!bal) return '';
-    if (bal.ok) {
-      const cur = bal.currency || '$';
-      const txt = bal.unlimited ? '无限' : (typeof bal.remainingUsd === 'number' ? formatMoney(bal.remainingUsd, cur) : '已查');
-      return `<span class="key-bal-badge" title="${esc(bal.scope === 'wallet' ? '账号钱包余额' : '此 Key 剩余额度')}">${esc(txt)}</span>`;
-    }
-    return `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
+    renderCards({ animate: true });
   }
 
   function siteAccordionHtml(entry, index) {
@@ -877,7 +867,7 @@
         .map((k) => {
           const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
           const keyBusy = state.busyKeyIds.has(`${entry.id}:${k.id}`);
-          const balBadge = keyBalanceBadgeHtml(k.lastBalance);
+          const balBadge = balanceBadge(k.lastBalance);
           return `
             <div class="site-key-row">
               <span class="site-key-label" title="${esc(k.note || k.label)}">${esc(k.label || 'Key')}</span>
@@ -931,7 +921,7 @@
     }
 
     return `
-      <article class="glass site-acc-item ${status} ${entry.pinned ? 'pinned' : ''} ${isExpanded ? 'is-expanded' : ''}" style="animation-delay:${Math.min(index, 12) * 25}ms">
+      <article class="glass site-acc-item ${status} ${entry.pinned ? 'pinned' : ''} ${isExpanded ? 'is-expanded' : ''}" data-entry-id="${id}" style="animation-delay:${Math.min(index, 12) * 24}ms">
         <div class="site-acc-head" data-toggle-site="${id}" aria-expanded="${isExpanded ? 'true' : 'false'}">
           <span class="site-acc-chevron" aria-hidden="true">${ic('chevron-right')}</span>
           <div class="avatar avatar-sm" style="--h:${hueOf(entry.name)}">${esc(initialOf(entry.name))}</div>
@@ -965,7 +955,51 @@
       </article>`;
   }
 
-  function renderCards() {
+  let enterAnimTimer = 0;
+
+  function triggerEnteringAnimation(container) {
+    if (!container) return;
+    clearTimeout(enterAnimTimer);
+    container.classList.remove('is-entering');
+    void container.offsetWidth;
+    container.classList.add('is-entering');
+    enterAnimTimer = setTimeout(() => container.classList.remove('is-entering'), 550);
+  }
+
+  function syncAccordionToolbar() {
+    if (state.view !== 'grouped') return;
+    const list = getFilteredEntries();
+    if (!list.length) return;
+    const totalKeys = list.reduce((sum, e) => sum + getEntryKeys(e).length, 0);
+    $('accordion-summary').textContent = `${list.length} 个中转站 · 共 ${totalKeys} 个 Key`;
+    const allExpanded = list.every((e) => state.expandedSiteIds.has(e.id));
+    const toggleAllBtn = $('btn-toggle-all-sites');
+    toggleAllBtn.classList.toggle('is-all-expanded', allExpanded);
+    toggleAllBtn.querySelector('span').textContent = allExpanded ? '全部收起' : '全部展开';
+  }
+
+  /**
+   * 单卡局部刷新：仅替换单个中转站节点，避免整屏重绘、闪烁与滚动位置丢失
+   * @param {string} id
+   */
+  function patchEntry(id) {
+    const entry = state.entries.find((e) => e.id === id);
+    if (!entry) return renderCards();
+    const container = state.view === 'grouped' ? $('sites-accordion') : $('cards-grid');
+    if (!container || container.classList.contains('hidden')) return renderCards();
+    const existing = container.querySelector(`article[data-entry-id="${CSS.escape(id)}"]`);
+    if (!existing) return renderCards();
+    const html = state.view === 'grouped' ? siteAccordionHtml(entry, 0) : cardHtml(entry, 0);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html.trim();
+    const nextNode = tpl.content.firstElementChild;
+    if (nextNode) {
+      existing.replaceWith(nextNode);
+      syncAccordionToolbar();
+    }
+  }
+
+  function renderCards({ animate = false } = {}) {
     const list = getFilteredEntries();
     renderHeading(list.length);
     const grid = $('cards-grid');
@@ -995,14 +1029,9 @@
       toolbar.classList.remove('hidden');
       acc.classList.remove('hidden');
 
-      const totalKeys = list.reduce((sum, e) => sum + getEntryKeys(e).length, 0);
-      $('accordion-summary').textContent = `${list.length} 个中转站 · 共 ${totalKeys} 个 Key`;
-      const allExpanded = list.every((e) => state.expandedSiteIds.has(e.id));
-      const toggleAllBtn = $('btn-toggle-all-sites');
-      toggleAllBtn.classList.toggle('is-all-expanded', allExpanded);
-      toggleAllBtn.querySelector('span').textContent = allExpanded ? '全部收起' : '全部展开';
-
       acc.innerHTML = list.map(siteAccordionHtml).join('');
+      syncAccordionToolbar();
+      if (animate) triggerEnteringAnimation(acc);
       return;
     }
 
@@ -1011,12 +1040,13 @@
     toolbar.classList.add('hidden');
     grid.classList.remove('hidden');
     grid.innerHTML = list.map(cardHtml).join('');
+    if (animate) triggerEnteringAnimation(grid);
   }
 
-  function renderAll() {
+  function renderAll({ animate = false } = {}) {
     renderSidebar();
     renderStats();
-    renderCards();
+    renderCards({ animate });
   }
 
   // ---------------- 弹窗 ----------------
@@ -1030,6 +1060,58 @@
     $(id).classList.add('hidden');
   }
 
+  let confirmResolver = null;
+  let confirmArmed = false;
+
+  function settleConfirm(result) {
+    const fn = confirmResolver;
+    confirmResolver = null;
+    confirmArmed = false;
+    $('confirm-modal-ok').classList.remove('is-armed');
+    closeModal('confirm-modal');
+    if (fn) fn(result);
+  }
+
+  /**
+   * 磨砂玻璃确认框（替代原生 confirm；危险操作默认启用二次点击防误删）
+   */
+  function confirmDialog({
+    title = '请确认',
+    message = '',
+    danger = true,
+    confirmText = '确定',
+    armedText = '再次点击以确认',
+    doubleCheck = true,
+  } = {}) {
+    if (confirmResolver) settleConfirm(false);
+    $('confirm-modal-title').textContent = title;
+    $('confirm-modal-msg').textContent = message;
+    const okBtn = $('confirm-modal-ok');
+    okBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+    okBtn.textContent = confirmText;
+    okBtn.dataset.armedText = armedText;
+    okBtn.dataset.doubleCheck = danger && doubleCheck ? '1' : '0';
+    confirmArmed = false;
+    openModal('confirm-modal');
+    setTimeout(() => $('confirm-modal-cancel').focus(), 40);
+    return new Promise((resolve) => {
+      confirmResolver = resolve;
+    });
+  }
+
+  $('confirm-modal-cancel').addEventListener('click', () => settleConfirm(false));
+  $('confirm-modal-x').addEventListener('click', () => settleConfirm(false));
+  $('confirm-modal-ok').addEventListener('click', () => {
+    const okBtn = $('confirm-modal-ok');
+    if (okBtn.dataset.doubleCheck === '1' && !confirmArmed) {
+      confirmArmed = true;
+      okBtn.textContent = okBtn.dataset.armedText || '再次点击以确认';
+      okBtn.classList.add('is-armed');
+      return;
+    }
+    settleConfirm(true);
+  });
+
   function shakeModal(backdropEl) {
     const modal = backdropEl?.querySelector('.modal');
     if (!modal) return;
@@ -1042,9 +1124,12 @@
   function createKeyEditorRow(item = {}) {
     const row = document.createElement('div');
     row.className = 'key-edit-row';
+    row.draggable = true;
     if (item.id && item.id !== 'default') row.dataset.keyId = item.id;
     if (item.note) row.dataset.keyNote = item.note;
     row.innerHTML = `
+      <span class="key-drag-handle" title="拖拽调整顺序" aria-hidden="true">⋮⋮</span>
+      <span class="key-primary-tag hidden">主力</span>
       <input type="text" class="key-label-input" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="标签（如 主力）" value="${esc(item.label || '')}" />
       <input type="text" class="mono key-val-input" autocomplete="one-time-code" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="sk-xxxxxxxxxxxxxxxx" value="${esc(item.key || '')}" required />
       <button type="button" class="icon-btn danger key-remove-btn" title="删除此 Key" aria-label="删除此 Key">${ic('trash')}</button>
@@ -1055,10 +1140,39 @@
   function syncKeyRemoveButtons() {
     const rows = $('entry-keys-list').querySelectorAll('.key-edit-row');
     const single = rows.length <= 1;
-    rows.forEach((row) => {
+    rows.forEach((row, idx) => {
       const btn = row.querySelector('.key-remove-btn');
       if (btn) btn.disabled = single;
+      const tag = row.querySelector('.key-primary-tag');
+      if (tag) tag.classList.toggle('hidden', idx !== 0);
     });
+    const countEl = $('entry-tab-keys-count');
+    if (countEl) countEl.textContent = String(rows.length);
+  }
+
+  function switchEntryTab(tabName) {
+    const target = tabName || 'basic';
+    document.querySelectorAll('#entry-tabs .seg-tab').forEach((btn) => {
+      const active = btn.dataset.entryTab === target;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('.entry-tab-panel').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.entryPanel !== target);
+    });
+    const scrollBox = document.querySelector('#entry-form .entry-tab-scroll');
+    if (scrollBox) scrollBox.scrollTop = 0;
+  }
+
+  function clearEntryTabErrors() {
+    document.querySelectorAll('[data-tab-err]').forEach((dot) => dot.classList.add('hidden'));
+  }
+
+  function markEntryTabError(tabName) {
+    clearEntryTabErrors();
+    const dot = document.querySelector(`[data-tab-err="${tabName}"]`);
+    if (dot) dot.classList.remove('hidden');
+    switchEntryTab(tabName);
   }
 
   function renderKeyEditorRows(keys) {
@@ -1138,9 +1252,7 @@
     refreshSelect($('bal-currency'));
     $('bal-scope').value = cfg?.scope === 'token' ? 'token' : 'wallet';
     refreshSelect($('bal-scope'));
-    $('bal-preview-box').classList.add('hidden');
-    $('bal-preview-box').innerHTML = '';
-    $('entry-balance-details').open = Boolean(cfg?.url);
+    $('bal-preview-box').innerHTML = `<div class="bal-preview-placeholder">填写接口地址后点击「试跑预览」，即可直接查看返回的原始 JSON 并核对字段路径。<br><br>自定义请求头与 Access Token 同样以 AES-256-GCM 加密保存在本地。</div>`;
     updateBalanceHostWarning();
   }
 
@@ -1203,6 +1315,8 @@
     $('entry-siteurl').value = entry?.siteUrl || '';
     $('entry-notes').value = entry?.notes || '';
     populateBalanceConfigForm(entry?.balanceConfig || null);
+    clearEntryTabErrors();
+    switchEntryTab(isClone ? 'keys' : 'basic');
     openModal('entry-modal');
     setTimeout(() => {
       const target = isClone ? $('entry-keys-list').querySelector('.key-val-input') : $('entry-name');
@@ -1300,10 +1414,18 @@
   }
 
   // ---------------- 业务操作 ----------------
-  function replaceLocalEntry(updated) {
+  function replaceLocalEntry(updated, { partial = false } = {}) {
     const idx = state.entries.findIndex((e) => e.id === updated.id);
-    if (idx >= 0) state.entries[idx] = updated;
+    const existed = idx >= 0;
+    if (existed) state.entries[idx] = updated;
     else state.entries.unshift(updated);
+
+    if (partial && existed && state.sort !== 'latency' && state.sort !== 'balance') {
+      renderSidebar();
+      renderStats();
+      patchEntry(updated.id);
+      return;
+    }
     renderAll();
   }
 
@@ -1314,12 +1436,12 @@
     const body = resolvedKeyId && resolvedKeyId !== 'default' ? { keyId: resolvedKeyId } : {};
     state.busyIds.add(id);
     if (busyKeyToken) state.busyKeyIds.add(busyKeyToken);
-    renderCards();
+    patchEntry(id);
     try {
       const res = await api(`/api/entries/${encodeURIComponent(id)}/test`, { method: 'POST', body });
       state.busyIds.delete(id);
       if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
-      replaceLocalEntry(res.entry);
+      replaceLocalEntry(res.entry, { partial: true });
       const t = res.entry.lastTest;
       if (!quiet) {
         if (t?.ok) showToast(`${res.entry.name}：${t.latencyMs}ms，${t.modelCount} 个模型`);
@@ -1332,7 +1454,7 @@
     } finally {
       state.busyIds.delete(id);
       if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
-      renderCards();
+      patchEntry(id);
     }
   }
 
@@ -1343,12 +1465,12 @@
     const body = resolvedKeyId && resolvedKeyId !== 'default' ? { keyId: resolvedKeyId } : {};
     state.busyIds.add(id);
     if (busyKeyToken) state.busyKeyIds.add(busyKeyToken);
-    renderCards();
+    patchEntry(id);
     try {
       const res = await api(`/api/entries/${encodeURIComponent(id)}/balance`, { method: 'POST', body });
       state.busyIds.delete(id);
       if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
-      replaceLocalEntry(res.entry);
+      replaceLocalEntry(res.entry, { partial: true });
       const b = res.balance;
       if (b?.ok) {
         const cur = b.currency || '$';
@@ -1360,7 +1482,7 @@
     } finally {
       state.busyIds.delete(id);
       if (busyKeyToken) state.busyKeyIds.delete(busyKeyToken);
-      renderCards();
+      patchEntry(id);
     }
   }
 
@@ -1567,7 +1689,14 @@
     if (delBtn) {
       e.stopPropagation();
       const name = delBtn.dataset.deleteGroup;
-      if (!confirm(`确定要删除分组「${name}」吗？该分组下的中转站将移回「默认」。`)) return;
+      const ok = await confirmDialog({
+        title: `删除分组「${name}」`,
+        message: '删除后，该分组下的中转站会自动移回「默认」，不会丢失任何 API Key。',
+        danger: true,
+        confirmText: '删除分组',
+        armedText: '再点一次确认删除',
+      });
+      if (!ok) return;
       try {
         const res = await api(`/api/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
         state.groups = Array.isArray(res.groups) ? res.groups : state.groups.filter((g) => g !== name);
@@ -1667,11 +1796,11 @@
       switch (action) {
         case 'select-key':
           state.activeKeyByEntryId.set(id, targetKey.id);
-          return renderCards();
+          return patchEntry(id);
         case 'open-inline-add':
           state.expandedSiteIds.add(id);
           state.inlineAddSiteIds.add(id);
-          renderCards();
+          patchEntry(id);
           requestAnimationFrame(() => {
             const form = $('sites-accordion').querySelector(`[data-inline-key-form="${CSS.escape(id)}"]`);
             form?.querySelector('.inline-key-label-input')?.focus();
@@ -1679,7 +1808,7 @@
           return;
         case 'cancel-inline-add':
           state.inlineAddSiteIds.delete(id);
-          return renderCards();
+          return patchEntry(id);
         case 'copy-url':
           return copyText(entry.baseUrl, ' Base URL');
         case 'copy-key':
@@ -1688,7 +1817,7 @@
           const revealKey = `${id}:${targetKey.id}`;
           if (state.revealedIds.has(revealKey)) state.revealedIds.delete(revealKey);
           else state.revealedIds.add(revealKey);
-          return renderCards();
+          return patchEntry(id);
         }
         case 'pin':
           try {
@@ -1712,8 +1841,15 @@
           return openEntryModal(entry, true);
         case 'edit':
           return openEntryModal(entry, false);
-        case 'delete':
-          if (!confirm(`确定要删除「${entry.name}」吗？此操作不可撤销。`)) return;
+        case 'delete': {
+          const ok = await confirmDialog({
+            title: `删除中转站「${entry.name}」`,
+            message: '删除后该站点及其下全部 API Key 将从保险库中移除，此操作不可撤销。',
+            danger: true,
+            confirmText: '确认删除',
+            armedText: '再点一次彻底删除',
+          });
+          if (!ok) return;
           try {
             await api(`/api/entries/${encodeURIComponent(id)}`, { method: 'DELETE' });
             state.entries = state.entries.filter((item) => item.id !== id);
@@ -1726,6 +1862,7 @@
             showToast(err.message, 'err');
           }
           return;
+        }
         default:
           return;
       }
@@ -1737,7 +1874,7 @@
       const id = headEl.dataset.toggleSite;
       if (state.expandedSiteIds.has(id)) state.expandedSiteIds.delete(id);
       else state.expandedSiteIds.add(id);
-      renderCards();
+      patchEntry(id);
     }
   }
 
@@ -1794,12 +1931,62 @@
     syncKeyRemoveButtons();
   });
 
-  // 新增 / 编辑
+  // 编辑弹窗 Tab 切换与多 Key 拖拽排序
+  $('entry-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-entry-tab]');
+    if (!btn) return;
+    switchEntryTab(btn.dataset.entryTab);
+  });
+
+  let draggingKeyRow = null;
+  $('entry-keys-list').addEventListener('dragstart', (e) => {
+    const row = e.target.closest('.key-edit-row');
+    if (!row) return;
+    draggingKeyRow = row;
+    row.classList.add('is-dragging');
+    e.dataTransfer.effectAllowed = 'move';
+  });
+
+  $('entry-keys-list').addEventListener('dragover', (e) => {
+    if (!draggingKeyRow) return;
+    e.preventDefault();
+    const targetRow = e.target.closest('.key-edit-row');
+    if (!targetRow || targetRow === draggingKeyRow) return;
+    const rect = targetRow.getBoundingClientRect();
+    const after = e.clientY > rect.top + rect.height / 2;
+    targetRow.parentNode.insertBefore(draggingKeyRow, after ? targetRow.nextSibling : targetRow);
+  });
+
+  $('entry-keys-list').addEventListener('dragend', () => {
+    if (draggingKeyRow) {
+      draggingKeyRow.classList.remove('is-dragging');
+      draggingKeyRow = null;
+      syncKeyRemoveButtons();
+    }
+  });
+
+  // 新增 / 编辑（含跨 Tab 自动校验与聚焦）
   $('entry-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    clearEntryTabErrors();
     const id = $('entry-id').value.trim();
+    const nameVal = $('entry-name').value.trim();
+    const baseUrlVal = $('entry-baseurl').value.trim();
     const siteRaw = $('entry-siteurl').value.trim();
+
+    if (!nameVal) {
+      markEntryTabError('basic');
+      $('entry-name').focus();
+      return showToast('请填写站点名称', 'err');
+    }
+    if (!baseUrlVal) {
+      markEntryTabError('basic');
+      $('entry-baseurl').focus();
+      return showToast('请填写 Base URL', 'err');
+    }
     if (siteRaw && !safeUrl(siteRaw)) {
+      markEntryTabError('basic');
+      $('entry-siteurl').focus();
       return showToast('控制台网址仅支持 http:// 或 https://', 'err');
     }
 
@@ -1814,6 +2001,7 @@
       .filter((k) => k.key);
 
     if (!keys.length) {
+      markEntryTabError('keys');
       $('entry-keys-list').querySelector('.key-val-input')?.focus();
       return showToast('请填写至少一个 API Key', 'err');
     }
@@ -1854,15 +2042,13 @@
     if (!val) return;
     if (val === 'clear') {
       populateBalanceConfigForm(null);
-      $('entry-balance-details').open = true;
       showToast('已清空自定义余额配置，保存后恢复默认探测');
       return;
     }
     const preset = BALANCE_PRESETS[val];
     if (preset) {
       populateBalanceConfigForm(preset);
-      $('entry-balance-details').open = true;
-      showToast('已套用模板，可按需修改后点「试跑并预览」验证');
+      showToast('已套用模板，可按需修改后点「试跑预览」验证');
     }
   });
 
@@ -2109,6 +2295,7 @@
       }
       const open = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)')).pop();
       if (open) {
+        if (open.id === 'confirm-modal') return settleConfirm(false);
         if (NO_ESC_CLOSE_MODALS.has(open.id)) return;
         closeModal(open.id);
       } else {
