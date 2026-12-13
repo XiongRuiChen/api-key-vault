@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -7,6 +8,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -50,26 +52,109 @@ namespace ApiKeyVault
         private readonly string _url;
         private readonly string _profileDir;
         private readonly WebView2 _webView;
+        private readonly bool _isChildWindow;
+        private readonly List<VaultMainForm> _childWindows = new List<VaultMainForm>();
+        private CoreWebView2Environment _sharedEnv;
         private string _theme = "obsidian";
 
-        public VaultMainForm(string url, string profileDir, Icon appIcon)
+        public VaultMainForm(string url, string profileDir, Icon appIcon, bool isChildWindow = false, CoreWebView2Environment sharedEnv = null, string initialTheme = "obsidian")
         {
             _url = url;
             _profileDir = profileDir;
+            _isChildWindow = isChildWindow;
+            _sharedEnv = sharedEnv;
+            _theme = string.IsNullOrEmpty(initialTheme) ? "obsidian" : initialTheme;
 
-            this.Text = "API Key Vault";
+            this.Text = isChildWindow ? "Probe Studio · API Key Vault" : "API Key Vault";
             this.Icon = appIcon;
-            this.Size = new Size(1380, 880);
-            this.MinimumSize = new Size(920, 620);
+            this.Size = isChildWindow ? new Size(1280, 820) : new Size(1380, 880);
+            this.MinimumSize = new Size(880, 580);
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.BackColor = Color.FromArgb(7, 8, 15);
+            this.BackColor = Color.FromArgb(20, 14, 12);
 
             _webView = new WebView2();
             _webView.Dock = DockStyle.Fill;
-            _webView.DefaultBackgroundColor = Color.FromArgb(7, 8, 15);
+            _webView.DefaultBackgroundColor = Color.FromArgb(20, 14, 12);
             this.Controls.Add(_webView);
 
             this.Load += OnFormLoad;
+        }
+
+        private bool IsSameLocalOrigin(string candidateUri)
+        {
+            Uri mainUri;
+            Uri targetUri;
+            if (!Uri.TryCreate(_url, UriKind.Absolute, out mainUri)) return false;
+            if (!Uri.TryCreate(candidateUri, UriKind.Absolute, out targetUri)) return false;
+            return targetUri.IsLoopback && targetUri.Port == mainUri.Port;
+        }
+
+        public async Task<CoreWebView2> InitializeChildWebViewAsync(CoreWebView2Environment env)
+        {
+            _sharedEnv = env;
+            await _webView.EnsureCoreWebView2Async(env);
+            ConfigureCoreWebView(_webView.CoreWebView2);
+            return _webView.CoreWebView2;
+        }
+
+        private void ConfigureCoreWebView(CoreWebView2 core)
+        {
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = true;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+
+            core.DocumentTitleChanged += delegate
+            {
+                if (_isChildWindow && !string.IsNullOrEmpty(core.DocumentTitle))
+                {
+                    this.Text = core.DocumentTitle;
+                }
+            };
+
+            core.NewWindowRequested += async delegate(object s, CoreWebView2NewWindowRequestedEventArgs args)
+            {
+                string uri = args.Uri;
+                if (!string.IsNullOrEmpty(uri) && IsSameLocalOrigin(uri) && _sharedEnv != null)
+                {
+                    CoreWebView2Deferral deferral = args.GetDeferral();
+                    try
+                    {
+                        VaultMainForm child = new VaultMainForm(uri, _profileDir, this.Icon, true, _sharedEnv, _theme);
+                        _childWindows.Add(child);
+                        child.FormClosed += delegate { _childWindows.Remove(child); };
+                        child.Show();
+                        CoreWebView2 childCore = await child.InitializeChildWebViewAsync(_sharedEnv);
+                        args.NewWindow = childCore;
+                        args.Handled = true;
+                    }
+                    catch
+                    {
+                        args.Handled = true;
+                        try { Process.Start(uri); } catch { }
+                    }
+                    finally
+                    {
+                        deferral.Complete();
+                    }
+                    return;
+                }
+
+                args.Handled = true;
+                if (!string.IsNullOrEmpty(uri) &&
+                    (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                     uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        Process.Start(uri);
+                    }
+                    catch
+                    {
+                    }
+                }
+            };
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -80,37 +165,15 @@ namespace ApiKeyVault
 
         private async void OnFormLoad(object sender, EventArgs e)
         {
+            if (_isChildWindow) return;
             try
             {
                 Directory.CreateDirectory(_profileDir);
-                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, _profileDir);
-                await _webView.EnsureCoreWebView2Async(env);
+                _sharedEnv = await CoreWebView2Environment.CreateAsync(null, _profileDir);
+                await _webView.EnsureCoreWebView2Async(_sharedEnv);
 
                 CoreWebView2 core = _webView.CoreWebView2;
-                core.Settings.IsGeneralAutofillEnabled = false;
-                core.Settings.IsPasswordAutosaveEnabled = false;
-                core.Settings.IsStatusBarEnabled = false;
-                core.Settings.AreDefaultContextMenusEnabled = true;
-                core.Settings.AreBrowserAcceleratorKeysEnabled = true;
-
-                core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs args)
-                {
-                    args.Handled = true;
-                    string uri = args.Uri;
-                    if (!string.IsNullOrEmpty(uri) &&
-                        (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                         uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        try
-                        {
-                            Process.Start(uri);
-                        }
-                        catch
-                        {
-                        }
-                    }
-                };
-
+                ConfigureCoreWebView(core);
                 core.Navigate(_url);
             }
             catch (Exception ex)
@@ -139,6 +202,13 @@ namespace ApiKeyVault
         {
             if (string.IsNullOrEmpty(theme)) return;
             _theme = theme;
+            foreach (VaultMainForm child in _childWindows.ToArray())
+            {
+                if (child != null && !child.IsDisposed)
+                {
+                    child.ApplyThemeChrome(theme);
+                }
+            }
 
             int darkMode = 1;
             int captionColor = MakeColorRef(20, 14, 12);

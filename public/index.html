@@ -566,7 +566,12 @@
             </label>
           </div>
         </div>
-        <button id="ping-submit" type="submit" class="btn btn-primary"><svg class="ic"><use href="#i-message"/></svg>发送探针</button>
+        <div class="inline-row wrap" style="margin-top:4px">
+          <button id="ping-submit" type="submit" class="btn btn-primary"><svg class="ic"><use href="#i-message"/></svg>发送探针</button>
+          <button id="btn-ping-popout" type="button" class="btn btn-glass" title="在独立新窗口打开多轮对话工作台（支持 HTML/SVG 实时预览与本地沙箱文件操作）">
+            <svg class="ic"><use href="#i-external"/></svg>独立探针窗口（HTML/SVG 预览）
+          </button>
+        </div>
       </form>
       <div id="ping-output" class="probe-output hidden"></div>
     </div>

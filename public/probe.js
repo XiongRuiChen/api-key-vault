@@ -1,0 +1,1023 @@
+(() => {
+  const TOKEN_KEY = 'api_key_vault_session_token';
+  const THEME_KEY = 'api_key_vault_theme';
+  const SANDBOX_DIR_KEY = 'api_key_vault_sandbox_dir';
+  const THEME_COLORS = {
+    obsidian: '#140e0c',
+    porcelain: '#f5f1ea',
+    gpt: '#141414',
+    aurora: '#071318',
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  const params = new URLSearchParams(location.search);
+  const state = {
+    token: sessionStorage.getItem(TOKEN_KEY) || '',
+    entries: [],
+    entryId: params.get('entry') || '',
+    keyId: params.get('key') || '',
+    presetModel: params.get('model') || '',
+    messages: [], // { role, content, reasoning?, images?, toolCalls?, toolCallId?, toolName?, meta?, auditCards? }
+    attachments: [], // { name, kind: 'text'|'image', content?, dataUrl?, size }
+    streaming: false,
+    abortController: null,
+    modelsList: [],
+    comboIndex: -1,
+    previewCode: '',
+    previewLang: 'html',
+    sandboxRoot: localStorage.getItem(SANDBOX_DIR_KEY) || '',
+    sandboxSubPath: '',
+    sandboxEnabled: false,
+  };
+
+  // ---------------- Toast ----------------
+  function showToast(message, type = 'ok') {
+    const box = $('toast-container');
+    if (!box) return;
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    box.appendChild(el);
+    setTimeout(() => {
+      el.classList.add('leaving');
+      setTimeout(() => el.remove(), 260);
+    }, 3000);
+  }
+
+  // ---------------- 主题（支持 View Transitions） ----------------
+  function commitTheme(target) {
+    document.documentElement.setAttribute('data-theme', target);
+    localStorage.setItem(THEME_KEY, target);
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = THEME_COLORS[target];
+    document.head.appendChild(meta);
+    document.querySelectorAll('.theme-swatch').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.themeVal === target);
+    });
+    fetch('/api/ui/theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Vault-Client': '1' },
+      body: JSON.stringify({ theme: target }),
+    }).catch(() => {});
+  }
+
+  function applyTheme(theme, origin = null) {
+    const target = THEME_COLORS[theme] ? theme : 'obsidian';
+    const current = document.documentElement.getAttribute('data-theme');
+    const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!origin || current === target || typeof document.startViewTransition !== 'function' || prefersReduced) {
+      commitTheme(target);
+      return;
+    }
+    const x = origin.x ?? window.innerWidth / 2;
+    const y = origin.y ?? window.innerHeight / 2;
+    const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    document.documentElement.style.setProperty('--vt-x', `${x}px`);
+    document.documentElement.style.setProperty('--vt-y', `${y}px`);
+    document.documentElement.style.setProperty('--vt-r', `${Math.ceil(r)}px`);
+    try {
+      document.startViewTransition(() => commitTheme(target)).finished.catch(() => {});
+    } catch {
+      commitTheme(target);
+    }
+  }
+
+  // ---------------- API 请求 ----------------
+  async function api(url, { method = 'GET', body } = {}) {
+    const headers = { 'X-Vault-Client': '1' };
+    if (state.token) headers['X-Vault-Token'] = state.token;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      showLockMask();
+      throw new Error(data.error || '会话已过期，请重新解锁');
+    }
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `请求失败 (${res.status})`);
+    }
+    return data;
+  }
+
+  function showLockMask() {
+    $('studio-lock-mask')?.classList.remove('hidden');
+    setTimeout(() => $('studio-unlock-pwd')?.focus(), 50);
+  }
+
+  function hideLockMask() {
+    $('studio-lock-mask')?.classList.add('hidden');
+  }
+
+  function protocolFromProvider(p) {
+    const v = String(p || '').toLowerCase();
+    if (v === 'anthropic' || v === 'claude') return 'anthropic';
+    if (v === 'gemini' || v === 'google') return 'gemini';
+    return 'openai';
+  }
+
+  function getEntryKeys(entry) {
+    if (Array.isArray(entry?.keys) && entry.keys.length > 0) return entry.keys;
+    return [{ id: 'default', label: '默认 Key', key: entry?.apiKey || '' }];
+  }
+
+  // ---------------- 中转站 / Key / 模型选择器 ----------------
+  function currentEntry() {
+    return state.entries.find((e) => e.id === state.entryId) || state.entries[0] || null;
+  }
+
+  function syncEntryControls(initial = false) {
+    const entrySel = $('st-entry');
+    const keySel = $('st-key');
+    const entry = currentEntry();
+    if (!entry) {
+      $('studio-entry-sub').textContent = '保险库暂无中转站记录';
+      return;
+    }
+    state.entryId = entry.id;
+    entrySel.innerHTML = state.entries
+      .map((e) => `<option value="${esc(e.id)}" ${e.id === entry.id ? 'selected' : ''}>${esc(e.name)}</option>`)
+      .join('');
+
+    const keys = getEntryKeys(entry);
+    if (!keys.some((k) => k.id === state.keyId)) {
+      state.keyId = keys[0].id;
+    }
+    keySel.innerHTML = keys
+      .map((k) => `<option value="${esc(k.id)}" ${k.id === state.keyId ? 'selected' : ''}>${esc(k.label || '默认 Key')}</option>`)
+      .join('');
+    keySel.classList.toggle('hidden', keys.length <= 1);
+
+    $('st-protocol').value = protocolFromProvider(entry.providerType);
+    state.modelsList = Array.isArray(entry.models) ? entry.models.slice() : [];
+    const curModelInput = $('st-model');
+    if (initial && state.presetModel) {
+      curModelInput.value = state.presetModel;
+    } else if (!curModelInput.value.trim() || !initial) {
+      curModelInput.value = entry.lastPing?.model || state.modelsList[0] || curModelInput.value || '';
+    }
+    const activeKeyObj = keys.find((k) => k.id === state.keyId) || keys[0];
+    $('studio-entry-sub').textContent = `${entry.name}${keys.length > 1 ? ` · ${activeKeyObj.label}` : ''}`;
+    document.title = `${entry.name} · Probe Studio`;
+  }
+
+  // ---------------- 模型磨砂 Combobox ----------------
+  function closeModelMenu() {
+    $('st-model-combo')?.classList.remove('is-open');
+    $('st-model-menu')?.classList.add('hidden');
+    state.comboIndex = -1;
+  }
+
+  function renderModelMenu(filterText = '') {
+    const menu = $('st-model-menu');
+    const q = String(filterText || '').trim().toLowerCase();
+    const curVal = $('st-model').value.trim();
+    const list = q ? state.modelsList.filter((m) => m.toLowerCase().includes(q)) : state.modelsList;
+    if (!list.length) {
+      menu.innerHTML = `<div class="combo-empty">${state.modelsList.length ? '无匹配模型，可直接手填' : '暂未拉取模型列表，可直接手填'}</div>`;
+      state.comboIndex = -1;
+      return;
+    }
+    if (state.comboIndex >= list.length) state.comboIndex = list.length - 1;
+    menu.innerHTML = list
+      .slice(0, 80)
+      .map((m, idx) => `<button type="button" class="combo-option ${m === curVal ? 'is-selected' : ''} ${idx === state.comboIndex ? 'is-active' : ''}" data-val="${esc(m)}"><span>${esc(m)}</span><svg class="ic"><use href="#i-check"/></svg></button>`)
+      .join('');
+  }
+
+  function openModelMenu(showAll = false) {
+    renderModelMenu(showAll ? '' : $('st-model').value);
+    $('st-model-combo')?.classList.add('is-open');
+    $('st-model-menu')?.classList.remove('hidden');
+  }
+
+  // ---------------- HTML / SVG 提取与沙箱预览 ----------------
+  function detectPreviewableBlocks(text) {
+    const blocks = [];
+    const fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+    let m;
+    while ((m = fenceRe.exec(text)) !== null) {
+      const lang = (m[1] || '').toLowerCase();
+      const code = m[2].trim();
+      if (!code) continue;
+      if (lang === 'html' || lang === 'htm' || (!lang && /<(?:!doctype\s+html|html|body|div|canvas|style|script)\b/i.test(code))) {
+        blocks.push({ lang: 'html', code });
+      } else if (lang === 'svg' || (lang === 'xml' && /<svg[\s>]/i.test(code)) || (!lang && /^<svg[\s>]/i.test(code))) {
+        blocks.push({ lang: 'svg', code });
+      }
+    }
+    return blocks;
+  }
+
+  function buildPreviewDocument(code, lang) {
+    const trimmed = String(code || '').trim();
+    if (lang === 'svg' || (/^<svg[\s>]/i.test(trimmed) && !/<html/i.test(trimmed))) {
+      return `<!doctype html><html><head><meta charset="utf-8"><style>
+        html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;background:#140e0c;overflow:auto;}
+        svg{max-width:96%;max-height:96%;height:auto;}
+      </style></head><body>${trimmed}</body></html>`;
+    }
+    if (/<html[\s>]|<!doctype/i.test(trimmed)) return trimmed;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${trimmed}</body></html>`;
+  }
+
+  function loadPreview(code, lang = 'html', { switchTab = true } = {}) {
+    state.previewCode = String(code || '');
+    state.previewLang = lang === 'svg' ? 'svg' : 'html';
+    $('code-editor').value = state.previewCode;
+    $('preview-lang-badge').textContent = state.previewLang.toUpperCase();
+    const frame = $('preview-frame');
+    const empty = $('preview-empty');
+    if (!state.previewCode.trim()) {
+      frame.classList.add('hidden');
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+    frame.classList.remove('hidden');
+    frame.srcdoc = buildPreviewDocument(state.previewCode, state.previewLang);
+    $('studio-workspace').classList.remove('preview-collapsed');
+    if (switchTab) switchPreviewTab('render');
+  }
+
+  function switchPreviewTab(tab) {
+    document.querySelectorAll('.preview-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.previewTab === tab);
+    });
+    $('pane-render').classList.toggle('hidden', tab !== 'render');
+    $('pane-code').classList.toggle('hidden', tab !== 'code');
+    $('pane-files').classList.toggle('hidden', tab !== 'files');
+  }
+
+  // ---------------- Markdown 与代码块渲染 ----------------
+  function renderInline(text) {
+    return esc(text)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  }
+
+  function renderRichContent(rawText) {
+    const text = String(rawText || '');
+    if (!text) return '';
+    const fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+    let out = '';
+    let lastIndex = 0;
+    let blockIdx = 0;
+    let m;
+
+    const pushProse = (chunk) => {
+      const trimmed = chunk.trim();
+      if (!trimmed) return;
+      const paras = trimmed.split(/\n{2,}/);
+      for (const p of paras) {
+        out += `<p>${p.split('\n').map(renderInline).join('<br/>')}</p>`;
+      }
+    };
+
+    while ((m = fenceRe.exec(text)) !== null) {
+      pushProse(text.slice(lastIndex, m.index));
+      const lang = (m[1] || 'text').toLowerCase();
+      const code = m[2];
+      const isHtml = lang === 'html' || lang === 'htm';
+      const isSvg = lang === 'svg' || (lang === 'xml' && /<svg[\s>]/i.test(code));
+      const canRun = isHtml || isSvg;
+      const runLang = isSvg ? 'svg' : 'html';
+      const encoded = encodeURIComponent(code);
+      out += `<div class="code-block-card" data-block-idx="${blockIdx++}">
+        <div class="code-block-head">
+          <span>${esc(lang.toUpperCase())}</span>
+          <div class="code-block-actions">
+            ${canRun ? `<button type="button" class="code-act-btn is-primary" data-run-code="${encoded}" data-run-lang="${runLang}">▶ 运行预览</button>` : ''}
+            <button type="button" class="code-act-btn" data-copy-code="${encoded}">复制</button>
+            <button type="button" class="code-act-btn" data-dl-code="${encoded}" data-dl-lang="${esc(lang)}">↓ 下载</button>
+          </div>
+        </div>
+        <pre class="code-block-pre">${esc(code)}</pre>
+      </div>`;
+      lastIndex = fenceRe.lastIndex;
+    }
+    pushProse(text.slice(lastIndex));
+    return `<div class="msg-text">${out}</div>`;
+  }
+
+  function renderMessages() {
+    const box = $('chat-messages');
+    const visible = state.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
+    if (!visible.length) {
+      box.innerHTML = `<div class="chat-welcome">
+        <div class="auth-eyebrow">01 · INTERACTIVE PROBE WORKBENCH</div>
+        <h3>多轮流式探针 &amp; HTML / SVG 实时画布</h3>
+        <p>支持流式 TTFT 测速、思考过程折叠、拖拽上传代码或图片附件、自动捕获并运行 HTML / SVG，以及可选开启本地沙箱目录让模型直接读写文件。</p>
+        <div class="welcome-prompts">
+          <button type="button" class="welcome-chip" data-quick-prompt='请只回复 "OK" 两个字母，不要输出其他内容。'>⚡ 极速连通性测试 (OK)</button>
+          <button type="button" class="welcome-chip" data-quick-prompt="请用单个完整的 HTML 文件写一个带微交互动画的极简时钟卡片（深棕黑 #140E0C 配香槟金 #A58A76），直接放在 \`\`\`html 代码块里。">🎨 生成可运行 HTML 动画</button>
+          <button type="button" class="welcome-chip" data-quick-prompt="请画一个 320x200 的极简矢量 SVG 星空猫徽章，直接放在 \`\`\`svg 代码块里。">✨ 生成矢量 SVG 预览</button>
+        </div>
+      </div>`;
+      return;
+    }
+
+    box.innerHTML = visible
+      .map((m) => {
+        if (m.role === 'user') {
+          const imgs = Array.isArray(m.images) && m.images.length
+            ? `<div class="msg-images">${m.images.map((im) => `<img src="${esc(im.dataUrl)}" alt="${esc(im.name || 'image')}" />`).join('')}</div>`
+            : '';
+          return `<div class="msg-row is-user">
+            <div class="msg-card">${imgs}${renderRichContent(m.displayContent || m.content)}</div>
+          </div>`;
+        }
+
+        const reasoningHtml = m.reasoning
+          ? `<details class="msg-reasoning" ${m.streaming ? 'open' : ''}><summary>思考过程 (${m.reasoning.length} 字)</summary><pre>${esc(m.reasoning)}</pre></details>`
+          : '';
+
+        const auditHtml = Array.isArray(m.auditCards) && m.auditCards.length
+          ? m.auditCards
+              .map((c) => `<div class="tool-audit-card">
+                <div class="tool-audit-head">
+                  <span>⚙ ${esc(c.name)}(${esc(c.path || '')})</span>
+                  <span>${c.ok ? '✓ 完成' : '✕ 失败'}</span>
+                </div>
+                <div class="tool-audit-body">${esc(c.summary)}</div>
+              </div>`)
+              .join('')
+          : '';
+
+        const bodyHtml = m.content
+          ? renderRichContent(m.content)
+          : (m.streaming ? '<div class="msg-text"><p style="color:var(--text-3)">正在等待首字响应...</p></div>' : '');
+
+        const metaParts = [];
+        if (m.meta?.status) metaParts.push(`HTTP ${m.meta.status}`);
+        if (m.meta?.ttftMs != null) metaParts.push(`TTFT ${m.meta.ttftMs}ms`);
+        if (m.meta?.latencyMs != null) metaParts.push(`耗时 ${m.meta.latencyMs}ms`);
+        if (m.meta?.usage?.total_tokens != null) metaParts.push(`Tokens ${m.meta.usage.total_tokens}`);
+        if (m.meta?.error) metaParts.push(`错误: ${m.meta.error}`);
+
+        return `<div class="msg-row is-assistant">
+          <div class="msg-card">${reasoningHtml}${auditHtml}${bodyHtml}</div>
+          ${metaParts.length ? `<div class="msg-meta">${esc(metaParts.join(' · '))}</div>` : ''}
+        </div>`;
+      })
+      .join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // ---------------- 文件附件处理 ----------------
+  function renderAttachments() {
+    const list = $('attach-list');
+    if (!state.attachments.length) {
+      list.classList.add('hidden');
+      list.innerHTML = '';
+      return;
+    }
+    list.classList.remove('hidden');
+    list.innerHTML = state.attachments
+      .map((a, idx) => `<span class="attach-chip">
+        ${a.kind === 'image' ? `<img src="${esc(a.dataUrl)}" alt="" />` : ''}
+        <span>${esc(a.name)}</span>
+        <button type="button" class="attach-rm" data-rm-attach="${idx}" title="移除">×</button>
+      </span>`)
+      .join('');
+  }
+
+  async function addFiles(fileList) {
+    for (const file of Array.from(fileList || [])) {
+      if (state.attachments.length >= 6) {
+        showToast('单次最多附加 6 个文件', 'err');
+        break;
+      }
+      if (file.type.startsWith('image/')) {
+        if (file.size > 4 * 1024 * 1024) {
+          showToast(`${file.name} 超过 4MB，已跳过`, 'err');
+          continue;
+        }
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        state.attachments.push({ name: file.name, kind: 'image', dataUrl, size: file.size });
+      } else {
+        if (file.size > 256 * 1024) {
+          showToast(`${file.name} 超过 256KB，已跳过`, 'err');
+          continue;
+        }
+        const content = await file.text();
+        state.attachments.push({ name: file.name, kind: 'text', content, size: file.size });
+      }
+    }
+    renderAttachments();
+  }
+
+  // ---------------- 本地沙箱文件操作 ----------------
+  async function runSandboxFs(action, relPath = '', content = undefined) {
+    const rootDir = ($('st-sandbox-dir').value || '').trim();
+    if (!rootDir) throw new Error('请先在「沙箱与设定」中填写本地沙箱目录');
+    localStorage.setItem(SANDBOX_DIR_KEY, rootDir);
+    state.sandboxRoot = rootDir;
+    return api('/api/sandbox/fs', {
+      method: 'POST',
+      body: { rootDir, action, path: relPath, content },
+    });
+  }
+
+  async function refreshSandboxBrowser(subPath = state.sandboxSubPath) {
+    const rootDir = ($('st-sandbox-dir').value || '').trim();
+    if (!rootDir) return;
+    try {
+      const res = await runSandboxFs('list', subPath);
+      state.sandboxSubPath = res.path || '';
+      $('sandbox-current-path').textContent = res.path ? `${res.rootDir}\\${res.path}` : res.rootDir;
+      $('btn-sandbox-up').classList.toggle('hidden', !state.sandboxSubPath);
+      const list = $('sandbox-files-list');
+      if (!res.items.length) {
+        list.innerHTML = '<div class="preview-empty"><p>当前目录为空</p></div>';
+        return;
+      }
+      list.innerHTML = res.items
+        .map((it) => {
+          const isHtmlSvg = !it.isDir && /\.(html?|svg)$/i.test(it.name);
+          const sizeStr = it.isDir ? 'DIR' : (it.size < 1024 ? `${it.size}B` : `${(it.size / 1024).toFixed(1)}KB`);
+          return `<div class="sandbox-file-row">
+            <div class="sandbox-file-main" data-sb-open="${esc(it.relPath)}" data-sb-dir="${it.isDir ? '1' : '0'}">
+              <span>${it.isDir ? '📁' : '📄'}</span>
+              <span class="sandbox-file-name">${esc(it.name)}</span>
+              <span class="sandbox-file-size">${sizeStr}</span>
+            </div>
+            ${!it.isDir ? `<div class="sandbox-file-acts">
+              ${isHtmlSvg ? `<button type="button" class="btn btn-xs btn-glass" data-sb-preview="${esc(it.relPath)}">预览</button>` : ''}
+              <button type="button" class="btn btn-xs btn-glass" data-sb-attach="${esc(it.relPath)}">附加</button>
+              <button type="button" class="icon-btn danger" data-sb-del="${esc(it.relPath)}" title="删除文件"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </div>` : ''}
+          </div>`;
+        })
+        .join('');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  // ---------------- 流式多轮对话与工具调用循环 ----------------
+  function setStreamingUi(on) {
+    state.streaming = on;
+    $('btn-send').classList.toggle('hidden', on);
+    $('btn-stop').classList.toggle('hidden', !on);
+  }
+
+  async function runSingleStreamTurn(assistantMsg) {
+    const entry = currentEntry();
+    if (!entry) throw new Error('请先选择中转站');
+    const model = $('st-model').value.trim();
+    if (!model) throw new Error('请先填写或选择模型 ID');
+
+    const enableTools = Boolean($('st-sandbox-enabled').checked && ($('st-sandbox-dir').value || '').trim());
+    const apiMessages = state.messages
+      .filter((m) => m !== assistantMsg)
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+        images: m.images,
+        toolCalls: m.toolCalls,
+        toolCallId: m.toolCallId,
+        toolName: m.toolName,
+      }));
+
+    const controller = new AbortController();
+    state.abortController = controller;
+
+    const headers = { 'Content-Type': 'application/json', 'X-Vault-Client': '1' };
+    if (state.token) headers['X-Vault-Token'] = state.token;
+
+    const res = await fetch(`/api/entries/${encodeURIComponent(entry.id)}/chat-stream`, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        keyId: state.keyId === 'default' ? '' : state.keyId,
+        model,
+        protocol: $('st-protocol').value,
+        maxTokens: Number($('st-max-tokens').value) || 4096,
+        stream: $('st-stream').checked,
+        systemPrompt: $('st-system-prompt').value.trim(),
+        messages: apiMessages,
+        enableTools,
+      }),
+    });
+
+    if (res.status === 401) {
+      showLockMask();
+      throw new Error('会话已过期，请重新解锁');
+    }
+    if (!res.ok || !res.body) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.error || `请求失败 (${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let receivedToolCalls = [];
+    let currentEvent = 'message';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+
+      for (const rawLine of lines) {
+        if (rawLine.startsWith('event:')) {
+          currentEvent = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith('data:')) {
+          const dataStr = rawLine.slice(5).trim();
+          if (!dataStr) continue;
+          let data = {};
+          try {
+            data = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
+          if (currentEvent === 'meta') {
+            assistantMsg.meta = { ...(assistantMsg.meta || {}), status: data.status };
+          } else if (currentEvent === 'ttft') {
+            assistantMsg.meta = { ...(assistantMsg.meta || {}), ttftMs: data.ttftMs };
+          } else if (currentEvent === 'reasoning') {
+            assistantMsg.reasoning = (assistantMsg.reasoning || '') + (data.delta || '');
+            renderMessages();
+          } else if (currentEvent === 'content') {
+            assistantMsg.content = (assistantMsg.content || '') + (data.delta || '');
+            renderMessages();
+          } else if (currentEvent === 'tool_calls') {
+            receivedToolCalls = Array.isArray(data.calls) ? data.calls : [];
+          } else if (currentEvent === 'done') {
+            assistantMsg.meta = {
+              ...(assistantMsg.meta || {}),
+              status: data.status ?? assistantMsg.meta?.status,
+              ttftMs: data.ttftMs ?? assistantMsg.meta?.ttftMs,
+              latencyMs: data.latencyMs,
+              usage: data.usage,
+              error: data.ok ? null : (data.hint || data.error),
+            };
+          }
+        }
+      }
+    }
+
+    return receivedToolCalls;
+  }
+
+  async function sendChat(overridePrompt = null) {
+    if (state.streaming) return;
+    const input = $('chat-input');
+    const rawPrompt = overridePrompt !== null ? overridePrompt : input.value.trim();
+    if (!rawPrompt && !state.attachments.length) return;
+
+    let composedContent = rawPrompt;
+    const textFiles = state.attachments.filter((a) => a.kind === 'text');
+    const imageFiles = state.attachments.filter((a) => a.kind === 'image');
+    if (textFiles.length) {
+      const blocks = textFiles.map((f) => `\n\n--- 附件文件: ${f.name} ---\n\`\`\`\n${f.content}\n\`\`\``).join('');
+      composedContent = (rawPrompt || '请分析以下附件内容：') + blocks;
+    }
+
+    const userMsg = {
+      role: 'user',
+      content: composedContent,
+      displayContent: rawPrompt + (textFiles.length ? `\n\n[已附加 ${textFiles.map((f) => f.name).join(', ')}]` : ''),
+      images: imageFiles,
+    };
+    state.messages.push(userMsg);
+    if (overridePrompt === null) input.value = '';
+    state.attachments = [];
+    renderAttachments();
+
+    setStreamingUi(true);
+    try {
+      for (let round = 0; round < 6; round++) {
+        const assistantMsg = { role: 'assistant', content: '', reasoning: '', streaming: true, auditCards: [], meta: {} };
+        state.messages.push(assistantMsg);
+        renderMessages();
+
+        const toolCalls = await runSingleStreamTurn(assistantMsg);
+        assistantMsg.streaming = false;
+
+        // 自动提取 HTML / SVG 并加载到右侧实时画布
+        const previewBlocks = detectPreviewableBlocks(assistantMsg.content);
+        if (previewBlocks.length > 0) {
+          const last = previewBlocks[previewBlocks.length - 1];
+          loadPreview(last.code, last.lang, { switchTab: true });
+        }
+
+        if (!toolCalls.length) {
+          renderMessages();
+          break;
+        }
+
+        assistantMsg.toolCalls = toolCalls;
+        for (const tc of toolCalls) {
+          let args = {};
+          try {
+            args = typeof tc.arguments === 'string' ? JSON.parse(tc.arguments || '{}') : (tc.arguments || {});
+          } catch {
+            args = {};
+          }
+          const actionMap = {
+            list_files: 'list',
+            read_file: 'read',
+            write_file: 'write',
+            delete_file: 'delete',
+          };
+          const act = actionMap[tc.name];
+          let toolResult;
+          try {
+            if (!act) throw new Error(`未知工具: ${tc.name}`);
+            toolResult = await runSandboxFs(act, args.path || '', args.content);
+            const summary = act === 'list'
+              ? `共 ${toolResult.items.length} 项：${toolResult.items.slice(0, 12).map((x) => x.name).join(', ')}`
+              : act === 'read'
+                ? `已读取 ${toolResult.size} 字节`
+                : act === 'write'
+                  ? `已写入 ${toolResult.bytes} 字节 → ${toolResult.path}`
+                  : `已删除 ${toolResult.path}`;
+            assistantMsg.auditCards.push({ name: tc.name, path: args.path || '.', ok: true, summary });
+            // 若写入了 HTML/SVG，直接加载到右侧预览
+            if (act === 'write' && /\.(html?|svg)$/i.test(args.path || '')) {
+              const lang = /\.svg$/i.test(args.path) ? 'svg' : 'html';
+              loadPreview(args.content || '', lang, { switchTab: true });
+            }
+            refreshSandboxBrowser();
+          } catch (err) {
+            toolResult = { ok: false, error: err.message };
+            assistantMsg.auditCards.push({ name: tc.name, path: args.path || '.', ok: false, summary: err.message });
+          }
+
+          state.messages.push({
+            role: 'tool',
+            toolCallId: tc.id || `call_${round}`,
+            toolName: tc.name,
+            content: JSON.stringify(toolResult),
+          });
+        }
+        renderMessages();
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        showToast(err.message, 'err');
+      }
+    } finally {
+      state.abortController = null;
+      setStreamingUi(false);
+      renderMessages();
+    }
+  }
+
+  // ---------------- 文件下载辅助 ----------------
+  function downloadText(filename, text, mime = 'text/plain;charset=utf-8') {
+    const blob = new Blob([text], { type: mime });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // ---------------- 事件绑定 ----------------
+  $('st-entry').addEventListener('change', (e) => {
+    state.entryId = e.target.value;
+    state.keyId = '';
+    syncEntryControls(false);
+  });
+
+  $('st-key').addEventListener('change', (e) => {
+    state.keyId = e.target.value;
+    syncEntryControls(false);
+  });
+
+  $('st-model').addEventListener('focus', () => openModelMenu(true));
+  $('st-model').addEventListener('input', () => {
+    state.comboIndex = 0;
+    openModelMenu(false);
+  });
+  $('st-model').addEventListener('keydown', (e) => {
+    const menu = $('st-model-menu');
+    if (menu.classList.contains('hidden')) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        openModelMenu(true);
+      }
+      return;
+    }
+    const opts = Array.from(menu.querySelectorAll('.combo-option'));
+    if (e.key === 'ArrowDown' && opts.length) {
+      e.preventDefault();
+      state.comboIndex = (state.comboIndex + 1) % opts.length;
+      opts.forEach((o, i) => o.classList.toggle('is-active', i === state.comboIndex));
+      opts[state.comboIndex]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp' && opts.length) {
+      e.preventDefault();
+      state.comboIndex = (state.comboIndex - 1 + opts.length) % opts.length;
+      opts.forEach((o, i) => o.classList.toggle('is-active', i === state.comboIndex));
+      opts[state.comboIndex]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && state.comboIndex >= 0 && opts[state.comboIndex]) {
+      e.preventDefault();
+      $('st-model').value = opts[state.comboIndex].dataset.val || '';
+      closeModelMenu();
+    } else if (e.key === 'Escape') {
+      closeModelMenu();
+    }
+  });
+  $('st-model-toggle').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if ($('st-model-menu').classList.contains('hidden')) {
+      $('st-model').focus();
+      openModelMenu(true);
+    } else {
+      closeModelMenu();
+    }
+  });
+  $('st-model-menu').addEventListener('mousedown', (e) => {
+    const opt = e.target.closest('.combo-option');
+    if (!opt) return;
+    e.preventDefault();
+    $('st-model').value = opt.dataset.val || '';
+    closeModelMenu();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#st-model-combo')) closeModelMenu();
+  });
+
+  $('st-theme-switcher').addEventListener('click', (e) => {
+    const btn = e.target.closest('.theme-swatch');
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    applyTheme(btn.dataset.themeVal, { x: e.clientX || rect.left + rect.width / 2, y: e.clientY || rect.top + rect.height / 2 });
+  });
+
+  $('btn-toggle-settings').addEventListener('click', () => {
+    $('studio-settings-bar').classList.toggle('hidden');
+  });
+
+  $('st-sandbox-enabled').addEventListener('change', (e) => {
+    state.sandboxEnabled = e.target.checked;
+    const hasDir = Boolean(($('st-sandbox-dir').value || '').trim());
+    $('sandbox-status-pill').classList.toggle('hidden', !(state.sandboxEnabled && hasDir));
+    if (state.sandboxEnabled && !hasDir) {
+      showToast('请先填写本地沙箱工作目录路径', 'err');
+    } else if (state.sandboxEnabled) {
+      showToast('已允许模型在指定沙箱目录内读写文件');
+      refreshSandboxBrowser('');
+    }
+  });
+
+  $('btn-sandbox-load').addEventListener('click', async () => {
+    await refreshSandboxBrowser('');
+    switchPreviewTab('files');
+    const hasDir = Boolean(($('st-sandbox-dir').value || '').trim());
+    $('sandbox-status-pill').classList.toggle('hidden', !($('st-sandbox-enabled').checked && hasDir));
+  });
+
+  $('btn-sandbox-refresh').addEventListener('click', () => refreshSandboxBrowser(state.sandboxSubPath));
+  $('btn-sandbox-up').addEventListener('click', () => {
+    const parts = state.sandboxSubPath.split('/').filter(Boolean);
+    parts.pop();
+    refreshSandboxBrowser(parts.join('/'));
+  });
+
+  $('sandbox-files-list').addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('[data-sb-del]');
+    if (delBtn) {
+      const p = delBtn.dataset.sbDel;
+      try {
+        await runSandboxFs('delete', p);
+        showToast(`已删除 ${p}`);
+        refreshSandboxBrowser(state.sandboxSubPath);
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
+      return;
+    }
+    const prevBtn = e.target.closest('[data-sb-preview]');
+    if (prevBtn) {
+      const p = prevBtn.dataset.sbPreview;
+      try {
+        const r = await runSandboxFs('read', p);
+        loadPreview(r.content, /\.svg$/i.test(p) ? 'svg' : 'html', { switchTab: true });
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
+      return;
+    }
+    const attBtn = e.target.closest('[data-sb-attach]');
+    if (attBtn) {
+      const p = attBtn.dataset.sbAttach;
+      try {
+        const r = await runSandboxFs('read', p);
+        state.attachments.push({ name: p, kind: 'text', content: r.content, size: r.size });
+        renderAttachments();
+        showToast(`已附加 ${p}`);
+      } catch (err) {
+        showToast(err.message, 'err');
+      }
+      return;
+    }
+    const openRow = e.target.closest('[data-sb-open]');
+    if (openRow) {
+      const p = openRow.dataset.sbOpen;
+      if (openRow.dataset.sbDir === '1') {
+        refreshSandboxBrowser(p);
+      } else {
+        try {
+          const r = await runSandboxFs('read', p);
+          $('code-editor').value = r.content;
+          state.previewCode = r.content;
+          if (/\.(html?|svg)$/i.test(p)) {
+            loadPreview(r.content, /\.svg$/i.test(p) ? 'svg' : 'html', { switchTab: true });
+          } else {
+            switchPreviewTab('code');
+          }
+        } catch (err) {
+          showToast(err.message, 'err');
+        }
+      }
+    }
+  });
+
+  $('btn-clear-chat').addEventListener('click', () => {
+    if (state.streaming) state.abortController?.abort();
+    state.messages = [];
+    renderMessages();
+    showToast('对话已清空');
+  });
+
+  $('btn-export-md').addEventListener('click', () => {
+    const visible = state.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
+    if (!visible.length) return showToast('当前没有可导出的对话', 'err');
+    const md = visible
+      .map((m) => `## ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.content || ''}\n`)
+      .join('\n---\n\n');
+    downloadText(`probe-chat-${Date.now()}.md`, md, 'text/markdown;charset=utf-8');
+    showToast('已导出 Markdown 对话记录');
+  });
+
+  $('btn-toggle-pane').addEventListener('click', () => {
+    $('studio-workspace').classList.toggle('preview-collapsed');
+  });
+
+  document.querySelectorAll('.preview-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchPreviewTab(btn.dataset.previewTab));
+  });
+
+  $('btn-preview-run').addEventListener('click', () => {
+    const code = $('code-editor').value;
+    const lang = /^<svg[\s>]/i.test(code.trim()) ? 'svg' : state.previewLang;
+    loadPreview(code, lang, { switchTab: true });
+    showToast('已刷新预览');
+  });
+
+  $('btn-preview-copy').addEventListener('click', async () => {
+    const code = $('code-editor').value || state.previewCode;
+    if (!code) return showToast('暂无源码可复制', 'err');
+    await navigator.clipboard.writeText(code).catch(() => {});
+    showToast('已复制源码');
+  });
+
+  $('btn-preview-download').addEventListener('click', () => {
+    const code = $('code-editor').value || state.previewCode;
+    if (!code) return showToast('暂无源码可下载', 'err');
+    const ext = state.previewLang === 'svg' ? 'svg' : 'html';
+    downloadText(`probe-preview-${Date.now()}.${ext}`, code, ext === 'svg' ? 'image/svg+xml' : 'text/html;charset=utf-8');
+  });
+
+  $('btn-preview-save-sandbox').addEventListener('click', async () => {
+    const code = $('code-editor').value || state.previewCode;
+    if (!code) return showToast('暂无源码可保存', 'err');
+    const ext = state.previewLang === 'svg' ? 'svg' : 'html';
+    const fileName = `preview-${Date.now()}.${ext}`;
+    const targetPath = state.sandboxSubPath ? `${state.sandboxSubPath}/${fileName}` : fileName;
+    try {
+      await runSandboxFs('write', targetPath, code);
+      showToast(`已保存到沙箱：${targetPath}`);
+      refreshSandboxBrowser(state.sandboxSubPath);
+    } catch (err) {
+      showToast(err.message, 'err');
+      $('studio-settings-bar').classList.remove('hidden');
+    }
+  });
+
+  $('chat-messages').addEventListener('click', async (e) => {
+    const quick = e.target.closest('[data-quick-prompt]');
+    if (quick) {
+      sendChat(quick.dataset.quickPrompt);
+      return;
+    }
+    const runBtn = e.target.closest('[data-run-code]');
+    if (runBtn) {
+      loadPreview(decodeURIComponent(runBtn.dataset.runCode), runBtn.dataset.runLang || 'html', { switchTab: true });
+      return;
+    }
+    const copyBtn = e.target.closest('[data-copy-code]');
+    if (copyBtn) {
+      await navigator.clipboard.writeText(decodeURIComponent(copyBtn.dataset.copyCode)).catch(() => {});
+      showToast('已复制代码块');
+      return;
+    }
+    const dlBtn = e.target.closest('[data-dl-code]');
+    if (dlBtn) {
+      const lang = dlBtn.dataset.dlLang || 'txt';
+      downloadText(`snippet-${Date.now()}.${lang}`, decodeURIComponent(dlBtn.dataset.dlCode));
+    }
+  });
+
+  $('btn-attach').addEventListener('click', () => $('file-picker').click());
+  $('file-picker').addEventListener('change', (e) => {
+    addFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  $('attach-list').addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-rm-attach]');
+    if (!rm) return;
+    state.attachments.splice(Number(rm.dataset.rmAttach), 1);
+    renderAttachments();
+  });
+
+  const composerWrap = $('composer-wrap');
+  composerWrap.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    composerWrap.classList.add('is-dragover');
+  });
+  composerWrap.addEventListener('dragleave', () => composerWrap.classList.remove('is-dragover'));
+  composerWrap.addEventListener('drop', (e) => {
+    e.preventDefault();
+    composerWrap.classList.remove('is-dragover');
+    if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+  });
+
+  $('chat-input').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      sendChat();
+    }
+  });
+
+  $('btn-send').addEventListener('click', () => sendChat());
+  $('btn-stop').addEventListener('click', () => state.abortController?.abort());
+
+  $('studio-unlock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pwd = $('studio-unlock-pwd').value;
+    const errEl = $('studio-unlock-err');
+    errEl.classList.add('hidden');
+    if (!pwd) {
+      errEl.textContent = '请输入主密码';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    try {
+      const res = await api('/api/unlock', { method: 'POST', body: { password: pwd } });
+      state.token = res.token;
+      sessionStorage.setItem(TOKEN_KEY, res.token);
+      hideLockMask();
+      await initStudio();
+      showToast('已解锁');
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
+  // ---------------- 启动初始化 ----------------
+  async function initStudio() {
+    applyTheme(localStorage.getItem(THEME_KEY) || 'obsidian');
+    if (state.sandboxRoot) {
+      $('st-sandbox-dir').value = state.sandboxRoot;
+    }
+    if (!state.token) {
+      showLockMask();
+      return;
+    }
+    try {
+      const res = await api('/api/entries');
+      state.entries = res.entries || [];
+      syncEntryControls(true);
+      hideLockMask();
+    } catch {
+      showLockMask();
+    }
+  }
+
+  initStudio();
+})();

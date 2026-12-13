@@ -2547,6 +2547,24 @@
     if (!e.target.closest('#ping-model-combo')) closePingModelMenu();
   });
 
+  function openProbeStudioWindow(entryId = '', keyId = '', model = '') {
+    const qs = new URLSearchParams();
+    if (entryId) qs.set('entry', entryId);
+    if (keyId && keyId !== 'default') qs.set('key', keyId);
+    if (model) qs.set('model', model);
+    const url = `/probe.html${qs.toString() ? `?${qs.toString()}` : ''}`;
+    window.open(url, '_blank', 'width=1280,height=820');
+  }
+
+  $('btn-ping-popout')?.addEventListener('click', () => {
+    openProbeStudioWindow(
+      $('ping-entry-id').value.trim(),
+      $('ping-key-id').value.trim(),
+      $('ping-model').value.trim(),
+    );
+    closeModal('ping-modal');
+  });
+
   // 对话探针
   $('ping-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2742,6 +2760,7 @@
 
   function getPaletteCommands() {
     return [
+      { id: 'cmd-probe-studio', section: '快捷命令', icon: 'external', title: '打开独立探针窗口 (Probe Studio)', sub: '多轮流式对话 · HTML/SVG 实时画布 · 沙箱文件工具', hint: '新窗口', run: () => openProbeStudioWindow(state.entries[0]?.id || '', '', '') },
       { id: 'cmd-add', section: '快捷命令', icon: 'plus', title: '新增中转站', sub: '创建新的中转站与 API Key', hint: '命令', run: () => openEntryModal(null) },
       { id: 'cmd-test-all', section: '快捷命令', icon: 'zap', title: '全部测速（3 并发）', sub: '检测当前列表所有中转站延迟并拉取模型', hint: '命令', run: () => $('btn-test-all').click() },
       { id: 'cmd-bal-all', section: '快捷命令', icon: 'wallet', title: '全部查余额（3 并发）', sub: '刷新当前列表所有站点余额 / 账号钱包', hint: '命令', run: () => runBatchBalance() },

@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#140e0c" />
+  <title>Probe Studio · API Key Vault</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>
+    (function(){
+      var map = { obsidian:'#140e0c', porcelain:'#f5f1ea', gpt:'#141414', aurora:'#071318' };
+      var t = localStorage.getItem('api_key_vault_theme') || 'obsidian';
+      if (!map[t]) t = 'obsidian';
+      document.documentElement.setAttribute('data-theme', t);
+      var m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute('content', map[t]);
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/probe.css" />
+</head>
+<body class="probe-body">
+  <!-- 图标库 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></symbol>
+      <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/></symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+      <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- 未解锁提示遮罩（若直接打开 probe.html） -->
+  <div id="studio-lock-mask" class="studio-lock-mask hidden">
+    <div class="glass studio-lock-card">
+      <div class="auth-eyebrow">PROBE STUDIO · LOCKED</div>
+      <h2>请先解锁保险库</h2>
+      <p class="auth-desc">输入主密码解锁本地会话，即可在独立窗口中测试模型与预览 HTML / SVG。</p>
+      <form id="studio-unlock-form" autocomplete="off" novalidate>
+        <input id="studio-unlock-pwd" type="password" placeholder="请输入主密码" />
+        <button type="submit" class="btn btn-primary btn-block" style="margin-top:12px">解锁并进入工作台</button>
+        <p id="studio-unlock-err" class="error-text auth-error-box hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- 顶部控制条 -->
+  <header class="glass studio-header">
+    <div class="studio-brand">
+      <div class="logo-badge"><svg class="ic"><use href="#i-key"/></svg></div>
+      <div class="studio-brand-meta">
+        <div class="studio-title">PROBE STUDIO</div>
+        <div id="studio-entry-sub" class="studio-sub">正在加载中转站...</div>
+      </div>
+    </div>
+
+    <div class="studio-controls">
+      <select id="st-entry" class="studio-select" title="切换中转站"></select>
+      <select id="st-key" class="studio-select studio-select-sm" title="切换 API Key"></select>
+      <div id="st-model-combo" class="combo-wrap studio-model-combo">
+        <input id="st-model" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="选择或手填模型 ID" />
+        <button type="button" id="st-model-toggle" class="combo-toggle" title="展开模型列表">
+          <svg class="ic"><use href="#i-chevron-down"/></svg>
+        </button>
+        <div id="st-model-menu" class="combo-menu hidden" role="listbox"></div>
+      </div>
+      <select id="st-protocol" class="studio-select studio-select-sm" title="请求协议">
+        <option value="openai">OpenAI</option>
+        <option value="anthropic">Anthropic</option>
+        <option value="gemini">Gemini</option>
+      </select>
+      <input id="st-max-tokens" class="mono studio-tokens" type="number" min="64" max="32768" value="4096" title="max_tokens" />
+    </div>
+
+    <div class="studio-actions">
+      <button type="button" id="btn-toggle-settings" class="btn btn-xs btn-glass" title="系统提示词与本地沙箱目录设置">
+        <svg class="ic"><use href="#i-folder"/></svg><span>沙箱与设定</span>
+      </button>
+      <button type="button" id="btn-clear-chat" class="btn btn-xs btn-glass" title="清空当前对话">
+        <svg class="ic"><use href="#i-trash"/></svg><span>清空</span>
+      </button>
+      <button type="button" id="btn-export-md" class="btn btn-xs btn-glass" title="导出对话为 Markdown">
+        <svg class="ic"><use href="#i-download"/></svg><span>导出</span>
+      </button>
+      <button type="button" id="btn-toggle-pane" class="btn btn-xs btn-glass" title="展开 / 收起右侧预览画布">
+        <svg class="ic"><use href="#i-layout"/></svg><span>预览栏</span>
+      </button>
+      <div id="st-theme-switcher" class="theme-switcher" aria-label="切换主题">
+        <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="静奢暗金 · Atelier"></button>
+        <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="暖象牙 · Ivory"></button>
+        <button type="button" class="theme-swatch sw-gpt" data-theme-val="gpt" title="极简石墨 · Graphite"></button>
+        <button type="button" class="theme-swatch sw-aurora" data-theme-val="aurora" title="静奢深青 · Abyss"></button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 折叠设定栏：System Prompt + 本地沙箱目录 -->
+  <section id="studio-settings-bar" class="studio-settings-bar hidden">
+    <div class="studio-setting-col">
+      <label for="st-system-prompt">系统提示词（System Prompt）</label>
+      <textarea id="st-system-prompt" rows="2" placeholder="可选：例如「你是资深前端工程师，直接输出可独立运行的完整 HTML/SVG 代码」"></textarea>
+    </div>
+    <div class="studio-setting-col">
+      <div class="studio-sandbox-head">
+        <label for="st-sandbox-dir">本地沙箱目录（严格限制模型仅读写此目录内文件）</label>
+        <label class="switch studio-switch-sm">
+          <input id="st-sandbox-enabled" type="checkbox" />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+          <span>允许模型调用文件工具</span>
+        </label>
+      </div>
+      <div class="studio-sandbox-row">
+        <input id="st-sandbox-dir" class="mono" type="text" placeholder="例如：F:\GeminiProject\sandbox" />
+        <button type="button" id="btn-sandbox-load" class="btn btn-sm btn-glass">读取目录</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 主双栏工作区 -->
+  <main id="studio-workspace" class="studio-workspace">
+    <!-- 左栏：多轮流式对话 -->
+    <section class="studio-chat-pane">
+      <div id="chat-messages" class="chat-messages">
+        <div class="chat-welcome">
+          <div class="auth-eyebrow">01 · INTERACTIVE PROBE WORKBENCH</div>
+          <h3>多轮流式探针 &amp; HTML / SVG 实时画布</h3>
+          <p>支持流式 TTFT 测速、思考过程折叠、拖拽上传代码或图片附件、自动捕获并运行 HTML / SVG，以及可选开启本地沙箱目录让模型直接读写文件。</p>
+          <div class="welcome-prompts">
+            <button type="button" class="welcome-chip" data-quick-prompt="请只回复 &quot;OK&quot; 两个字母，不要输出其他内容。">⚡ 极速连通性测试 (OK)</button>
+            <button type="button" class="welcome-chip" data-quick-prompt="请用单个完整的 HTML 文件写一个带微交互动画的极简时钟卡片（深棕黑 #140E0C 配香槟金 #A58A76），直接放在 ```html 代码块里。">🎨 生成可运行 HTML 动画</button>
+            <button type="button" class="welcome-chip" data-quick-prompt="请画一个 320x200 的极简矢量 SVG 星空猫徽章，直接放在 ```svg 代码块里。">✨ 生成矢量 SVG 预览</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部输入区（支持拖拽附件） -->
+      <div id="composer-wrap" class="composer-wrap">
+        <div id="attach-list" class="attach-list hidden"></div>
+        <div class="composer-box">
+          <textarea id="chat-input" rows="3" placeholder="输入提示词（Ctrl + Enter 发送；可直接拖拽代码、文本或图片文件到此处）..."></textarea>
+          <div class="composer-foot">
+            <div class="composer-foot-left">
+              <input id="file-picker" type="file" multiple class="hidden" accept=".txt,.md,.json,.js,.ts,.mjs,.cjs,.py,.html,.htm,.css,.svg,.xml,.yaml,.yml,.csv,.log,.sh,.ps1,.c,.cpp,.cs,.go,.rs,.java,image/*" />
+              <button type="button" id="btn-attach" class="btn btn-xs btn-glass" title="上传文本、代码或图片附件">
+                <svg class="ic"><use href="#i-paperclip"/></svg><span>附件</span>
+              </button>
+              <label class="switch studio-switch-sm" title="开启流式 SSE 输出并统计 TTFT">
+                <input id="st-stream" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+                <span>流式 TTFT</span>
+              </label>
+              <span id="sandbox-status-pill" class="studio-pill hidden">沙箱工具已开启</span>
+            </div>
+            <div class="composer-foot-right">
+              <button type="button" id="btn-stop" class="btn btn-sm btn-danger hidden">
+                <svg class="ic"><use href="#i-stop"/></svg><span>停止</span>
+              </button>
+              <button type="button" id="btn-send" class="btn btn-sm btn-primary">
+                <svg class="ic"><use href="#i-send"/></svg><span>发送</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：HTML/SVG 实时沙箱画布 + 源码编辑 + 沙箱文件 -->
+    <aside id="studio-preview-pane" class="studio-preview-pane">
+      <div class="preview-header">
+        <div class="preview-tabs" role="tablist">
+          <button type="button" class="preview-tab active" data-preview-tab="render"><span class="tab-num">01</span>实时预览</button>
+          <button type="button" class="preview-tab" data-preview-tab="code"><span class="tab-num">02</span>源码编辑</button>
+          <button type="button" class="preview-tab" data-preview-tab="files"><span class="tab-num">03</span>沙箱文件</button>
+        </div>
+        <div class="preview-actions">
+          <span id="preview-lang-badge" class="badge">HTML</span>
+          <button type="button" id="btn-preview-run" class="icon-btn" title="运行 / 刷新预览"><svg class="ic"><use href="#i-refresh"/></svg></button>
+          <button type="button" id="btn-preview-copy" class="icon-btn" title="复制当前源码"><svg class="ic"><use href="#i-copy"/></svg></button>
+          <button type="button" id="btn-preview-download" class="icon-btn" title="下载导出 .html / .svg"><svg class="ic"><use href="#i-download"/></svg></button>
+          <button type="button" id="btn-preview-save-sandbox" class="icon-btn" title="保存到本地沙箱目录"><svg class="ic"><use href="#i-save"/></svg></button>
+        </div>
+      </div>
+
+      <!-- Tab 01: 实时渲染 iframe -->
+      <div id="pane-render" class="preview-panel">
+        <div id="preview-empty" class="preview-empty">
+          <div class="auth-eyebrow">HTML / SVG SANDBOX</div>
+          <p>当模型回复包含 <code>```html</code> 或 <code>```svg</code> 代码块时，将自动在此处安全沙箱渲染，也可点击任意代码块上的「运行预览」。</p>
+        </div>
+        <iframe id="preview-frame" class="preview-frame hidden" sandbox="allow-scripts allow-modals" referrerpolicy="no-referrer"></iframe>
+      </div>
+
+      <!-- Tab 02: 可编辑源码 -->
+      <div id="pane-code" class="preview-panel hidden">
+        <textarea id="code-editor" class="code-editor mono" spellcheck="false" placeholder="在此粘贴或编辑 HTML / SVG 代码，点击右上角刷新按钮即可实时运行..."></textarea>
+      </div>
+
+      <!-- Tab 03: 本地沙箱文件浏览 -->
+      <div id="pane-files" class="preview-panel hidden">
+        <div class="sandbox-files-bar">
+          <span id="sandbox-current-path" class="mono sandbox-path-label">未指定沙箱目录</span>
+          <div class="sandbox-bar-btns">
+            <button type="button" id="btn-sandbox-up" class="btn btn-xs btn-glass hidden">上级</button>
+            <button type="button" id="btn-sandbox-refresh" class="btn btn-xs btn-glass">刷新</button>
+          </div>
+        </div>
+        <div id="sandbox-files-list" class="sandbox-files-list">
+          <div class="preview-empty">
+            <p>点击顶部「沙箱与设定」，填写本地工作目录并点击「读取目录」，即可在此浏览、预览或读写文件。</p>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script src="/probe.js"></script>
+</body>
+</html>

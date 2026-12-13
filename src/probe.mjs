@@ -1052,3 +1052,546 @@ export async function queryBalance(entry) {
     };
   }
 }
+
+const SANDBOX_TOOL_DEFS = [
+  {
+    name: 'list_files',
+    description: '列出当前本地沙箱工作目录（或子目录）下的文件与文件夹。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对子目录路径，留空表示沙箱根目录' },
+      },
+    },
+  },
+  {
+    name: 'read_file',
+    description: '读取沙箱目录内指定文本文件的内容（UTF-8，最大 256KB）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对文件路径，例如 index.html 或 src/app.js' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description: '在沙箱目录内创建或覆盖写入文本文件（如 HTML、SVG、代码或笔记）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对文件路径，例如 demo.html' },
+        content: { type: 'string', description: '完整文件内容' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'delete_file',
+    description: '删除沙箱目录内的单个文件。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '要删除的相对文件路径' },
+      },
+      required: ['path'],
+    },
+  },
+];
+
+/**
+ * 将通用消息数组转换为 OpenAI 协议格式
+ */
+function buildOpenAiMessages(messages, systemPrompt) {
+  const out = [];
+  if (systemPrompt) {
+    out.push({ role: 'system', content: systemPrompt });
+  }
+  for (const m of messages || []) {
+    if (!m || !m.role) continue;
+    if (m.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: m.toolCallId || 'call_0',
+        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''),
+      });
+      continue;
+    }
+    if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+      out.push({
+        role: 'assistant',
+        content: m.content || null,
+        tool_calls: m.toolCalls.map((tc, i) => ({
+          id: tc.id || `call_${i}`,
+          type: 'function',
+          function: {
+            name: tc.name,
+            arguments: typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments || {}),
+          },
+        })),
+      });
+      continue;
+    }
+    if (m.role === 'user' && Array.isArray(m.images) && m.images.length > 0) {
+      const parts = [];
+      if (m.content) parts.push({ type: 'text', text: String(m.content) });
+      for (const img of m.images) {
+        if (img?.dataUrl) {
+          parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+        }
+      }
+      out.push({ role: 'user', content: parts });
+      continue;
+    }
+    out.push({ role: m.role, content: String(m.content ?? '') });
+  }
+  return out;
+}
+
+/**
+ * 将通用消息数组转换为 Anthropic 协议格式
+ */
+function buildAnthropicMessages(messages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (!m || !m.role || m.role === 'system') continue;
+    if (m.role === 'tool') {
+      out.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: m.toolCallId || 'call_0',
+            content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''),
+          },
+        ],
+      });
+      continue;
+    }
+    if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+      const blocks = [];
+      if (m.content) blocks.push({ type: 'text', text: String(m.content) });
+      for (const tc of m.toolCalls) {
+        let inputObj = {};
+        try {
+          inputObj = typeof tc.arguments === 'string' ? JSON.parse(tc.arguments || '{}') : (tc.arguments || {});
+        } catch {
+          inputObj = {};
+        }
+        blocks.push({
+          type: 'tool_use',
+          id: tc.id || `toolu_${Math.random().toString(36).slice(2, 8)}`,
+          name: tc.name,
+          input: inputObj,
+        });
+      }
+      out.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    if (m.role === 'user' && Array.isArray(m.images) && m.images.length > 0) {
+      const blocks = [];
+      for (const img of m.images) {
+        const match = String(img?.dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+        if (match) {
+          blocks.push({
+            type: 'image',
+            source: { type: 'base64', media_type: match[1], data: match[2] },
+          });
+        }
+      }
+      if (m.content) blocks.push({ type: 'text', text: String(m.content) });
+      out.push({ role: 'user', content: blocks });
+      continue;
+    }
+    out.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content ?? '') });
+  }
+  return out;
+}
+
+/**
+ * 将通用消息数组转换为 Gemini 协议格式
+ */
+function buildGeminiContents(messages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (!m || !m.role || m.role === 'system') continue;
+    if (m.role === 'tool') {
+      let respObj = { result: m.content };
+      try {
+        respObj = typeof m.content === 'string' ? JSON.parse(m.content) : (m.content || {});
+      } catch {
+        respObj = { result: String(m.content ?? '') };
+      }
+      out.push({
+        role: 'user',
+        parts: [{ functionResponse: { name: m.toolName || 'tool', response: respObj } }],
+      });
+      continue;
+    }
+    if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+      const parts = [];
+      if (m.content) parts.push({ text: String(m.content) });
+      for (const tc of m.toolCalls) {
+        let argsObj = {};
+        try {
+          argsObj = typeof tc.arguments === 'string' ? JSON.parse(tc.arguments || '{}') : (tc.arguments || {});
+        } catch {
+          argsObj = {};
+        }
+        parts.push({ functionCall: { name: tc.name, args: argsObj } });
+      }
+      out.push({ role: 'model', parts });
+      continue;
+    }
+    const parts = [];
+    if (m.role === 'user' && Array.isArray(m.images) && m.images.length > 0) {
+      for (const img of m.images) {
+        const match = String(img?.dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+        if (match) {
+          parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+        }
+      }
+    }
+    if (m.content) parts.push({ text: String(m.content) });
+    if (parts.length > 0) {
+      out.push({ role: m.role === 'assistant' ? 'model' : 'user', parts });
+    }
+  }
+  return out;
+}
+
+/**
+ * 独立探针工作台：多轮流式对话（支持 TTFT、Reasoning、多模态图片与沙箱文件工具调用）
+ * @param {{ baseUrl: string, apiKey: string, providerType?: string }} entry
+ * @param {object} options
+ * @param {(event: string, data: object) => void} emit
+ * @param {AbortSignal} [externalSignal]
+ */
+export async function streamChatStudio(entry, options, emit, externalSignal) {
+  const protocol = options?.protocol || resolveProtocol(entry.providerType);
+  const model = String(options?.model || '').trim();
+  const stream = options?.stream !== false;
+  const maxTokens = Math.max(64, Math.min(32768, Number(options?.maxTokens) || 4096));
+  const systemPrompt = String(options?.systemPrompt || '').trim();
+  const messages = Array.isArray(options?.messages) ? options.messages : [];
+  const enableTools = Boolean(options?.enableTools);
+  const timeoutMs = Number(options?.timeoutMs) || 120000;
+
+  if (!model) {
+    emit('done', { ok: false, error: '请先选择或填写测试模型', hint: '请填写模型 ID' });
+    return;
+  }
+
+  let url = '';
+  let headers = { 'Content-Type': 'application/json' };
+  let payload = {};
+
+  if (protocol === 'anthropic') {
+    url = normalizeAnthropicUrls(entry.baseUrl).chatUrl;
+    headers['x-api-key'] = entry.apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+    payload = {
+      model,
+      max_tokens: maxTokens,
+      stream,
+      messages: buildAnthropicMessages(messages),
+    };
+    if (systemPrompt) payload.system = systemPrompt;
+    if (enableTools) {
+      payload.tools = SANDBOX_TOOL_DEFS.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+      }));
+    }
+  } else if (protocol === 'gemini') {
+    url = normalizeGeminiUrls(entry.baseUrl, model, stream).chatUrl;
+    headers['x-goog-api-key'] = entry.apiKey;
+    payload = {
+      contents: buildGeminiContents(messages),
+      generationConfig: { maxOutputTokens: maxTokens },
+    };
+    if (systemPrompt) {
+      payload.systemInstruction = { parts: [{ text: systemPrompt }] };
+    }
+    if (enableTools) {
+      payload.tools = [{ functionDeclarations: SANDBOX_TOOL_DEFS }];
+    }
+  } else {
+    url = normalizeOpenAiUrls(entry.baseUrl).chatUrl;
+    headers.Authorization = `Bearer ${entry.apiKey}`;
+    payload = {
+      model,
+      max_tokens: maxTokens,
+      stream,
+      messages: buildOpenAiMessages(messages, systemPrompt),
+    };
+    if (stream) {
+      payload.stream_options = { include_usage: true };
+    }
+    if (enableTools) {
+      payload.tools = SANDBOX_TOOL_DEFS.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const start = performance.now();
+  let ttftMs = null;
+  let usage = null;
+  const markTtft = () => {
+    if (ttftMs === null) {
+      ttftMs = Math.round(performance.now() - start);
+      emit('ttft', { ttftMs });
+    }
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const diagHeaders = extractDiagHeaders(res.headers);
+    emit('meta', { status: res.status, headers: diagHeaders, model, protocol });
+
+    if (!res.ok) {
+      const rawText = await res.text();
+      emit('done', {
+        ok: false,
+        status: res.status,
+        latencyMs: Math.round(performance.now() - start),
+        ttftMs,
+        headers: diagHeaders,
+        error: rawText.slice(0, 1000) || `HTTP ${res.status}`,
+        hint: diagnoseHttpError(res.status, rawText),
+      });
+      return;
+    }
+
+    const toolCallsMap = new Map();
+    const recordToolCall = (idx, patch) => {
+      const key = String(idx);
+      const cur = toolCallsMap.get(key) || { id: '', name: '', arguments: '' };
+      if (patch.id) cur.id = patch.id;
+      if (patch.name) cur.name = patch.name;
+      if (patch.argumentsDelta) cur.arguments += patch.argumentsDelta;
+      if (patch.argumentsFull !== undefined) cur.arguments = patch.argumentsFull;
+      toolCallsMap.set(key, cur);
+    };
+
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const isSse = stream && (ct.includes('text/event-stream') || ct.includes('text/plain'));
+
+    if (!isSse || !res.body) {
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+      if (data) {
+        if (protocol === 'anthropic') {
+          usage = data.usage || null;
+          for (const block of data.content || []) {
+            if (block.type === 'thinking' && block.thinking) {
+              markTtft();
+              emit('reasoning', { delta: block.thinking });
+            } else if (block.type === 'text' && block.text) {
+              markTtft();
+              emit('content', { delta: block.text });
+            } else if (block.type === 'tool_use') {
+              markTtft();
+              recordToolCall(block.id || toolCallsMap.size, {
+                id: block.id,
+                name: block.name,
+                argumentsFull: JSON.stringify(block.input || {}),
+              });
+            }
+          }
+        } else if (protocol === 'gemini') {
+          usage = data.usageMetadata || null;
+          const parts = data.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            if (part.thought && part.text) {
+              markTtft();
+              emit('reasoning', { delta: part.text });
+            } else if (part.text) {
+              markTtft();
+              emit('content', { delta: part.text });
+            } else if (part.functionCall) {
+              markTtft();
+              recordToolCall(toolCallsMap.size, {
+                id: `gem_${toolCallsMap.size}`,
+                name: part.functionCall.name,
+                argumentsFull: JSON.stringify(part.functionCall.args || {}),
+              });
+            }
+          }
+        } else {
+          usage = data.usage || null;
+          const msg = data.choices?.[0]?.message || {};
+          if (msg.reasoning_content) {
+            markTtft();
+            emit('reasoning', { delta: msg.reasoning_content });
+          }
+          if (msg.content) {
+            markTtft();
+            emit('content', { delta: msg.content });
+          }
+          if (Array.isArray(msg.tool_calls)) {
+            markTtft();
+            msg.tool_calls.forEach((tc, i) => {
+              recordToolCall(i, {
+                id: tc.id || `call_${i}`,
+                name: tc.function?.name || '',
+                argumentsFull: tc.function?.arguments || '{}',
+              });
+            });
+          }
+        }
+      } else if (rawText) {
+        markTtft();
+        emit('content', { delta: rawText });
+      }
+    } else {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let anthropicBlockIdx = 0;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr || payloadStr === '[DONE]') continue;
+
+          let evt = null;
+          try {
+            evt = JSON.parse(payloadStr);
+          } catch {
+            continue;
+          }
+
+          if (protocol === 'anthropic') {
+            if (evt.type === 'message_start' && evt.message?.usage) {
+              usage = { ...(usage || {}), ...evt.message.usage };
+            } else if (evt.type === 'message_delta' && evt.usage) {
+              usage = { ...(usage || {}), ...evt.usage };
+            } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'tool_use') {
+              anthropicBlockIdx = evt.index ?? toolCallsMap.size;
+              markTtft();
+              recordToolCall(anthropicBlockIdx, {
+                id: evt.content_block.id || `toolu_${anthropicBlockIdx}`,
+                name: evt.content_block.name || '',
+              });
+            } else if (evt.type === 'content_block_delta') {
+              const d = evt.delta || {};
+              if (d.type === 'thinking_delta' && d.thinking) {
+                markTtft();
+                emit('reasoning', { delta: d.thinking });
+              } else if (d.type === 'text_delta' && d.text) {
+                markTtft();
+                emit('content', { delta: d.text });
+              } else if (d.type === 'input_json_delta' && d.partial_json) {
+                recordToolCall(evt.index ?? anthropicBlockIdx, { argumentsDelta: d.partial_json });
+              }
+            }
+          } else if (protocol === 'gemini') {
+            if (evt.usageMetadata) usage = evt.usageMetadata;
+            const parts = evt.candidates?.[0]?.content?.parts || [];
+            for (const part of parts) {
+              if (part.thought && part.text) {
+                markTtft();
+                emit('reasoning', { delta: part.text });
+              } else if (part.text) {
+                markTtft();
+                emit('content', { delta: part.text });
+              } else if (part.functionCall) {
+                markTtft();
+                recordToolCall(toolCallsMap.size, {
+                  id: `gem_${toolCallsMap.size}`,
+                  name: part.functionCall.name,
+                  argumentsFull: JSON.stringify(part.functionCall.args || {}),
+                });
+              }
+            }
+          } else {
+            if (evt.usage) usage = evt.usage;
+            const delta = evt.choices?.[0]?.delta || {};
+            if (delta.reasoning_content) {
+              markTtft();
+              emit('reasoning', { delta: delta.reasoning_content });
+            }
+            if (delta.content) {
+              markTtft();
+              emit('content', { delta: delta.content });
+            }
+            if (Array.isArray(delta.tool_calls)) {
+              markTtft();
+              for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                recordToolCall(idx, {
+                  id: tc.id || undefined,
+                  name: tc.function?.name || undefined,
+                  argumentsDelta: tc.function?.arguments || '',
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const calls = Array.from(toolCallsMap.values()).filter((c) => c.name);
+    if (calls.length > 0) {
+      emit('tool_calls', { calls });
+    }
+
+    emit('done', {
+      ok: true,
+      status: res.status,
+      ttftMs,
+      latencyMs: Math.round(performance.now() - start),
+      usage,
+      headers: diagHeaders,
+    });
+  } catch (err) {
+    const aborted = err?.name === 'AbortError';
+    emit('done', {
+      ok: false,
+      aborted,
+      latencyMs: Math.round(performance.now() - start),
+      ttftMs,
+      error: aborted ? '已停止生成或请求超时' : (err?.message || '流式对话失败'),
+      hint: aborted ? '用户取消或上游响应超时' : '请检查 Base URL、网络或模型名称',
+    });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
+}

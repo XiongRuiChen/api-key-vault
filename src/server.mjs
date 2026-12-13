@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MIN_PASSWORD_LENGTH, VaultManager, normalizeBalanceConfig } from './vault.mjs';
-import { executeChatProbe, queryBalance, queryCustomBalance, testConnectivityAndModels } from './probe.mjs';
+import { executeChatProbe, queryBalance, queryCustomBalance, streamChatStudio, testConnectivityAndModels } from './probe.mjs';
+import { executeSandboxFs } from './sandbox-fs.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -366,6 +367,43 @@ const server = http.createServer(async (req, res) => {
 
       const updated = vault.updateEntry(id, { lastPing: pingResult });
       return sendJson(res, 200, { ok: true, entry: updated, result: pingResult });
+    }
+
+    // 4b. 独立探针工作台：多轮流式 SSE 对话
+    const chatStreamMatch = pathname.match(/^\/api\/entries\/([^/]+)\/chat-stream$/);
+    if (chatStreamMatch && method === 'POST') {
+      const id = decodeURIComponent(chatStreamMatch[1]);
+      const entry = vault.getEntry(id);
+      if (!entry) return sendJson(res, 404, { ok: false, error: '未找到对应记录' });
+
+      const body = await readJsonBody(req);
+      const { probeEntry } = resolveTargetKey(entry, body.keyId);
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+
+      const abortController = new AbortController();
+      req.on('close', () => abortController.abort());
+
+      const emit = (event, data) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      await streamChatStudio(probeEntry, body, emit, abortController.signal);
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    // 4c. 独立探针工作台：受控本地沙箱目录文件操作（严格限制在用户指定目录内）
+    if (pathname === '/api/sandbox/fs' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = executeSandboxFs(body);
+      return sendJson(res, 200, result);
     }
 
     // 5. 余额 / 额度查询（支持站点自定义余额接口与实时预览）
