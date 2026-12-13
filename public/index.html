@@ -518,8 +518,13 @@
         <div class="field-row">
           <div class="field">
             <label for="ping-model">测试模型 *</label>
-            <input id="ping-model" class="mono" type="text" list="ping-model-datalist" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="选择或手填模型 ID" required />
-            <datalist id="ping-model-datalist"></datalist>
+            <div id="ping-model-combo" class="combo-wrap">
+              <input id="ping-model" class="mono" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="选择或手填模型 ID" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ping-model-menu" required />
+              <button type="button" id="ping-model-toggle" class="combo-toggle" title="展开模型列表" aria-label="展开模型列表">
+                <svg class="ic"><use href="#i-chevron-down"/></svg>
+              </button>
+              <div id="ping-model-menu" class="combo-menu hidden" role="listbox"></div>
+            </div>
           </div>
           <div class="field">
             <label for="ping-protocol">请求协议</label>

@@ -670,16 +670,33 @@ select option {
   margin: 18px 0;
 }
 
-/* 开关 */
+/* 开关（修复 .field label 覆盖并升级为建筑感齐高切换盒） */
+.field label.switch,
 .switch {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   height: 38px;
-  font-size: 13px;
+  margin: 0;
+  padding: 0 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   user-select: none;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.field label.switch:hover,
+.switch:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .switch input {
@@ -688,33 +705,148 @@ select option {
 
 .switch-track {
   position: relative;
-  width: 36px;
-  height: 20px;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
   border-radius: 999px;
-  background: var(--surface-hover);
+  background: var(--border-strong);
   border: 1px solid var(--border);
-  transition: background 0.2s ease;
+  transition: background 0.22s ease, border-color 0.22s ease;
 }
 
 .switch-thumb {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--text-2);
-  transition: transform 0.25s var(--ease), background 0.2s ease;
+  transition: transform 0.24s var(--ease), background 0.2s ease;
 }
 
 .switch input:checked + .switch-track {
-  background: var(--accent);
-  border-color: transparent;
+  background: var(--cta-bg);
+  border-color: var(--cta-bg);
 }
 
 .switch input:checked + .switch-track .switch-thumb {
-  transform: translateX(16px);
-  background: #fff;
+  transform: translateX(14px);
+  background: var(--cta-text);
+}
+
+/* 可搜索建筑感磨砂 Combobox（替代原生黑色 datalist） */
+.combo-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.combo-wrap input {
+  padding-right: 34px;
+}
+
+.combo-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease, transform 0.22s var(--ease);
+}
+
+.combo-toggle:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.combo-wrap.is-open .combo-toggle .ic {
+  transform: rotate(180deg);
+}
+
+.combo-toggle .ic {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.22s var(--ease);
+}
+
+.combo-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 5px);
+  z-index: 60;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-strong);
+  background: var(--glass-strong);
+  backdrop-filter: var(--blur-strong);
+  -webkit-backdrop-filter: var(--blur-strong);
+  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: acc-reveal 0.18s var(--ease) both;
+}
+
+.combo-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.combo-option:hover,
+.combo-option.is-active {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+
+.combo-option.is-selected {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--accent);
+}
+
+.combo-option .ic {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  opacity: 0;
+}
+
+.combo-option.is-selected .ic {
+  opacity: 1;
+}
+
+.combo-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-3);
+  text-align: center;
 }
 
 /* =========================================================

@@ -1532,6 +1532,60 @@
       : `<div class="muted-line">暂无匹配模型，请先点击「测速」拉取列表。</div>`;
   }
 
+  let pingModelsList = [];
+  let pingComboIndex = -1;
+
+  function closePingModelMenu() {
+    const wrap = $('ping-model-combo');
+    const menu = $('ping-model-menu');
+    const input = $('ping-model');
+    if (wrap) wrap.classList.remove('is-open');
+    if (menu) menu.classList.add('hidden');
+    if (input) input.setAttribute('aria-expanded', 'false');
+    pingComboIndex = -1;
+  }
+
+  function renderPingModelMenu(filterText = '') {
+    const menu = $('ping-model-menu');
+    const input = $('ping-model');
+    if (!menu || !input) return;
+    const q = String(filterText || '').trim().toLowerCase();
+    const curVal = input.value.trim();
+    const filtered = q
+      ? pingModelsList.filter((m) => m.toLowerCase().includes(q))
+      : pingModelsList;
+
+    if (!filtered.length) {
+      menu.innerHTML = `<div class="combo-empty">${pingModelsList.length ? '无匹配模型，可直接手填回车使用' : '暂未拉取模型列表，可直接手填模型 ID'}</div>`;
+      pingComboIndex = -1;
+      return;
+    }
+
+    if (pingComboIndex >= filtered.length) pingComboIndex = filtered.length - 1;
+    menu.innerHTML = filtered
+      .slice(0, 80)
+      .map((m, idx) => {
+        const sel = m === curVal ? 'is-selected' : '';
+        const act = idx === pingComboIndex ? 'is-active' : '';
+        return `<button type="button" class="combo-option ${sel} ${act}" role="option" data-combo-val="${esc(m)}">
+          <span>${esc(m)}</span>
+          ${ic('check')}
+        </button>`;
+      })
+      .join('');
+  }
+
+  function openPingModelMenu(showAll = false) {
+    const wrap = $('ping-model-combo');
+    const menu = $('ping-model-menu');
+    const input = $('ping-model');
+    if (!wrap || !menu || !input) return;
+    renderPingModelMenu(showAll ? '' : input.value);
+    wrap.classList.add('is-open');
+    menu.classList.remove('hidden');
+    input.setAttribute('aria-expanded', 'true');
+  }
+
   function openPingModal(entry, presetModel = '', keyId = '') {
     const keys = getEntryKeys(entry);
     const activeKey = keyId ? (keys.find((k) => k.id === keyId) || getActiveKeyObj(entry)) : getActiveKeyObj(entry);
@@ -1541,8 +1595,9 @@
     $('ping-protocol').value = protocolFromProvider(entry.providerType);
     refreshSelect($('ping-protocol'));
     const models = entry.models || [];
-    $('ping-model-datalist').innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join('');
+    pingModelsList = models.slice();
     $('ping-model').value = presetModel || entry.lastPing?.model || models[0] || '';
+    closePingModelMenu();
     if (entry.lastPing && !presetModel) {
       renderPingResult(entry.lastPing);
     } else {
@@ -2395,9 +2450,70 @@
     }
   });
 
+  // 对话探针模型自定义磨砂 Combobox
+  $('ping-model')?.addEventListener('focus', () => openPingModelMenu(true));
+  $('ping-model')?.addEventListener('input', () => {
+    pingComboIndex = 0;
+    openPingModelMenu(false);
+  });
+  $('ping-model')?.addEventListener('keydown', (e) => {
+    const menu = $('ping-model-menu');
+    if (!menu || menu.classList.contains('hidden')) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        openPingModelMenu(true);
+      }
+      return;
+    }
+    const opts = Array.from(menu.querySelectorAll('.combo-option'));
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (opts.length) {
+        pingComboIndex = (pingComboIndex + 1) % opts.length;
+        opts.forEach((o, i) => o.classList.toggle('is-active', i === pingComboIndex));
+        opts[pingComboIndex]?.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (opts.length) {
+        pingComboIndex = (pingComboIndex - 1 + opts.length) % opts.length;
+        opts.forEach((o, i) => o.classList.toggle('is-active', i === pingComboIndex));
+        opts[pingComboIndex]?.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (e.key === 'Enter' && pingComboIndex >= 0 && opts[pingComboIndex]) {
+      e.preventDefault();
+      $('ping-model').value = opts[pingComboIndex].dataset.comboVal || '';
+      closePingModelMenu();
+    } else if (e.key === 'Escape') {
+      e.stopPropagation();
+      closePingModelMenu();
+    }
+  });
+  $('ping-model-toggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('ping-model-menu');
+    if (menu && !menu.classList.contains('hidden')) {
+      closePingModelMenu();
+    } else {
+      $('ping-model')?.focus();
+      openPingModelMenu(true);
+    }
+  });
+  $('ping-model-menu')?.addEventListener('mousedown', (e) => {
+    const opt = e.target.closest('.combo-option');
+    if (!opt) return;
+    e.preventDefault();
+    $('ping-model').value = opt.dataset.comboVal || '';
+    closePingModelMenu();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#ping-model-combo')) closePingModelMenu();
+  });
+
   // 对话探针
   $('ping-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    closePingModelMenu();
     const btn = $('ping-submit');
     btn.disabled = true;
     btn.innerHTML = `${ic('activity', 'spin')}探测中...`;
