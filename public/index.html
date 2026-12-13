@@ -72,20 +72,34 @@
 
   <!-- 锁屏 / 首次初始化 -->
   <section id="auth-screen" class="auth-screen">
+    <div class="auth-watermark" aria-hidden="true">V A U L T</div>
+    <div class="auth-topbar">
+      <div class="auth-brand-mark">API KEY VAULT · EDITION 1.3</div>
+      <div id="auth-theme-switcher" class="theme-switcher" aria-label="切换主题">
+        <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="静奢暗金 · Atelier"></button>
+        <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="暖象牙 · Ivory"></button>
+        <button type="button" class="theme-swatch sw-gpt" data-theme-val="gpt" title="极简石墨 · Graphite"></button>
+        <button type="button" class="theme-swatch sw-aurora" data-theme-val="aurora" title="静奢深青 · Abyss"></button>
+      </div>
+    </div>
+
     <div class="glass auth-card">
       <div class="auth-logo">
         <div class="logo-badge lg"><svg class="ic"><use href="#i-key"/></svg></div>
       </div>
-      <div class="auth-eyebrow">LOCAL ENCRYPTED ARCHIVE</div>
+      <div class="auth-eyebrow">01 · LOCAL ENCRYPTED ARCHIVE</div>
       <h1 id="auth-title">API Key Vault</h1>
       <p id="auth-desc" class="auth-desc">正在检查本地保险库状态...</p>
 
-      <form id="auth-form" autocomplete="off">
+      <form id="auth-form" autocomplete="off" novalidate>
         <div class="field">
           <label for="auth-password">主密码</label>
-          <div class="input-icon">
+          <div class="input-icon has-trail">
             <svg class="ic"><use href="#i-lock"/></svg>
-            <input id="auth-password" type="password" autocomplete="current-password" placeholder="请输入主密码" required />
+            <input id="auth-password" type="password" autocomplete="current-password" placeholder="请输入主密码" />
+            <button type="button" id="btn-auth-eye" class="input-trail-btn" title="显示 / 隐藏主密码" aria-label="显示或隐藏主密码">
+              <svg class="ic"><use href="#i-eye"/></svg>
+            </button>
           </div>
           <div id="auth-pwd-strength" class="pwd-strength hidden" aria-live="polite"></div>
         </div>
@@ -97,7 +111,7 @@
           </div>
         </div>
         <button id="auth-submit" class="btn btn-primary btn-block" type="submit">解锁保险库</button>
-        <p id="auth-error" class="error-text hidden"></p>
+        <p id="auth-error" class="error-text auth-error-box hidden" role="alert"></p>
       </form>
       <div class="auth-foot">
         <svg class="ic"><use href="#i-shield"/></svg>

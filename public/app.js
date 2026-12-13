@@ -1716,6 +1716,15 @@
     }
   }
 
+  function shakeAuthCard() {
+    const card = document.querySelector('#auth-screen .auth-card');
+    if (!card) return;
+    card.classList.remove('auth-shake');
+    void card.offsetWidth;
+    card.classList.add('auth-shake');
+    setTimeout(() => card.classList.remove('auth-shake'), 420);
+  }
+
   // ---------------- 事件绑定 ----------------
   $('auth-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1724,15 +1733,27 @@
     const submitBtn = $('auth-submit');
     errEl.classList.add('hidden');
 
+    if (!password) {
+      errEl.textContent = '请输入主密码后再解锁';
+      errEl.classList.remove('hidden');
+      shakeAuthCard();
+      $('auth-password').focus();
+      return;
+    }
+
     if (!state.initialized) {
       if (password.length < state.minPasswordLength) {
         errEl.textContent = `主密码长度至少为 ${state.minPasswordLength} 位`;
         errEl.classList.remove('hidden');
+        shakeAuthCard();
+        $('auth-password').focus();
         return;
       }
       if (password !== $('auth-password-confirm').value) {
         errEl.textContent = '两次输入的密码不一致';
         errEl.classList.remove('hidden');
+        shakeAuthCard();
+        $('auth-password-confirm').focus();
         return;
       }
     }
@@ -1751,19 +1772,34 @@
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
+      shakeAuthCard();
       $('auth-password').select();
     } finally {
       submitBtn.disabled = false;
     }
   });
 
-  $('theme-switcher').addEventListener('click', (e) => {
-    const btn = e.target.closest('.theme-swatch');
-    if (!btn) return;
-    const rect = btn.getBoundingClientRect();
-    const x = e.clientX || rect.left + rect.width / 2;
-    const y = e.clientY || rect.top + rect.height / 2;
-    applyTheme(btn.dataset.themeVal, { x, y });
+  function bindThemeSwitcher(el) {
+    el?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.theme-swatch');
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const x = e.clientX || rect.left + rect.width / 2;
+      const y = e.clientY || rect.top + rect.height / 2;
+      applyTheme(btn.dataset.themeVal, { x, y });
+    });
+  }
+  bindThemeSwitcher($('theme-switcher'));
+  bindThemeSwitcher($('auth-theme-switcher'));
+
+  $('btn-auth-eye')?.addEventListener('click', () => {
+    const input = $('auth-password');
+    const btn = $('btn-auth-eye');
+    if (!input || !btn) return;
+    const showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    btn.innerHTML = ic(showing ? 'eye' : 'eye-off');
+    input.focus();
   });
 
   $('btn-density')?.addEventListener('click', () => {
@@ -1781,6 +1817,7 @@
   });
 
   $('auth-password').addEventListener('input', (e) => {
+    $('auth-error')?.classList.add('hidden');
     if (!state.initialized) {
       renderPasswordStrength('auth-pwd-strength', e.target.value);
     }
