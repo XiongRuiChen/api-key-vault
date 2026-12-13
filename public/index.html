@@ -181,10 +181,15 @@
         <div class="search-wrap">
           <svg class="ic"><use href="#i-search"/></svg>
           <input id="search-input" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="搜索站点、URL、标签、备注或模型名..." />
-          <kbd>Ctrl K</kbd>
+          <button type="button" id="btn-open-palette" class="kbd-btn" title="打开命令面板 (Ctrl+K)">Ctrl K</button>
         </div>
 
         <div class="topbar-actions">
+          <div id="batch-pill" class="batch-pill hidden" aria-live="polite">
+            <svg class="ic spin"><use href="#i-activity"/></svg>
+            <span id="batch-pill-text">测速 0 / 0</span>
+            <button type="button" id="btn-batch-cancel" class="batch-cancel-btn" title="取消当前批量任务">取消</button>
+          </div>
           <div class="select-wrap" title="排序方式">
             <svg class="ic"><use href="#i-sort"/></svg>
             <select id="sort-select">
@@ -208,6 +213,9 @@
           <button type="button" id="btn-add" class="btn btn-primary">
             <svg class="ic"><use href="#i-plus"/></svg><span class="hide-sm">新增中转站</span>
           </button>
+        </div>
+        <div id="batch-progress-bar" class="batch-progress-bar hidden" aria-hidden="true">
+          <div id="batch-progress-fill" class="batch-progress-fill"></div>
         </div>
       </header>
 
@@ -245,6 +253,14 @@
               <div class="stat-sub">搜索框可直接搜模型名</div>
             </div>
           </div>
+        </section>
+
+        <!-- 风险预警横条（到期 / 低余额 / 测速异常） -->
+        <section id="alert-strip" class="alert-strip hidden" aria-label="状态预警">
+          <div id="alert-strip-items" class="alert-strip-items"></div>
+          <button type="button" id="btn-alert-dismiss" class="icon-btn alert-dismiss-btn" title="暂时收起预警">
+            <svg class="ic"><use href="#i-x"/></svg>
+          </button>
         </section>
 
         <div id="accordion-toolbar" class="accordion-toolbar hidden">
@@ -699,6 +715,25 @@
         <button type="button" id="btn-confirm-merge" class="btn btn-primary">
           <svg class="ic"><use href="#i-layers"/></svg>确认无损合并
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 命令面板（Ctrl+K） -->
+  <div id="palette-modal" class="modal-backdrop palette-backdrop hidden">
+    <div class="palette-panel" role="dialog" aria-modal="true" aria-label="快速命令与搜索">
+      <div class="palette-input-row">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <input id="palette-input" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-form-type="other" placeholder="搜站点、搜模型名（回车复制 Key），或输入 > 执行命令..." />
+        <button type="button" class="icon-btn" data-close-modal="palette-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="palette-list" class="palette-list" role="listbox"></div>
+      <div class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>Enter</kbd> 复制 / 执行</span>
+        <span><kbd>Ctrl+Enter</kbd> 发探针</span>
+        <span><kbd>&gt;</kbd> 全部命令</span>
+        <span><kbd>Esc</kbd> 关闭</span>
       </div>
     </div>
   </div>

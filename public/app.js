@@ -22,6 +22,8 @@
     search: '',
     group: ALL,
     tag: '',
+    alertFilter: '',
+    alertDismissed: false,
     sort: 'pinned-updated',
     view: localStorage.getItem(VIEW_KEY) === 'cards' ? 'cards' : 'grouped',
     expandedSiteIds: new Set(),
@@ -509,6 +511,9 @@
       if (state.group === PINNED && !item.pinned) return false;
       if (state.group !== ALL && state.group !== PINNED && (item.group || '默认') !== state.group) return false;
       if (state.tag && !(item.tags || []).includes(state.tag)) return false;
+      if (state.alertFilter === 'expiring' && !isEntryExpiring(item)) return false;
+      if (state.alertFilter === 'low-balance' && !isEntryLowBalance(item)) return false;
+      if (state.alertFilter === 'failed' && !isEntryFailed(item)) return false;
       if (!kw) return true;
       const hay = [item.name, item.baseUrl, item.group, item.priceNote, item.notes, ...(item.tags || []), ...(item.models || [])]
         .join(' ')
@@ -639,6 +644,64 @@
     }
   }
 
+  // ---------------- 预警横条（到期 / 低余额 $1·¥5 / 测速失败） ----------------
+  function isEntryExpiring(entry) {
+    if (!entry?.expiresAt) return false;
+    const end = new Date(`${entry.expiresAt}T23:59:59`);
+    if (Number.isNaN(end.getTime())) return false;
+    const days = Math.ceil((end - Date.now()) / 86400000);
+    return days <= 7;
+  }
+
+  function isEntryLowBalance(entry) {
+    const b = entry?.lastBalance;
+    if (!b || !b.ok || b.unlimited || typeof b.remainingUsd !== 'number') return false;
+    const threshold = (b.currency || '$') === '¥' ? 5 : 1;
+    return b.remainingUsd < threshold;
+  }
+
+  function isEntryFailed(entry) {
+    return Boolean(entry?.lastTest && !entry.lastTest.ok);
+  }
+
+  function renderAlertStrip() {
+    const strip = $('alert-strip');
+    const itemsBox = $('alert-strip-items');
+    if (!strip || !itemsBox) return;
+
+    const expiringCount = state.entries.filter(isEntryExpiring).length;
+    const lowBalCount = state.entries.filter(isEntryLowBalance).length;
+    const failedCount = state.entries.filter(isEntryFailed).length;
+
+    if (
+      (state.alertFilter === 'expiring' && !expiringCount) ||
+      (state.alertFilter === 'low-balance' && !lowBalCount) ||
+      (state.alertFilter === 'failed' && !failedCount)
+    ) {
+      state.alertFilter = '';
+    }
+
+    const pills = [];
+    if (expiringCount > 0) {
+      pills.push(`<button type="button" class="alert-pill tone-warn ${state.alertFilter === 'expiring' ? 'active' : ''}" data-alert-filter="expiring"><span class="dot"></span>${expiringCount} 个站点即将到期或已过期</button>`);
+    }
+    if (lowBalCount > 0) {
+      pills.push(`<button type="button" class="alert-pill tone-warn ${state.alertFilter === 'low-balance' ? 'active' : ''}" data-alert-filter="low-balance"><span class="dot"></span>${lowBalCount} 个站点低余额（&lt; $1 / ¥5）</button>`);
+    }
+    if (failedCount > 0) {
+      pills.push(`<button type="button" class="alert-pill tone-err ${state.alertFilter === 'failed' ? 'active' : ''}" data-alert-filter="failed"><span class="dot"></span>${failedCount} 个站点最近测速异常</button>`);
+    }
+
+    if (!pills.length || (state.alertDismissed && !state.alertFilter)) {
+      strip.classList.add('hidden');
+      itemsBox.innerHTML = '';
+      return;
+    }
+
+    itemsBox.innerHTML = pills.join('');
+    strip.classList.remove('hidden');
+  }
+
   // ---------------- 渲染：统计与标题 ----------------
   function formatMoney(amount, currency = '$') {
     const cur = currency || '$';
@@ -752,6 +815,60 @@
     return `<span class="key-bal-badge err" title="${esc(bal.error || '不可查')}">不可查</span>`;
   }
 
+  function cardMetricsStrip(entry, activeKey = null) {
+    const id = esc(entry.id);
+    const t = entry.lastTest;
+    const latText = !t ? '未测速' : (t.ok ? `${t.latencyMs}ms` : `失败 ${t.status || ''}`);
+    const latCls = !t ? 'is-muted' : (t.ok ? (t.latencyMs <= 800 ? 'is-ok' : 'is-warn') : 'is-err');
+
+    const keys = getEntryKeys(entry);
+    const b = (keys.length > 1 && activeKey?.lastBalance) ? activeKey.lastBalance : entry.lastBalance;
+    let balLabel = b?.scope === 'wallet' ? '钱包余额' : '余额额度';
+    let balText = '未查';
+    let balCls = 'is-muted';
+    let meterHtml = '';
+    if (b) {
+      if (!b.ok) {
+        balText = '不可查';
+        balCls = 'is-warn';
+      } else if (b.unlimited) {
+        balText = '无限';
+        balCls = 'is-ok';
+      } else if (typeof b.remainingUsd === 'number') {
+        const cur = b.currency || '$';
+        const threshold = cur === '¥' ? 5 : 1;
+        balText = formatMoney(b.remainingUsd, cur);
+        balCls = b.remainingUsd < threshold ? 'is-warn' : 'is-ok';
+        if (typeof b.totalUsd === 'number' && b.totalUsd > 0) {
+          const pct = Math.max(0, Math.min(100, Math.round((b.remainingUsd / b.totalUsd) * 100)));
+          const mCls = pct <= 15 ? 'is-err' : (pct <= 35 ? 'is-warn' : '');
+          meterHtml = `<div class="bal-meter"><div class="bal-meter-fill ${mCls}" style="width:${pct}%"></div></div>`;
+        }
+      }
+    }
+
+    const modelCount = (entry.models || []).length;
+    const modelText = modelCount > 0 ? `${modelCount} 个` : '暂无';
+    const modelCls = modelCount > 0 ? '' : 'is-muted';
+
+    return `
+      <div class="card-metrics-strip">
+        <div class="cms-cell" title="${esc(t?.hint || t?.error || '最近一次连通性延迟')}">
+          <span class="cms-label">延迟</span>
+          <span class="cms-val ${latCls}">${esc(latText)}</span>
+        </div>
+        <div class="cms-cell" title="${esc(b?.error || (b?.usedUsd != null ? `已用 ${formatMoney(b.usedUsd, b.currency || '$')}` : balLabel))}">
+          <span class="cms-label">${esc(balLabel)}</span>
+          <span class="cms-val ${balCls}">${esc(balText)}</span>
+          ${meterHtml}
+        </div>
+        <div class="cms-cell ${modelCount > 0 ? 'clickable' : ''}" ${modelCount > 0 ? `data-action="models" data-id="${id}"` : ''} title="${modelCount > 0 ? '点击查看全部模型' : '测速后自动拉取模型'}">
+          <span class="cms-label">模型</span>
+          <span class="cms-val ${modelCls}">${esc(modelText)}</span>
+        </div>
+      </div>`;
+  }
+
   function cardHtml(entry, index) {
     const id = esc(entry.id);
     const keys = getEntryKeys(entry);
@@ -815,7 +932,8 @@
         ${keysHtml}
       </div>
 
-      <div class="metrics-row">${testChip(entry)}${balanceChip(entry, activeKey)}${pingChip(entry)}</div>
+      ${cardMetricsStrip(entry, activeKey)}
+      ${entry.lastPing ? `<div class="metrics-row">${pingChip(entry)}</div>` : ''}
 
       ${tags.length ? `<div class="card-tags">${tags.map((t) => `<button type="button" class="tag-chip" data-tag-click="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
       ${entry.notes ? `<div class="card-notes">${esc(entry.notes)}</div>` : ''}
@@ -1046,6 +1164,7 @@
   function renderAll({ animate = false } = {}) {
     renderSidebar();
     renderStats();
+    renderAlertStrip();
     renderCards({ animate });
   }
 
@@ -1561,19 +1680,118 @@
     showToast('保险库已上锁');
   });
 
-  $('btn-test-all').addEventListener('click', async () => {
-    const list = getFilteredEntries();
+  // ---------------- 并发批量队列（全部测速 / 全部查余额） ----------------
+  let activeBatch = null;
+
+  async function runBatchQueue(label, list, workerFn, { concurrency = 3 } = {}) {
     if (!list.length) return showToast('当前列表为空', 'err');
-    const btn = $('btn-test-all');
-    btn.disabled = true;
-    showToast(`开始检测 ${list.length} 个中转站...`);
+    if (activeBatch) return showToast(`正在执行「${activeBatch.label}」，请先等待或取消`, 'err');
+
+    const controller = { cancelled: false, label };
+    activeBatch = controller;
+
+    const pill = $('batch-pill');
+    const pillText = $('batch-pill-text');
+    const bar = $('batch-progress-bar');
+    const fill = $('batch-progress-fill');
+    const testAllBtn = $('btn-test-all');
+    testAllBtn.disabled = true;
+    pill.classList.remove('hidden');
+    bar.classList.remove('hidden');
+    fill.style.width = '4%';
+
+    const total = list.length;
+    let done = 0;
     let okCount = 0;
-    for (const item of list) {
-      const activeKey = getActiveKeyObj(item);
-      if (await runTestEntry(item.id, true, activeKey.id)) okCount += 1;
+    let failCount = 0;
+    let cursor = 0;
+
+    const updateProgress = () => {
+      const pct = total > 0 ? Math.max(4, Math.round((done / total) * 100)) : 100;
+      fill.style.width = `${pct}%`;
+      pillText.textContent = `${label} ${done} / ${total}${failCount ? ` · 失败 ${failCount}` : ''}`;
+    };
+    updateProgress();
+
+    const runners = Array.from({ length: Math.min(concurrency, total) }, async () => {
+      while (!controller.cancelled) {
+        const idx = cursor++;
+        if (idx >= total) break;
+        const ok = await workerFn(list[idx]);
+        done += 1;
+        if (ok) okCount += 1;
+        else failCount += 1;
+        updateProgress();
+      }
+    });
+
+    await Promise.all(runners);
+    activeBatch = null;
+    testAllBtn.disabled = false;
+    pill.classList.add('hidden');
+    setTimeout(() => {
+      if (!activeBatch) {
+        bar.classList.add('hidden');
+        fill.style.width = '0%';
+      }
+    }, 350);
+
+    renderAlertStrip();
+    if (controller.cancelled) {
+      showToast(`已取消${label}：完成 ${done} / ${total}（正常 ${okCount}）`);
+    } else {
+      showToast(`${label}完成：${okCount} / ${total} 个正常`, failCount === 0 ? 'ok' : 'err');
     }
-    btn.disabled = false;
-    showToast(`测速完成：${okCount} / ${list.length} 个连通正常`, okCount === list.length ? 'ok' : 'err');
+  }
+
+  $('btn-batch-cancel').addEventListener('click', () => {
+    if (activeBatch) activeBatch.cancelled = true;
+  });
+
+  $('btn-test-all').addEventListener('click', () => {
+    const list = getFilteredEntries();
+    runBatchQueue('测速', list, (item) => {
+      const activeKey = getActiveKeyObj(item);
+      return runTestEntry(item.id, true, activeKey.id);
+    }, { concurrency: 3 });
+  });
+
+  function runBatchBalance() {
+    const list = getFilteredEntries();
+    runBatchQueue('查余额', list, async (item) => {
+      const activeKey = getActiveKeyObj(item);
+      const body = activeKey.id && activeKey.id !== 'default' ? { keyId: activeKey.id } : {};
+      state.busyIds.add(item.id);
+      patchEntry(item.id);
+      try {
+        const res = await api(`/api/entries/${encodeURIComponent(item.id)}/balance`, { method: 'POST', body });
+        state.busyIds.delete(item.id);
+        replaceLocalEntry(res.entry, { partial: true });
+        return Boolean(res.balance?.ok);
+      } catch {
+        return false;
+      } finally {
+        state.busyIds.delete(item.id);
+        patchEntry(item.id);
+      }
+    }, { concurrency: 3 });
+  }
+
+  // 预警横条点击筛选与关闭
+  $('alert-strip-items').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-alert-filter]');
+    if (!btn) return;
+    const next = btn.dataset.alertFilter;
+    state.alertFilter = state.alertFilter === next ? '' : next;
+    renderAlertStrip();
+    renderCards({ animate: true });
+  });
+
+  $('btn-alert-dismiss').addEventListener('click', () => {
+    state.alertFilter = '';
+    state.alertDismissed = true;
+    renderAlertStrip();
+    renderCards();
   });
 
   $('search-input').addEventListener('input', (e) => {
@@ -2279,12 +2497,215 @@
     }
   });
 
-  // 快捷键：Ctrl/Cmd+K 搜索，Esc 优先收起下拉菜单，其次按弹窗类型关闭
+  // ---------------- Command Palette（Ctrl+K） ----------------
+  let paletteItems = [];
+  let paletteIdx = 0;
+
+  function fuzzyScore(query, target) {
+    const q = String(query || '').trim().toLowerCase();
+    const t = String(target || '').toLowerCase();
+    if (!q) return 1;
+    const direct = t.indexOf(q);
+    if (direct >= 0) return 100 - Math.min(direct, 50) + (direct === 0 ? 30 : 0);
+    let qi = 0;
+    let score = 0;
+    let streak = 0;
+    for (let ti = 0; ti < t.length && qi < q.length; ti += 1) {
+      if (t[ti] === q[qi]) {
+        qi += 1;
+        streak += 1;
+        score += 10 + streak * 4;
+      } else {
+        streak = 0;
+      }
+    }
+    return qi === q.length ? score : 0;
+  }
+
+  function getPaletteCommands() {
+    return [
+      { id: 'cmd-add', section: '快捷命令', icon: 'plus', title: '新增中转站', sub: '创建新的中转站与 API Key', hint: '命令', run: () => openEntryModal(null) },
+      { id: 'cmd-test-all', section: '快捷命令', icon: 'zap', title: '全部测速（3 并发）', sub: '检测当前列表所有中转站延迟并拉取模型', hint: '命令', run: () => $('btn-test-all').click() },
+      { id: 'cmd-bal-all', section: '快捷命令', icon: 'wallet', title: '全部查余额（3 并发）', sub: '刷新当前列表所有站点余额 / 账号钱包', hint: '命令', run: () => runBatchBalance() },
+      { id: 'cmd-merge', section: '快捷命令', icon: 'layers', title: '按同站合并 Key', sub: '预览并无损归并相同 Base URL 的记录', hint: '命令', run: () => $('btn-merge-sites').click() },
+      { id: 'cmd-export-enc', section: '快捷命令', icon: 'archive', title: '导出加密备份 (.enc.json)', sub: '下载本地加密备份文件', hint: '命令', run: () => downloadEncryptedBackup() },
+      { id: 'cmd-theme-obsidian', section: '切换主题', icon: 'sparkle', title: '主题：琉璃暗 (Obsidian)', sub: '深空磨砂暗色皮肤', hint: '主题', run: () => applyTheme('obsidian') },
+      { id: 'cmd-theme-porcelain', section: '切换主题', icon: 'sparkle', title: '主题：画册瓷白 (Porcelain)', sub: '轻盈浅色柔光皮肤', hint: '主题', run: () => applyTheme('porcelain') },
+      { id: 'cmd-theme-gpt', section: '切换主题', icon: 'sparkle', title: '主题：极简灰 (GPT)', sub: '克制中性深灰皮肤', hint: '主题', run: () => applyTheme('gpt') },
+      { id: 'cmd-theme-aurora', section: '切换主题', icon: 'sparkle', title: '主题：极光深海 (Aurora)', sub: '深青极光皮肤', hint: '主题', run: () => applyTheme('aurora') },
+      { id: 'cmd-lock', section: '安全', icon: 'lock', title: '立即上锁保险库', sub: '清空内存密钥并返回解锁页', hint: '安全', run: () => $('btn-lock').click() },
+    ];
+  }
+
+  function buildPaletteItems(rawQuery) {
+    const q = String(rawQuery || '').trim();
+    const isCmdMode = q.startsWith('>');
+    const kw = isCmdMode ? q.slice(1).trim() : q;
+    const results = [];
+
+    if (isCmdMode) {
+      const cmds = getPaletteCommands()
+        .map((c) => ({ ...c, _score: fuzzyScore(kw, `${c.title} ${c.sub}`) }))
+        .filter((c) => c._score > 0)
+        .sort((a, b) => b._score - a._score);
+      return cmds;
+    }
+
+    // 1. 匹配中转站（回车复制主力 Key）
+    const entryMatches = state.entries
+      .map((entry) => {
+        const hay = `${entry.name} ${entry.baseUrl} ${entry.group || ''} ${(entry.tags || []).join(' ')}`;
+        return { entry, score: fuzzyScore(kw, hay) };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, kw ? 8 : 6);
+
+    for (const { entry } of entryMatches) {
+      const activeKey = getActiveKeyObj(entry);
+      results.push({
+        id: `entry:${entry.id}`,
+        section: '中转站（回车复制 Key）',
+        icon: 'server',
+        title: entry.name,
+        sub: `${entry.baseUrl} · ${activeKey.label}`,
+        hint: '复制 Key',
+        entry,
+        keyObj: activeKey,
+        run: () => copyText(activeKey.key, ` ${entry.name} Key`),
+        runProbe: () => openPingModal(entry, '', activeKey.id),
+      });
+    }
+
+    // 2. 匹配模型（仅在输入关键字时反查拥有该模型的中转站）
+    if (kw.length >= 2) {
+      const modelHits = [];
+      for (const entry of state.entries) {
+        for (const m of entry.models || []) {
+          const s = fuzzyScore(kw, m);
+          if (s > 0) modelHits.push({ entry, model: m, score: s });
+        }
+      }
+      modelHits.sort((a, b) => b.score - a.score);
+      for (const hit of modelHits.slice(0, 8)) {
+        const activeKey = getActiveKeyObj(hit.entry);
+        results.push({
+          id: `model:${hit.entry.id}:${hit.model}`,
+          section: '模型反查（Enter 复制 Key · Ctrl+Enter 发探针）',
+          icon: 'cpu',
+          title: hit.model,
+          sub: `${hit.entry.name} · ${hit.entry.baseUrl}`,
+          hint: '复制 / 探针',
+          entry: hit.entry,
+          model: hit.model,
+          keyObj: activeKey,
+          run: () => copyText(activeKey.key, ` ${hit.entry.name} Key`),
+          runProbe: () => openPingModal(hit.entry, hit.model, activeKey.id),
+        });
+      }
+    }
+
+    // 3. 顺带匹配常用命令
+    const cmdMatches = getPaletteCommands()
+      .map((c) => ({ ...c, _score: kw ? fuzzyScore(kw, `${c.title} ${c.sub}`) : 1 }))
+      .filter((c) => c._score > 0)
+      .sort((a, b) => b._score - a._score)
+      .slice(0, kw ? 4 : 5);
+    results.push(...cmdMatches);
+    return results;
+  }
+
+  function renderPalette() {
+    const listEl = $('palette-list');
+    paletteItems = buildPaletteItems($('palette-input').value);
+    if (paletteIdx >= paletteItems.length) paletteIdx = Math.max(0, paletteItems.length - 1);
+
+    if (!paletteItems.length) {
+      listEl.innerHTML = `<div class="palette-empty">未找到匹配的站点、模型或命令</div>`;
+      return;
+    }
+
+    let lastSection = '';
+    const html = [];
+    paletteItems.forEach((item, idx) => {
+      if (item.section !== lastSection) {
+        lastSection = item.section;
+        html.push(`<div class="palette-section-label">${esc(item.section)}</div>`);
+      }
+      html.push(`
+        <button type="button" class="palette-item ${idx === paletteIdx ? 'is-selected' : ''}" role="option" aria-selected="${idx === paletteIdx}" data-palette-idx="${idx}">
+          <span class="palette-item-icon">${ic(item.icon)}</span>
+          <span class="palette-item-body">
+            <div class="palette-item-title">${esc(item.title)}</div>
+            <div class="palette-item-sub">${esc(item.sub || '')}</div>
+          </span>
+          <span class="palette-item-hint">${esc(item.hint || '')}</span>
+        </button>`);
+    });
+    listEl.innerHTML = html.join('');
+    listEl.querySelector('.palette-item.is-selected')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openPalette(initialText = '') {
+    if ($('main-screen').classList.contains('hidden')) return;
+    $('palette-input').value = initialText;
+    paletteIdx = 0;
+    openModal('palette-modal');
+    renderPalette();
+    setTimeout(() => $('palette-input').focus(), 20);
+  }
+
+  function executePaletteItem(idx, { probe = false } = {}) {
+    const item = paletteItems[idx];
+    if (!item) return;
+    closeModal('palette-modal');
+    if (probe && typeof item.runProbe === 'function') {
+      item.runProbe();
+    } else if (typeof item.run === 'function') {
+      item.run();
+    }
+  }
+
+  $('btn-open-palette').addEventListener('click', () => openPalette(''));
+  $('palette-input').addEventListener('input', () => {
+    paletteIdx = 0;
+    renderPalette();
+  });
+
+  $('palette-input').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (paletteItems.length) {
+        paletteIdx = (paletteIdx + 1) % paletteItems.length;
+        renderPalette();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (paletteItems.length) {
+        paletteIdx = (paletteIdx - 1 + paletteItems.length) % paletteItems.length;
+        renderPalette();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      executePaletteItem(paletteIdx, { probe: e.ctrlKey || e.metaKey });
+    }
+  });
+
+  $('palette-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-palette-idx]');
+    if (!btn) return;
+    executePaletteItem(Number(btn.dataset.paletteIdx), { probe: e.ctrlKey || e.metaKey });
+  });
+
+  // Ctrl/Cmd+K 打开 Command Palette，Esc 关闭弹窗或下拉菜单
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !$('main-screen').classList.contains('hidden')) {
       e.preventDefault();
-      $('search-input').focus();
-      $('search-input').select();
+      if (!$('palette-modal').classList.contains('hidden')) {
+        closeModal('palette-modal');
+      } else {
+        openPalette('');
+      }
       return;
     }
     if (e.key === 'Escape') {

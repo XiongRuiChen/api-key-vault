@@ -52,7 +52,7 @@
   - 在编辑中转站底部展开 **「高级：自定义余额 / 钱包查询接口」**，可自定义 URL、GET/POST、鉴权方式（Bearer / `x-api-key` / Query / 自定义请求头如 `New-Api-User` + Access Token）、JSON 点路径（如 `data.quota`、`balance_infos.0.total_balance`）、换算除数、货币单位（`$` / `¥`）与口径（钱包余额 / Key 额度），内置 **New-API 账号钱包、DeepSeek、SiliconFlow、OpenRouter** 一键模板，并支持**实时试跑预览原始 JSON**！
 
 ### 🎨 4. 旗舰磨砂玻璃 UI + Windows 11 原生桌面客户端
-- 内置四套高颜值磨砂玻璃主题：**琉璃暗（Obsidian）** / **画册瓷白（Porcelain）** / **极简灰（GPT）** / **极光深海（Aurora）**，连自定义下拉菜单也是磨砂的！
+- 内置四套高颜值磨砂玻璃主题：**琉璃暗（Obsidian）** / **画册瓷白（Porcelain）** / **极简灰（GPT）** / **极光深海（Aurora）**，采用景深分层玻璃与统一设计令牌，支持单卡局部刷新不闪烁、三段式 Tab 编辑弹窗（多 Key 拖拽排序 + 宽屏 JSON 预览）、磨砂防误删确认弹窗、`Ctrl+K` 磨砂命令面板（Command Palette）、3 并发批量测速/查余额流动进度条、以及低余额/到期预警横条！
 - Windows 下可一键编译出原生 **WebView2 桌面软件 `APIKeyVault.exe`**（0 黑框、专属高清图标、单实例唤醒、右下角系统托盘、关窗自动锁定并清理后台进程），顶部系统标题栏还能**跟着四套皮肤实时融色变身**！
 
 ---
@@ -64,7 +64,7 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版（推荐 · 开箱即用）
-1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v1.1.0-win-x64.zip` 并解压到任意目录。
+1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v1.2.0-win-x64.zip` 并解压到任意目录。
 2. 双击 **`APIKeyVault.exe`** 启动，首次进入设置一个强主密码（推荐 12 位以上随机口令或密码短语）即可使用！
 3. 右键右下角托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
 > 升级提示：从 `v1.0.0` 升级时，请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
