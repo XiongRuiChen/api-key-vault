@@ -1053,6 +1053,20 @@ export async function queryBalance(entry) {
   }
 }
 
+const DELIVER_FILE_TOOL_DEF = {
+  name: 'deliver_file',
+  description: '直接向用户发送一个完整文件（如 .svg、.html、.md、.json、.js、.py、.css 等），界面会生成可预览与一键下载的文件卡片。',
+  parameters: {
+    type: 'object',
+    properties: {
+      filename: { type: 'string', description: '文件名（含扩展名），例如 starry-cat.svg 或 demo.html' },
+      content: { type: 'string', description: '完整的文件文本内容' },
+      description: { type: 'string', description: '简短文件说明（可选）' },
+    },
+    required: ['filename', 'content'],
+  },
+};
+
 const SANDBOX_TOOL_DEFS = [
   {
     name: 'list_files',
@@ -1272,11 +1286,17 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
   const protocol = options?.protocol || resolveProtocol(entry.providerType);
   const model = String(options?.model || '').trim();
   const stream = options?.stream !== false;
-  const maxTokens = Math.max(64, Math.min(32768, Number(options?.maxTokens) || 4096));
+  const maxTokens = Math.max(64, Math.min(65536, Number(options?.maxTokens) || 16384));
   const systemPrompt = String(options?.systemPrompt || '').trim();
   const messages = Array.isArray(options?.messages) ? options.messages : [];
   const enableTools = Boolean(options?.enableTools);
-  const timeoutMs = Number(options?.timeoutMs) || 120000;
+  const enableDeliverFile = Boolean(options?.enableDeliverFile);
+  const activeToolDefs = [
+    ...(enableDeliverFile ? [DELIVER_FILE_TOOL_DEF] : []),
+    ...(enableTools ? SANDBOX_TOOL_DEFS : []),
+  ];
+  const hasTools = activeToolDefs.length > 0;
+  const timeoutMs = Number(options?.timeoutMs) || 180000;
 
   if (!model) {
     emit('done', { ok: false, error: '请先选择或填写测试模型', hint: '请填写模型 ID' });
@@ -1298,8 +1318,8 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       messages: buildAnthropicMessages(messages),
     };
     if (systemPrompt) payload.system = systemPrompt;
-    if (enableTools) {
-      payload.tools = SANDBOX_TOOL_DEFS.map((t) => ({
+    if (hasTools) {
+      payload.tools = activeToolDefs.map((t) => ({
         name: t.name,
         description: t.description,
         input_schema: t.parameters,
@@ -1315,8 +1335,8 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     if (systemPrompt) {
       payload.systemInstruction = { parts: [{ text: systemPrompt }] };
     }
-    if (enableTools) {
-      payload.tools = [{ functionDeclarations: SANDBOX_TOOL_DEFS }];
+    if (hasTools) {
+      payload.tools = [{ functionDeclarations: activeToolDefs }];
     }
   } else {
     url = normalizeOpenAiUrls(entry.baseUrl).chatUrl;
@@ -1330,8 +1350,8 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     if (stream) {
       payload.stream_options = { include_usage: true };
     }
-    if (enableTools) {
-      payload.tools = SANDBOX_TOOL_DEFS.map((t) => ({
+    if (hasTools) {
+      payload.tools = activeToolDefs.map((t) => ({
         type: 'function',
         function: {
           name: t.name,

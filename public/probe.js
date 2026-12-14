@@ -358,6 +358,52 @@
     return parts.join(' · ');
   }
 
+  const deliveredFilesStore = new Map();
+
+  function formatByteSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  function registerDeliveredFile(filename, content, description = '') {
+    const cleanName = String(filename || 'output.txt').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'output.txt';
+    const text = String(content ?? '');
+    const id = `df_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const size = new Blob([text]).size;
+    const item = { id, filename: cleanName, content: text, description: String(description || ''), size };
+    deliveredFilesStore.set(id, item);
+    return item;
+  }
+
+  function extractVaultFileTags(rawText) {
+    const found = [];
+    const re = /<vault-file\s+name="([^"]+)"(?:\s+description="([^"]*)")?\s*>([\s\S]*?)<\/vault-file>/gi;
+    const cleaned = String(rawText || '').replace(re, (_, name, desc, body) => {
+      found.push(registerDeliveredFile(name, body.trim(), desc || ''));
+      return '';
+    });
+    return { cleaned: cleaned.trim(), found };
+  }
+
+  function renderDeliveredFileCard(f) {
+    const isPreviewable = /\.(html?|svg)$/i.test(f.filename);
+    const lang = /\.svg$/i.test(f.filename) ? 'svg' : 'html';
+    return `<div class="delivered-file-card">
+      <div class="delivered-file-info">
+        <div class="delivered-file-icon"><svg class="ic"><use href="#i-file"/></svg></div>
+        <div class="delivered-file-meta">
+          <div class="delivered-file-name">${esc(f.filename)}</div>
+          <div class="delivered-file-sub">${formatByteSize(f.size)}${f.description ? ` · ${esc(f.description)}` : ''}</div>
+        </div>
+      </div>
+      <div class="delivered-file-acts">
+        ${isPreviewable ? `<button type="button" class="btn btn-xs btn-primary" data-df-preview="${esc(f.id)}" data-df-lang="${lang}">▶ 预览</button>` : ''}
+        <button type="button" class="btn btn-xs btn-glass" data-df-dl="${esc(f.id)}">↓ 下载</button>
+        <button type="button" class="btn btn-xs btn-glass" data-df-save="${esc(f.id)}" title="保存到本地沙箱目录">存沙箱</button>
+      </div>
+    </div>`;
+  }
+
   function buildAssistantInnerHtml(m) {
     const reasoningHtml = m.reasoning
       ? `<details class="msg-reasoning" ${m.streaming ? 'open' : ''}><summary>思考过程 (${m.reasoning.length} 字)</summary><pre>${esc(m.reasoning)}</pre></details>`
@@ -375,13 +421,17 @@
           .join('')
       : '';
 
+    const deliveredHtml = Array.isArray(m.deliveredFiles) && m.deliveredFiles.length
+      ? m.deliveredFiles.map(renderDeliveredFileCard).join('')
+      : '';
+
     const bodyHtml = m.content
       ? renderRichContent(m.content)
       : (m.streaming
           ? `<div class="msg-text"><p style="color:var(--text-3)">${m.reasoning ? '思考中，等待正文输出...' : '正在等待首字响应...'}</p></div>`
           : '');
 
-    return `${reasoningHtml}${auditHtml}<div class="msg-stream-body">${bodyHtml}</div>`;
+    return `${reasoningHtml}${auditHtml}${deliveredHtml}<div class="msg-stream-body">${bodyHtml}</div>`;
   }
 
   /**
@@ -477,9 +527,10 @@
         }
 
         const metaStr = formatMsgMeta(m.meta);
+        const canContinue = !m.streaming && m === visible[visible.length - 1];
         return `<div class="msg-row is-assistant" ${idAttr}>
           <div class="msg-card">${buildAssistantInnerHtml(m)}</div>
-          ${metaStr ? `<div class="msg-meta">${esc(metaStr)}</div>` : ''}
+          ${(metaStr || canContinue) ? `<div class="msg-meta-row"><div class="msg-meta">${esc(metaStr)}</div>${canContinue ? '<button type="button" class="btn btn-xs btn-glass msg-continue-btn" data-continue-gen="1" title="如果回复被截断，点击让模型接着往下写">↻ 继续生成</button>' : ''}</div>` : ''}
         </div>`;
       })
       .join('');
@@ -596,6 +647,12 @@
     if (!model) throw new Error('请先填写或选择模型 ID');
 
     const enableTools = Boolean($('st-sandbox-enabled').checked && ($('st-sandbox-dir').value || '').trim());
+    const enableDeliverFile = Boolean($('st-deliver-file')?.checked);
+    const userSys = $('st-system-prompt').value.trim();
+    const deliverHint = enableDeliverFile
+      ? '当用户要求生成文件、网页、SVG 矢量图或完整代码文件时，你可以直接调用 deliver_file 工具（或使用 <vault-file name="文件名.后缀">完整内容</vault-file>）把完整文件发送给用户，避免只输出片段。'
+      : '';
+    const systemPrompt = [userSys, deliverHint].filter(Boolean).join('\n\n');
     const apiMessages = state.messages
       .filter((m) => m !== assistantMsg)
       .map((m) => ({
@@ -621,11 +678,12 @@
         keyId: state.keyId === 'default' ? '' : state.keyId,
         model,
         protocol: $('st-protocol').value,
-        maxTokens: Number($('st-max-tokens').value) || 4096,
+        maxTokens: Number($('st-max-tokens').value) || 16384,
         stream: $('st-stream').checked,
-        systemPrompt: $('st-system-prompt').value.trim(),
+        systemPrompt,
         messages: apiMessages,
         enableTools,
+        enableDeliverFile,
       }),
     });
 
@@ -723,14 +781,25 @@
     setStreamingUi(true);
     try {
       for (let round = 0; round < 6; round++) {
-        const assistantMsg = { id: `a_${Date.now()}_${round}`, role: 'assistant', content: '', reasoning: '', streaming: true, auditCards: [], meta: {} };
+        const assistantMsg = { id: `a_${Date.now()}_${round}`, role: 'assistant', content: '', reasoning: '', streaming: true, auditCards: [], deliveredFiles: [], meta: {} };
         state.messages.push(assistantMsg);
         renderMessages();
 
         const toolCalls = await runSingleStreamTurn(assistantMsg);
         assistantMsg.streaming = false;
 
-        // 自动提取 HTML / SVG 并加载到右侧实时画布
+        // 提取 <vault-file name="...">...</vault-file> 标签并生成交付卡片
+        const tagRes = extractVaultFileTags(assistantMsg.content);
+        if (tagRes.found.length > 0) {
+          assistantMsg.content = tagRes.cleaned;
+          assistantMsg.deliveredFiles.push(...tagRes.found);
+          const lastFile = tagRes.found[tagRes.found.length - 1];
+          if (/\.(html?|svg)$/i.test(lastFile.filename)) {
+            loadPreview(lastFile.content, /\.svg$/i.test(lastFile.filename) ? 'svg' : 'html', { switchTab: true });
+          }
+        }
+
+        // 自动提取 HTML / SVG 代码块并加载到右侧实时画布
         const previewBlocks = detectPreviewableBlocks(assistantMsg.content);
         if (previewBlocks.length > 0) {
           const last = previewBlocks[previewBlocks.length - 1];
@@ -750,6 +819,23 @@
           } catch {
             args = {};
           }
+
+          // 内置 deliver_file：无需沙箱目录即可直接向用户发送可预览/可下载文件卡片
+          if (tc.name === 'deliver_file') {
+            const delivered = registerDeliveredFile(args.filename || 'output.txt', args.content || '', args.description || '');
+            assistantMsg.deliveredFiles.push(delivered);
+            if (/\.(html?|svg)$/i.test(delivered.filename)) {
+              loadPreview(delivered.content, /\.svg$/i.test(delivered.filename) ? 'svg' : 'html', { switchTab: true });
+            }
+            state.messages.push({
+              role: 'tool',
+              toolCallId: tc.id || `call_${round}`,
+              toolName: tc.name,
+              content: JSON.stringify({ ok: true, delivered: true, filename: delivered.filename, bytes: delivered.size }),
+            });
+            continue;
+          }
+
           const actionMap = {
             list_files: 'list',
             read_file: 'read',
@@ -1044,6 +1130,42 @@
   });
 
   $('chat-messages').addEventListener('click', async (e) => {
+    const contBtn = e.target.closest('[data-continue-gen]');
+    if (contBtn) {
+      sendChat('请从刚才截断的位置继续输出剩余完整内容，不要重复已输出的部分。');
+      return;
+    }
+    const dfPrev = e.target.closest('[data-df-preview]');
+    if (dfPrev) {
+      const f = deliveredFilesStore.get(dfPrev.dataset.dfPreview);
+      if (f) loadPreview(f.content, dfPrev.dataset.dfLang || 'html', { switchTab: true });
+      return;
+    }
+    const dfDl = e.target.closest('[data-df-dl]');
+    if (dfDl) {
+      const f = deliveredFilesStore.get(dfDl.dataset.dfDl);
+      if (f) {
+        const mime = /\.svg$/i.test(f.filename) ? 'image/svg+xml' : /\.html?$/i.test(f.filename) ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8';
+        downloadText(f.filename, f.content, mime);
+      }
+      return;
+    }
+    const dfSave = e.target.closest('[data-df-save]');
+    if (dfSave) {
+      const f = deliveredFilesStore.get(dfSave.dataset.dfSave);
+      if (f) {
+        try {
+          const targetPath = state.sandboxSubPath ? `${state.sandboxSubPath}/${f.filename}` : f.filename;
+          await runSandboxFs('write', targetPath, f.content);
+          showToast(`已存入沙箱：${targetPath}`);
+          refreshSandboxBrowser(state.sandboxSubPath);
+        } catch (err) {
+          showToast(err.message, 'err');
+          $('studio-settings-bar').classList.remove('hidden');
+        }
+      }
+      return;
+    }
     const quick = e.target.closest('[data-quick-prompt]');
     if (quick) {
       sendChat(quick.dataset.quickPrompt);
