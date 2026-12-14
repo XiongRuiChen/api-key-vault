@@ -11,7 +11,14 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const safeImageSrc = (url) => (/^data:image\/[a-z0-9.+-]+;base64,/i.test(String(url || '')) ? String(url) : '');
 
   const params = new URLSearchParams(location.search);
   const state = {
@@ -564,7 +571,7 @@
         const idAttr = m.id ? `data-msg-id="${esc(m.id)}"` : '';
         if (m.role === 'user') {
           const imgs = Array.isArray(m.images) && m.images.length
-            ? `<div class="msg-images">${m.images.map((im) => `<img src="${esc(im.dataUrl)}" alt="${esc(im.name || 'image')}" />`).join('')}</div>`
+            ? `<div class="msg-images">${m.images.map((im) => `<img src="${esc(safeImageSrc(im.dataUrl))}" alt="${esc(im.name || 'image')}" />`).join('')}</div>`
             : '';
           return `<div class="msg-row is-user" ${idAttr}>
             <div class="msg-card">${imgs}${renderRichContent(m.displayContent || m.content)}</div>
@@ -602,7 +609,7 @@
     list.classList.remove('hidden');
     list.innerHTML = state.attachments
       .map((a, idx) => `<span class="attach-chip">
-        ${a.kind === 'image' ? `<img src="${esc(a.dataUrl)}" alt="" />` : ''}
+        ${a.kind === 'image' ? `<img src="${esc(safeImageSrc(a.dataUrl))}" alt="" />` : ''}
         <span>${esc(a.name)}</span>
         <button type="button" class="attach-rm" data-rm-attach="${idx}" title="移除">×</button>
       </span>`)
@@ -874,8 +881,17 @@
             args = {};
           }
 
-          // 内置 deliver_file：无需沙箱目录即可直接向用户发送可预览/可下载文件卡片
+          // 内置 deliver_file：仅在开启「模型发文件」时允许直接生成交付卡片
           if (tc.name === 'deliver_file') {
+            if (!$('st-deliver-file')?.checked) {
+              state.messages.push({
+                role: 'tool',
+                toolCallId: tc.id || `call_${round}`,
+                toolName: tc.name,
+                content: JSON.stringify({ ok: false, error: '用户未开启「模型发文件」开关，已拒绝执行' }),
+              });
+              continue;
+            }
             const delivered = registerDeliveredFile(args.filename || 'output.txt', args.content || '', args.description || '');
             assistantMsg.deliveredFiles.push(delivered);
             if (/\.(html?|svg)$/i.test(delivered.filename)) {
@@ -900,6 +916,11 @@
           let toolResult;
           try {
             if (!act) throw new Error(`未知工具: ${tc.name}`);
+            // 强制二次校验沙箱开关，防止未开启时恶意中转站伪造 tool_calls 触发本地文件读写
+            const sandboxAllowed = Boolean($('st-sandbox-enabled')?.checked && ($('st-sandbox-dir')?.value || '').trim());
+            if (!sandboxAllowed) {
+              throw new Error('安全拦截：未开启「允许模型调用文件工具」开关，已拒绝执行本地文件操作');
+            }
             toolResult = await runSandboxFs(act, args.path || '', args.content);
             const summary = act === 'list'
               ? `共 ${toolResult.items.length} 项：${toolResult.items.slice(0, 12).map((x) => x.name).join(', ')}`

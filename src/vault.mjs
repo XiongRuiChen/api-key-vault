@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -313,7 +314,13 @@ export class VaultManager {
    */
   verifyToken(token) {
     this.checkIdle();
-    return Boolean(this.isUnlocked() && token && token === this.sessionToken);
+    if (!this.isUnlocked() || typeof token !== 'string' || typeof this.sessionToken !== 'string') {
+      return false;
+    }
+    const a = Buffer.from(token, 'utf8');
+    const b = Buffer.from(this.sessionToken, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
   }
 
   /**

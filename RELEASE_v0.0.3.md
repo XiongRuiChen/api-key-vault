@@ -42,6 +42,11 @@
 - **默认大屏窗口尺寸**：桌面客户端主窗口默认尺寸调整为 `1920×1080`，Probe Studio 子窗口默认 `1680×960`，均自动按当前屏幕可用工作区（`WorkingArea`）裁切居中，不遮挡任务栏。
 - **定制专属应用图标**：换装全新定制图标，构建脚本自动生成 7 档分辨率（`16` / `24` / `32` / `48` / `64` / `128` / `256`）圆角方形图标，同步嵌入 `APIKeyVault.exe`、网页 `favicon.ico` 及主界面/探针窗口徽章。
 
+### 5. 安全加固
+- **工具调用前端强开关校验**：执行 `list_files` / `read_file` / `write_file` / `delete_file` 与 `deliver_file` 前强制二次校验对应开关状态，防止未开启文件工具时恶意中转站伪造 `tool_calls` 触发本地操作。
+- **沙箱目录范围白名单保护**：拒绝将磁盘根目录、Windows 系统关键目录以及本程序自身目录（含 `data/` 加密库及其上级/子目录）设为沙箱工作目录，并在 Windows 大小写不敏感路径下使用 `path.relative` 严格校验边界。
+- **本地服务纵深防护**：全接口与静态资源统一补齐 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 安全响应头；主密码解锁增加防暴力破解冷却（连续输错 5 次冷却 15 秒）；会话 Token 校验升级为 `crypto.timingSafeEqual` 恒定时间比对。
+
 ---
 
 ## 数据存储与升级说明

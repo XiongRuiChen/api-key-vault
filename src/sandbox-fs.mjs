@@ -1,5 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const APP_ROOT_REAL = fs.realpathSync(path.resolve(__dirname, '..'));
+const IS_WIN = process.platform === 'win32';
 
 const MAX_READ_BYTES = 256 * 1024;
 const MAX_WRITE_BYTES = 1024 * 1024;
@@ -7,7 +13,19 @@ const MAX_LIST_ENTRIES = 160;
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', '.next']);
 
 /**
- * 校验并解析沙箱根目录
+ * 判断 target 是否等于 base 或位于 base 内部（Windows 下兼容大小写不敏感）
+ * @param {string} base
+ * @param {string} target
+ */
+function isPathInsideOrSame(base, target) {
+  const b = IS_WIN ? base.toLowerCase() : base;
+  const t = IS_WIN ? target.toLowerCase() : target;
+  const rel = path.relative(b, t);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * 校验并解析沙箱根目录（禁止指向盘符根目录、系统目录或本程序自身/加密库目录）
  * @param {string} rawRoot
  * @returns {string}
  */
@@ -24,7 +42,38 @@ function resolveSandboxRoot(rawRoot) {
   if (!stat.isDirectory()) {
     throw new Error(`沙箱路径不是文件夹: ${abs}`);
   }
-  return fs.realpathSync(abs);
+  const rootReal = fs.realpathSync(abs);
+
+  // 禁止将磁盘根目录设为沙箱
+  if (path.parse(rootReal).root === rootReal) {
+    throw new Error('安全限制：禁止将磁盘根目录设为沙箱工作目录，请指定独立子文件夹');
+  }
+
+  // 禁止包含本程序目录或位于本程序目录内部（保护源码与 data/vault.enc.json）
+  if (isPathInsideOrSame(APP_ROOT_REAL, rootReal) || isPathInsideOrSame(rootReal, APP_ROOT_REAL)) {
+    throw new Error('安全限制：禁止将 API Key Vault 程序目录或其上级/子目录设为沙箱');
+  }
+
+  // 禁止 Windows 系统关键目录
+  if (IS_WIN) {
+    const blockedEnvDirs = [
+      process.env.SystemRoot,
+      process.env.ProgramFiles,
+      process.env['ProgramFiles(x86)'],
+    ].filter(Boolean);
+    for (const dir of blockedEnvDirs) {
+      try {
+        const realBlocked = fs.realpathSync(dir);
+        if (isPathInsideOrSame(realBlocked, rootReal) || isPathInsideOrSame(rootReal, realBlocked)) {
+          throw new Error('安全限制：禁止将系统关键目录设为沙箱');
+        }
+      } catch (err) {
+        if (err?.message?.startsWith('安全限制')) throw err;
+      }
+    }
+  }
+
+  return rootReal;
 }
 
 /**
@@ -37,14 +86,13 @@ function resolveSandboxRoot(rawRoot) {
 function resolveSafeTarget(rootReal, relPath, { mustExist = false } = {}) {
   const cleanRel = String(relPath || '').trim().replace(/^[/\\]+/, '');
   const candidate = path.resolve(rootReal, cleanRel);
-  const rootPrefix = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
-  if (candidate !== rootReal && !candidate.startsWith(rootPrefix)) {
+  if (!isPathInsideOrSame(rootReal, candidate)) {
     throw new Error('拒绝访问：路径超出沙箱目录范围');
   }
 
   if (fs.existsSync(candidate)) {
     const realTarget = fs.realpathSync(candidate);
-    if (realTarget !== rootReal && !realTarget.startsWith(rootPrefix)) {
+    if (!isPathInsideOrSame(rootReal, realTarget)) {
       throw new Error('拒绝访问：符号链接指向沙箱目录外部');
     }
     return {
@@ -66,7 +114,7 @@ function resolveSafeTarget(rootReal, relPath, { mustExist = false } = {}) {
   }
   if (fs.existsSync(cursor)) {
     const realParent = fs.realpathSync(cursor);
-    if (realParent !== rootReal && !realParent.startsWith(rootPrefix)) {
+    if (!isPathInsideOrSame(rootReal, realParent)) {
       throw new Error('拒绝访问：父目录指向沙箱外部');
     }
   }

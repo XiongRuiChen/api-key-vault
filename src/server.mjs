@@ -35,12 +35,25 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
+// 主密码解锁防暴力破解冷却（仅驻留内存）
+const UNLOCK_MAX_FAILS = 5;
+const UNLOCK_COOLDOWN_MS = 15 * 1000;
+let unlockFailCount = 0;
+let unlockLockedUntil = 0;
+
 /**
  * 发送 JSON 响应
  */
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
@@ -163,7 +176,7 @@ function serveStatic(reqPath, res) {
 
   const ext = path.extname(resolved).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
   fs.createReadStream(resolved).pipe(res);
 }
 
@@ -229,9 +242,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/unlock' && method === 'POST') {
+      const now = Date.now();
+      if (now < unlockLockedUntil) {
+        const waitSec = Math.ceil((unlockLockedUntil - now) / 1000);
+        return sendJson(res, 429, { ok: false, error: `密码连续错误次数过多，请 ${waitSec} 秒后重试` });
+      }
       const body = await readJsonBody(req);
-      const token = vault.unlock(body.password);
-      return sendJson(res, 200, { ok: true, token });
+      try {
+        const token = vault.unlock(body.password);
+        unlockFailCount = 0;
+        unlockLockedUntil = 0;
+        return sendJson(res, 200, { ok: true, token });
+      } catch (err) {
+        unlockFailCount += 1;
+        if (unlockFailCount >= UNLOCK_MAX_FAILS) {
+          unlockLockedUntil = Date.now() + UNLOCK_COOLDOWN_MS;
+          unlockFailCount = 0;
+        }
+        throw err;
+      }
     }
 
     if (pathname === '/api/lock' && method === 'POST') {
