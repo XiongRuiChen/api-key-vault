@@ -463,13 +463,12 @@
       ? m.deliveredFiles.map(renderDeliveredFileCard).join('')
       : '';
 
-    const bodyHtml = m.content
-      ? renderRichContent(m.content)
-      : (m.streaming
-          ? `<div class="msg-text"><p style="color:var(--text-3)">${m.reasoning ? '思考中，等待正文输出...' : '正在等待首字响应...'}</p></div>`
-          : '');
+    const bodyHtml = m.content ? renderRichContent(m.content) : '';
+    const streamBadge = m.streaming
+      ? `<div class="stream-indicator"><span class="stream-dots"><span></span><span></span><span></span></span><span class="stream-label">${m.content ? '模型正在生成中...' : (m.reasoning ? '模型正在深度思考中...' : '正在连接并等待首字响应...')}</span></div>`
+      : '';
 
-    return `${reasoningHtml}${auditHtml}${deliveredHtml}<div class="msg-stream-body">${bodyHtml}</div>`;
+    return `${reasoningHtml}${auditHtml}${deliveredHtml}<div class="msg-stream-body">${bodyHtml}</div>${streamBadge}`;
   }
 
   /**
@@ -514,7 +513,15 @@
       if (msg.content) {
         bodyWrap.innerHTML = renderRichContent(msg.content);
       } else {
-        bodyWrap.innerHTML = `<div class="msg-text"><p style="color:var(--text-3)">${msg.reasoning ? '思考中，等待正文输出...' : '正在等待首字响应...'}</p></div>`;
+        bodyWrap.innerHTML = '';
+      }
+
+      // 2b. 更新底部活跃生成状态指示条文案
+      const labelEl = card.querySelector('.stream-indicator .stream-label');
+      if (labelEl) {
+        labelEl.textContent = msg.content
+          ? '模型正在生成中...'
+          : (msg.reasoning ? '模型正在深度思考中...' : '正在连接并等待首字响应...');
       }
 
       // 3. 元信息行原地更新
@@ -569,7 +576,7 @@
 
         const metaStr = formatMsgMeta(m.meta);
         const canContinue = !m.streaming && m === visible[visible.length - 1];
-        return `<div class="msg-row is-assistant" ${idAttr}>
+        return `<div class="msg-row is-assistant ${m.streaming ? 'is-streaming' : ''}" ${idAttr}>
           <div class="msg-card">${buildAssistantInnerHtml(m)}</div>
           <div class="msg-meta-row">
             <div class="msg-meta">${esc(metaStr)}</div>
@@ -1220,7 +1227,19 @@
     }
     const quick = e.target.closest('[data-quick-prompt]');
     if (quick) {
-      sendChat(quick.dataset.quickPrompt);
+      const input = $('chat-input');
+      if (input) {
+        input.value = quick.dataset.quickPrompt || '';
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        const boxEl = input.closest('.composer-box');
+        if (boxEl) {
+          boxEl.classList.remove('prompt-filled');
+          void boxEl.offsetWidth;
+          boxEl.classList.add('prompt-filled');
+          setTimeout(() => boxEl.classList.remove('prompt-filled'), 600);
+        }
+      }
       return;
     }
     const runBtn = e.target.closest('[data-run-code]');
