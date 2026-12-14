@@ -213,14 +213,15 @@
         if (idx >= 0) state.entries[idx] = res.entry;
       }
       const models = res.entry?.models || res.result?.models || [];
+      const testInfo = res.result?.lastTest || res.result || {};
       state.modelsList = models.slice();
       if (!$('st-model').value.trim() && models.length) {
         $('st-model').value = models[0];
       }
-      if (res.result?.ok) {
-        showToast(`拉取成功：共 ${models.length} 个模型 (${res.result.latencyMs ?? 0}ms)`);
+      if (testInfo.ok) {
+        showToast(`拉取成功：共 ${models.length} 个模型 (${testInfo.latencyMs ?? 0}ms)`);
       } else {
-        showToast(res.result?.hint || res.result?.error || '拉取模型失败', 'err');
+        showToast(testInfo.hint || testInfo.error || '拉取模型失败', 'err');
       }
       openModelMenu(true);
     } catch (err) {
