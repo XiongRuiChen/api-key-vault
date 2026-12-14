@@ -24,6 +24,33 @@
 
 ---
 
+## 📸 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/main-atelier.png" alt="主界面 · Atelier 静奢暗金" />
+      <br /><sub><b>主界面 · 静奢暗金（Atelier）</b> — 折叠集合视图、多 Key 管理与余额预警</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/main-ivory.png" alt="主界面 · Ivory 暖象牙" />
+      <br /><sub><b>主界面 · 暖象牙（Ivory）</b> — View Transitions 径向光波一键切肤</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/probe-studio.png" alt="Probe Studio 独立测试工作台" />
+      <br /><sub><b>Probe Studio 独立窗口</b> — 多轮流式探针、HTML/SVG 实时沙箱与模型发文件</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/lock-atelier.png" alt="本地加密锁屏界面" />
+      <br /><sub><b>本地加密锁屏</b> — scrypt + AES-256-GCM 守护，静态密钥不出本机</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 🌟 超顺手的核心功能
 
 ### 🔐 1. 本地铁血加密，静态密钥不出本机
@@ -44,9 +71,10 @@
 - **自定义分组与标签**：侧边栏直接新建、重命名、删除自定义分组；搜索框不仅能搜站点名、网址和备注，**直接搜模型名（如 `claude-3-7`）就能反查哪些中转站有这个模型**！
 - **一键复制**：Base URL、脱敏/明文 API Key，以及 `.env` / PowerShell / Bash 三种格式的环境变量一键带走！
 
-### ⚡ 3. 三协议测速拉模型 & 真实对话探针
+### ⚡ 3. 三协议测速、独立 Probe Studio 与 HTML/SVG 实时沙箱
 - **测连通性 & 拉取模型列表**：兼容 **OpenAI / Anthropic / Gemini** 三大协议，记录真实延迟，点击弹窗里的任意模型名一键复制！
-- **真实对话探针（Chat Ping）**：选定模型直接发真实请求，支持流式 SSE 精准测量 **TTFT 首字延迟**、总耗时、正文回复、思考过程（Reasoning）、Token 用量、诊断响应头与常见 HTTP 报错中文诊断！
+- **独立多轮对话工作台（Probe Studio）**：支持从对话探针或 `Ctrl+K` 一键弹出原生独立子窗口（自动共享登录态），支持多轮流式 SSE、真实 **TTFT 首字延迟**、思考链显隐开关、单条消息删除、拖拽代码/文本/图片附件与生成中微光脉冲提示！
+- **HTML / SVG 实时安全沙箱 & 模型直发文件**：自动捕获回复中的 HTML / SVG 代码块在右侧隔离沙箱中实时渲染并支持源码编辑；内置 `deliver_file` 文件直发卡片与 `16384` 默认 `max_tokens` + **「↻ 继续生成」** 防截断；还可选开启严格受限的本地沙箱工作区目录（防路径穿越、禁止指向系统目录及本程序目录）让模型读写文件！
 - **余额 / 账号钱包查询（支持自定义接口！）**：
   - 默认自动尝试 New-API / One-API 的令牌额度接口（`/api/usage/token` 与 `/v1/dashboard/billing/*`）。
   - 在编辑中转站底部展开 **「高级：自定义余额 / 钱包查询接口」**，可自定义 URL、GET/POST、鉴权方式（Bearer / `x-api-key` / Query / 自定义请求头如 `New-Api-User` + Access Token）、JSON 点路径（如 `data.quota`、`balance_infos.0.total_balance`）、换算除数、货币单位（`$` / `¥`）与口径（钱包余额 / Key 额度），内置 **New-API 账号钱包、DeepSeek、SiliconFlow、OpenRouter** 一键模板，并支持**实时试跑预览原始 JSON**！
@@ -64,10 +92,10 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版（推荐 · 开箱即用）
-1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v1.3.0-win-x64.zip` 并解压到任意目录。
+1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.3-win-x64.zip` 并解压到任意目录。
 2. 双击 **`APIKeyVault.exe`** 启动，首次进入设置一个强主密码（推荐 12 位以上随机口令或密码短语）即可使用！
 3. 右键右下角托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
-> 升级提示：从 `v1.0.0` 升级时，请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
+> 升级提示：升级时请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
 
 ### 方式二：源码直接运行（Windows / macOS / Linux 通用）
 ```bash
@@ -91,18 +119,21 @@ npm run build:exe
 ```text
 api-key-vault/
 ├── src/
-│   ├── server.mjs          # 零依赖本地 HTTP 服务、安全防护与 REST API
+│   ├── server.mjs          # 零依赖本地 HTTP 服务、安全防护、SSE 代理与 REST API
 │   ├── crypto.mjs          # scrypt 密钥派生 + AES-256-GCM 加解密
 │   ├── vault.mjs           # 加密保险库管理、多 Key、自定义分组、同站无损合并
-│   └── probe.mjs           # OpenAI/Anthropic/Gemini 模型拉取、流式探针、余额查询
+│   ├── probe.mjs           # OpenAI/Anthropic/Gemini 模型拉取、多轮流式探针、余额查询
+│   └── sandbox-fs.mjs      # 受控本地沙箱工作区文件操作（严格路径边界与防穿越）
 ├── public/
 │   ├── index.html          # 主界面与弹窗模板
-│   ├── styles.css          # 四套磨砂玻璃主题与手风琴/卡片样式
-│   ├── app.js              # 前端交互、磨砂自定义下拉框、防误关保护
-│   └── favicon.svg         # 矢量应用图标
+│   ├── styles.css          # 四套建筑感静奢主题与手风琴/卡片样式
+│   ├── app.js              # 前端交互、命令面板、批量测速队列与防误关保护
+│   ├── probe.html / .css / .js # 独立 Probe Studio 多轮流式工作台与 HTML/SVG 沙箱
+│   └── app-icon.png / favicon.ico # 专属定制应用图标
 ├── desktop/
-│   ├── Launcher.cs         # Windows 原生 WebView2 桌面宿主（DWM 沉浸标题栏 + 系统托盘）
-│   └── build-exe.ps1       # 自动生成多尺寸 ICO + 一键编译 APIKeyVault.exe
+│   ├── Launcher.cs         # Windows 原生 WebView2 桌面宿主（DWM 沉浸标题栏 + 子窗口 + 托盘）
+│   └── build-exe.ps1       # 自动生成 7 档分辨率 ICO + 一键编译 APIKeyVault.exe
+├── docs/screenshots/       # README 实机界面截图
 ├── start.bat               # Windows 快捷启动脚本
 ├── package.json
 └── LICENSE

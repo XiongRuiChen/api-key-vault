@@ -24,6 +24,33 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 
 ---
 
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/main-atelier.png" alt="Main Dashboard · Atelier" />
+      <br /><sub><b>Main Dashboard · Atelier</b> — Site Accordion, Multi-Key Management & Balance Alerts</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/main-ivory.png" alt="Main Dashboard · Ivory" />
+      <br /><sub><b>Main Dashboard · Ivory</b> — Radial View Transitions Theme Switching</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/probe-studio.png" alt="Standalone Probe Studio" />
+      <br /><sub><b>Standalone Probe Studio</b> — Multi-Turn SSE Workbench & Live HTML/SVG Sandbox</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/lock-atelier.png" alt="Encrypted Lock Screen" />
+      <br /><sub><b>Local Lock Screen</b> — scrypt + AES-256-GCM Encryption at Rest</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 🌟 Highlights & Features
 
 ### 🔐 1. Local-First Strong Encryption (Secrets at Rest Stay Local)
@@ -44,9 +71,10 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 - **Custom Groups & Instant Search**: Create, rename, and delete custom groups right in the sidebar. Search by site name, Base URL, tags, notes, or **even by model ID** (e.g. `claude-3-7`) to see which relays support it!
 - **One-Click Copy**: Copy Base URL, API Key, or ready-to-paste `.env`, PowerShell, and Bash environment snippets.
 
-### ⚡ 3. Tri-Protocol Probing & Balance Queries
+### ⚡ 3. Tri-Protocol Probing, Standalone Probe Studio & HTML/SVG Sandbox
 - **Connectivity & Model Fetching**: Supports **OpenAI, Anthropic, and Gemini** protocols, measures round-trip latency, and lets you search and one-click copy any fetched model ID.
-- **Live Chat Probe**: Send a real test prompt to any model with streaming SSE to measure **TTFT (Time to First Token)**, total latency, reply & reasoning output, token usage, diagnostic headers, and clear HTTP error diagnostics.
+- **Standalone Probe Studio**: Pop out a dedicated multi-turn streaming SSE workbench (sharing WebView2 session state automatically) with real **TTFT** metrics, toggleable reasoning chain visibility, per-message deletion, drag-and-drop text/code/image attachments, and smooth zero-flicker streaming indicators.
+- **Live HTML / SVG Sandbox & Direct File Delivery**: Automatically previews model-generated HTML/SVG blocks inside an isolated `<iframe sandbox="allow-scripts allow-modals">` with editable source sync; supports `deliver_file` file cards, `16384` default `max_tokens` + **"↻ Continue"** button, and optional strictly bounded local sandbox workspace tools (blocking path traversal, drive roots, system folders, and the vault's own directory).
 - **Balance & Wallet Queries (Customizable!)**:
   - Automatically probes standard New-API / One-API token endpoints (`/api/usage/token` and `/v1/dashboard/billing/*`) by default.
   - Expand **"Advanced: Custom Balance / Wallet Endpoint"** in the relay editor to configure any custom URL, HTTP method, auth mode (Bearer / `x-api-key` / Query / custom headers such as `New-Api-User` + Access Token), JSON dot-paths (e.g. `data.quota`, `balance_infos.0.total_balance`), divisor, currency (`$` / `¥`), and scope (Account Wallet vs. Key Quota). Includes one-click presets for **New-API Account Wallet, DeepSeek, SiliconFlow, and OpenRouter**, plus a **live test & raw JSON preview** button!
@@ -64,10 +92,10 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 - Windows native desktop `.exe`: Windows 10/11 (uses built-in WebView2 Runtime; `.NET Framework 4.x` `csc.exe` is only needed if building from source)
 
 ### Option 1: Download Portable Windows Release (Recommended)
-1. Download the latest `APIKeyVault-v1.3.0-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) and extract it anywhere.
+1. Download the latest `APIKeyVault-v0.1.3-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) and extract it anywhere.
 2. Double-click **`APIKeyVault.exe`** and set a strong master password (12+ character random password or passphrase recommended) on first launch!
 3. Right-click its system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
-> Upgrading from `v1.0.0`: keep your existing `data/` folder and overwrite the remaining files; your vault's `scrypt` parameters will seamlessly upgrade to `N=65536` on next unlock.
+> Upgrading: keep your existing `data/` folder and overwrite the remaining files; legacy vaults automatically upgrade their `scrypt` parameters to `N=65536` on next unlock.
 
 ### Option 2: Run from Source (Windows / macOS / Linux)
 ```bash
@@ -91,18 +119,21 @@ This script generates the HD multi-size icon, fetches the official `Microsoft.We
 ```text
 api-key-vault/
 ├── src/
-│   ├── server.mjs          # Zero-dep local HTTP server, security guards & REST API
+│   ├── server.mjs          # Zero-dep local HTTP server, security guards, SSE proxy & REST API
 │   ├── crypto.mjs          # scrypt KDF + AES-256-GCM encryption
 │   ├── vault.mjs           # Encrypted vault, multi-key, custom groups & lossless merge
-│   └── probe.mjs           # OpenAI/Anthropic/Gemini model fetch, SSE chat probe & balance
+│   ├── probe.mjs           # OpenAI/Anthropic/Gemini model fetch, multi-turn SSE & balance
+│   └── sandbox-fs.mjs      # Strictly bounded local workspace file tools
 ├── public/
 │   ├── index.html          # Main UI & modal templates
-│   ├── styles.css          # 4 frosted-glass themes, accordion & card layouts
-│   ├── app.js              # Frontend state, frosted select component & modal guards
-│   └── favicon.svg         # Vector app icon
+│   ├── styles.css          # 4 editorial luxury themes, accordion & card layouts
+│   ├── app.js              # Frontend state, Command Palette, batch queues & modal guards
+│   ├── probe.html / .css / .js # Standalone Probe Studio & live HTML/SVG sandbox
+│   └── app-icon.png / favicon.ico # Custom multi-size application icon
 ├── desktop/
-│   ├── Launcher.cs         # Native Windows WebView2 host (DWM titlebar sync + tray)
-│   └── build-exe.ps1       # Multi-size ICO generator & APIKeyVault.exe compiler
+│   ├── Launcher.cs         # Native Windows WebView2 host (DWM titlebar sync + child windows + tray)
+│   └── build-exe.ps1       # 7-size ICO generator & APIKeyVault.exe compiler
+├── docs/screenshots/       # Showcase screenshots for README
 ├── start.bat               # Windows quick launcher
 ├── package.json
 └── LICENSE
