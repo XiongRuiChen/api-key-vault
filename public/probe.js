@@ -180,16 +180,57 @@
     const q = String(filterText || '').trim().toLowerCase();
     const curVal = $('st-model').value.trim();
     const list = q ? state.modelsList.filter((m) => m.toLowerCase().includes(q)) : state.modelsList;
+    const fetchRow = `<button type="button" class="combo-option" data-fetch-models="1" style="color:var(--accent);border-bottom:1px solid var(--border);margin-bottom:3px"><span>↻ 拉取最新模型列表 (${state.modelsList.length})</span></button>`;
     if (!list.length) {
-      menu.innerHTML = `<div class="combo-empty">${state.modelsList.length ? '无匹配模型，可直接手填' : '暂未拉取模型列表，可直接手填'}</div>`;
+      menu.innerHTML = `${fetchRow}<div class="combo-empty">${state.modelsList.length ? '无匹配模型，可直接手填' : '暂未拉取模型列表，点击上方一键拉取或直接手填'}</div>`;
       state.comboIndex = -1;
       return;
     }
     if (state.comboIndex >= list.length) state.comboIndex = list.length - 1;
-    menu.innerHTML = list
-      .slice(0, 80)
-      .map((m, idx) => `<button type="button" class="combo-option ${m === curVal ? 'is-selected' : ''} ${idx === state.comboIndex ? 'is-active' : ''}" data-val="${esc(m)}"><span>${esc(m)}</span><svg class="ic"><use href="#i-check"/></svg></button>`)
-      .join('');
+    menu.innerHTML =
+      fetchRow +
+      list
+        .slice(0, 80)
+        .map((m, idx) => `<button type="button" class="combo-option ${m === curVal ? 'is-selected' : ''} ${idx === state.comboIndex ? 'is-active' : ''}" data-val="${esc(m)}"><span>${esc(m)}</span><svg class="ic"><use href="#i-check"/></svg></button>`)
+        .join('');
+  }
+
+  async function fetchModelsForCurrentEntry() {
+    const entry = currentEntry();
+    if (!entry) return showToast('请先选择中转站', 'err');
+    const btn = $('btn-fetch-models');
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+    }
+    try {
+      const res = await api(`/api/entries/${encodeURIComponent(entry.id)}/test`, {
+        method: 'POST',
+        body: { keyId: state.keyId === 'default' ? '' : state.keyId },
+      });
+      if (res.entry) {
+        const idx = state.entries.findIndex((e) => e.id === res.entry.id);
+        if (idx >= 0) state.entries[idx] = res.entry;
+      }
+      const models = res.entry?.models || res.result?.models || [];
+      state.modelsList = models.slice();
+      if (!$('st-model').value.trim() && models.length) {
+        $('st-model').value = models[0];
+      }
+      if (res.result?.ok) {
+        showToast(`拉取成功：共 ${models.length} 个模型 (${res.result.latencyMs ?? 0}ms)`);
+      } else {
+        showToast(res.result?.hint || res.result?.error || '拉取模型失败', 'err');
+      }
+      openModelMenu(true);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+      }
+    }
   }
 
   function openModelMenu(showAll = false) {
@@ -307,6 +348,105 @@
     return `<div class="msg-text">${out}</div>`;
   }
 
+  function formatMsgMeta(meta) {
+    const parts = [];
+    if (meta?.status) parts.push(`HTTP ${meta.status}`);
+    if (meta?.ttftMs != null) parts.push(`TTFT ${meta.ttftMs}ms`);
+    if (meta?.latencyMs != null) parts.push(`耗时 ${meta.latencyMs}ms`);
+    if (meta?.usage?.total_tokens != null) parts.push(`Tokens ${meta.usage.total_tokens}`);
+    if (meta?.error) parts.push(`错误: ${meta.error}`);
+    return parts.join(' · ');
+  }
+
+  function buildAssistantInnerHtml(m) {
+    const reasoningHtml = m.reasoning
+      ? `<details class="msg-reasoning" ${m.streaming ? 'open' : ''}><summary>思考过程 (${m.reasoning.length} 字)</summary><pre>${esc(m.reasoning)}</pre></details>`
+      : '';
+
+    const auditHtml = Array.isArray(m.auditCards) && m.auditCards.length
+      ? m.auditCards
+          .map((c) => `<div class="tool-audit-card">
+            <div class="tool-audit-head">
+              <span>⚙ ${esc(c.name)}(${esc(c.path || '')})</span>
+              <span>${c.ok ? '✓ 完成' : '✕ 失败'}</span>
+            </div>
+            <div class="tool-audit-body">${esc(c.summary)}</div>
+          </div>`)
+          .join('')
+      : '';
+
+    const bodyHtml = m.content
+      ? renderRichContent(m.content)
+      : (m.streaming
+          ? `<div class="msg-text"><p style="color:var(--text-3)">${m.reasoning ? '思考中，等待正文输出...' : '正在等待首字响应...'}</p></div>`
+          : '');
+
+    return `${reasoningHtml}${auditHtml}<div class="msg-stream-body">${bodyHtml}</div>`;
+  }
+
+  /**
+   * 仅原地更新当前流式助手消息节点（零整屏重绘、零闪烁）
+   */
+  let streamRafId = 0;
+  function scheduleStreamingPatch(msg) {
+    if (streamRafId) return;
+    streamRafId = requestAnimationFrame(() => {
+      streamRafId = 0;
+      const box = $('chat-messages');
+      const row = box?.querySelector(`.msg-row[data-msg-id="${msg.id}"]`);
+      if (!row) return;
+
+      // 1. 思考过程原地更新（不重建 details，避免折叠状态重置与闪烁）
+      const card = row.querySelector('.msg-card');
+      if (msg.reasoning) {
+        let det = card.querySelector('.msg-reasoning');
+        if (!det) {
+          det = document.createElement('details');
+          det.className = 'msg-reasoning';
+          det.open = true;
+          det.innerHTML = '<summary></summary><pre></pre>';
+          card.prepend(det);
+        }
+        const sum = det.querySelector('summary');
+        const pre = det.querySelector('pre');
+        if (sum) sum.textContent = `思考过程 (${msg.reasoning.length} 字)`;
+        if (pre) {
+          pre.textContent = msg.reasoning;
+          pre.scrollTop = pre.scrollHeight;
+        }
+      }
+
+      // 2. 正文容器原地更新
+      let bodyWrap = card.querySelector('.msg-stream-body');
+      if (!bodyWrap) {
+        bodyWrap = document.createElement('div');
+        bodyWrap.className = 'msg-stream-body';
+        card.appendChild(bodyWrap);
+      }
+      if (msg.content) {
+        bodyWrap.innerHTML = renderRichContent(msg.content);
+      } else {
+        bodyWrap.innerHTML = `<div class="msg-text"><p style="color:var(--text-3)">${msg.reasoning ? '思考中，等待正文输出...' : '正在等待首字响应...'}</p></div>`;
+      }
+
+      // 3. 元信息行原地更新
+      const metaStr = formatMsgMeta(msg.meta);
+      let metaEl = row.querySelector('.msg-meta');
+      if (metaStr) {
+        if (!metaEl) {
+          metaEl = document.createElement('div');
+          metaEl.className = 'msg-meta';
+          row.appendChild(metaEl);
+        }
+        metaEl.textContent = metaStr;
+      }
+
+      // 仅当用户在底部附近时平滑跟随滚动
+      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+      if (nearBottom) box.scrollTop = box.scrollHeight;
+    });
+  }
+
   function renderMessages() {
     const box = $('chat-messages');
     const visible = state.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
@@ -326,45 +466,20 @@
 
     box.innerHTML = visible
       .map((m) => {
+        const idAttr = m.id ? `data-msg-id="${esc(m.id)}"` : '';
         if (m.role === 'user') {
           const imgs = Array.isArray(m.images) && m.images.length
             ? `<div class="msg-images">${m.images.map((im) => `<img src="${esc(im.dataUrl)}" alt="${esc(im.name || 'image')}" />`).join('')}</div>`
             : '';
-          return `<div class="msg-row is-user">
+          return `<div class="msg-row is-user" ${idAttr}>
             <div class="msg-card">${imgs}${renderRichContent(m.displayContent || m.content)}</div>
           </div>`;
         }
 
-        const reasoningHtml = m.reasoning
-          ? `<details class="msg-reasoning" ${m.streaming ? 'open' : ''}><summary>思考过程 (${m.reasoning.length} 字)</summary><pre>${esc(m.reasoning)}</pre></details>`
-          : '';
-
-        const auditHtml = Array.isArray(m.auditCards) && m.auditCards.length
-          ? m.auditCards
-              .map((c) => `<div class="tool-audit-card">
-                <div class="tool-audit-head">
-                  <span>⚙ ${esc(c.name)}(${esc(c.path || '')})</span>
-                  <span>${c.ok ? '✓ 完成' : '✕ 失败'}</span>
-                </div>
-                <div class="tool-audit-body">${esc(c.summary)}</div>
-              </div>`)
-              .join('')
-          : '';
-
-        const bodyHtml = m.content
-          ? renderRichContent(m.content)
-          : (m.streaming ? '<div class="msg-text"><p style="color:var(--text-3)">正在等待首字响应...</p></div>' : '');
-
-        const metaParts = [];
-        if (m.meta?.status) metaParts.push(`HTTP ${m.meta.status}`);
-        if (m.meta?.ttftMs != null) metaParts.push(`TTFT ${m.meta.ttftMs}ms`);
-        if (m.meta?.latencyMs != null) metaParts.push(`耗时 ${m.meta.latencyMs}ms`);
-        if (m.meta?.usage?.total_tokens != null) metaParts.push(`Tokens ${m.meta.usage.total_tokens}`);
-        if (m.meta?.error) metaParts.push(`错误: ${m.meta.error}`);
-
-        return `<div class="msg-row is-assistant">
-          <div class="msg-card">${reasoningHtml}${auditHtml}${bodyHtml}</div>
-          ${metaParts.length ? `<div class="msg-meta">${esc(metaParts.join(' · '))}</div>` : ''}
+        const metaStr = formatMsgMeta(m.meta);
+        return `<div class="msg-row is-assistant" ${idAttr}>
+          <div class="msg-card">${buildAssistantInnerHtml(m)}</div>
+          ${metaStr ? `<div class="msg-meta">${esc(metaStr)}</div>` : ''}
         </div>`;
       })
       .join('');
@@ -550,14 +665,16 @@
           }
           if (currentEvent === 'meta') {
             assistantMsg.meta = { ...(assistantMsg.meta || {}), status: data.status };
+            scheduleStreamingPatch(assistantMsg);
           } else if (currentEvent === 'ttft') {
             assistantMsg.meta = { ...(assistantMsg.meta || {}), ttftMs: data.ttftMs };
+            scheduleStreamingPatch(assistantMsg);
           } else if (currentEvent === 'reasoning') {
             assistantMsg.reasoning = (assistantMsg.reasoning || '') + (data.delta || '');
-            renderMessages();
+            scheduleStreamingPatch(assistantMsg);
           } else if (currentEvent === 'content') {
             assistantMsg.content = (assistantMsg.content || '') + (data.delta || '');
-            renderMessages();
+            scheduleStreamingPatch(assistantMsg);
           } else if (currentEvent === 'tool_calls') {
             receivedToolCalls = Array.isArray(data.calls) ? data.calls : [];
           } else if (currentEvent === 'done') {
@@ -592,6 +709,7 @@
     }
 
     const userMsg = {
+      id: `u_${Date.now()}`,
       role: 'user',
       content: composedContent,
       displayContent: rawPrompt + (textFiles.length ? `\n\n[已附加 ${textFiles.map((f) => f.name).join(', ')}]` : ''),
@@ -605,7 +723,7 @@
     setStreamingUi(true);
     try {
       for (let round = 0; round < 6; round++) {
-        const assistantMsg = { role: 'assistant', content: '', reasoning: '', streaming: true, auditCards: [], meta: {} };
+        const assistantMsg = { id: `a_${Date.now()}_${round}`, role: 'assistant', content: '', reasoning: '', streaming: true, auditCards: [], meta: {} };
         state.messages.push(assistantMsg);
         renderMessages();
 
@@ -749,12 +867,20 @@
     }
   });
   $('st-model-menu').addEventListener('mousedown', (e) => {
+    const fetchOpt = e.target.closest('[data-fetch-models]');
+    if (fetchOpt) {
+      e.preventDefault();
+      closeModelMenu();
+      fetchModelsForCurrentEntry();
+      return;
+    }
     const opt = e.target.closest('.combo-option');
     if (!opt) return;
     e.preventDefault();
     $('st-model').value = opt.dataset.val || '';
     closeModelMenu();
   });
+  $('btn-fetch-models')?.addEventListener('click', () => fetchModelsForCurrentEntry());
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#st-model-combo')) closeModelMenu();
   });

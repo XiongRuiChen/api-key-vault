@@ -79,18 +79,36 @@
 }
 
 .studio-select {
-  width: 148px;
+  width: 132px;
   flex-shrink: 0;
 }
 
 .studio-select-sm {
-  width: 106px;
+  width: 96px;
 }
 
 .studio-model-combo {
-  flex: 1 1 180px;
-  min-width: 150px;
-  max-width: 280px;
+  flex: 1 1 160px;
+  min-width: 140px;
+  max-width: 240px;
+}
+
+.studio-fetch-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  flex-shrink: 0;
+}
+
+.studio-fetch-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.studio-fetch-btn.is-loading .ic {
+  animation: spin 0.9s linear infinite;
 }
 
 .studio-model-combo input {
@@ -277,12 +295,15 @@
   transform: translateY(-1px);
 }
 
-/* 消息气泡 */
+/* 消息气泡（流式输出零闪烁：不重复触发整行淡入） */
 .msg-row {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  animation: acc-reveal 0.22s var(--ease) both;
+}
+
+.msg-row.is-new {
+  animation: acc-reveal 0.2s var(--ease) both;
 }
 
 .msg-row.is-user {
@@ -588,26 +609,33 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .preview-tabs {
   display: flex;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .preview-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: var(--r-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
