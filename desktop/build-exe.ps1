@@ -3,6 +3,7 @@
 $desktopDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $desktopDir
 $icoPath = Join-Path $desktopDir "app.ico"
+$customIconPath = Join-Path $desktopDir "app-icon.png"
 $faviconIcoPath = Join-Path $rootDir "public\favicon.ico"
 $csPath = Join-Path $desktopDir "Launcher.cs"
 $outExe = Join-Path $rootDir "APIKeyVault.exe"
@@ -18,10 +19,10 @@ function New-MasterBitmap {
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    # 圆角矩形背景路径
-    $margin = 12
+    # 圆角矩形裁剪路径
+    $margin = 8
     $rectSize = $size - ($margin * 2)
-    $radius = 56
+    $radius = 48
     $d = $radius * 2
     $path = New-Object System.Drawing.Drawing2D.GraphicsPath
     $path.AddArc($margin, $margin, $d, $d, 180, 90)
@@ -29,6 +30,20 @@ function New-MasterBitmap {
     $path.AddArc($margin + $rectSize - $d, $margin + $rectSize - $d, $d, $d, 0, 90)
     $path.AddArc($margin, $margin + $rectSize - $d, $d, $d, 90, 90)
     $path.CloseFigure()
+
+    if (Test-Path $customIconPath) {
+        $srcImg = [System.Drawing.Image]::FromFile($customIconPath)
+        $g.SetClip($path)
+        $g.DrawImage($srcImg, $margin, $margin, $rectSize, $rectSize)
+        $g.ResetClip()
+        $rimPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(140, 212, 180, 131), 4)
+        $g.DrawPath($rimPen, $path)
+        $rimPen.Dispose()
+        $srcImg.Dispose()
+        $path.Dispose()
+        $g.Dispose()
+        return $bmp
+    }
 
     # 蓝紫星空渐变填充
     $gradRect = New-Object System.Drawing.Rectangle($margin, $margin, $rectSize, $rectSize)
@@ -99,7 +114,7 @@ function Write-MultiSizeIco {
         [string]$OutputIcoPath
     )
 
-    $sizes = @(16, 32, 48, 256)
+    $sizes = @(16, 24, 32, 48, 64, 128, 256)
     $frames = New-Object System.Collections.Generic.List[byte[]]
 
     foreach ($s in $sizes) {
