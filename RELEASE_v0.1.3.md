@@ -1,4 +1,4 @@
-# API Key Vault v0.0.3 更新日志
+# API Key Vault v0.1.3 更新日志
 
 > 发布日期：2026-12-14
 
