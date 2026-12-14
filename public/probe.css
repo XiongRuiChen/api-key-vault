@@ -565,6 +565,36 @@
   font-size: 11px;
 }
 
+.msg-meta-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.msg-del-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  opacity: 0.65;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.msg-row:hover .msg-del-btn,
+.msg-del-btn:focus-visible {
+  opacity: 1;
+}
+
+.msg-del-btn:hover {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
+}
+
+/* 隐藏思考链模式 */
+body.hide-reasoning .msg-reasoning {
+  display: none !important;
+}
+
 /* 底部输入与拖拽区 */
 .composer-wrap {
   padding: 10px 16px 14px;

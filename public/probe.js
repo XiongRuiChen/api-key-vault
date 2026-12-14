@@ -2,6 +2,7 @@
   const TOKEN_KEY = 'api_key_vault_session_token';
   const THEME_KEY = 'api_key_vault_theme';
   const SANDBOX_DIR_KEY = 'api_key_vault_sandbox_dir';
+  const SHOW_REASONING_KEY = 'api_key_vault_show_reasoning';
   const THEME_COLORS = {
     obsidian: '#140e0c',
     porcelain: '#f5f1ea',
@@ -30,7 +31,43 @@
     sandboxRoot: localStorage.getItem(SANDBOX_DIR_KEY) || '',
     sandboxSubPath: '',
     sandboxEnabled: false,
+    showReasoning: localStorage.getItem(SHOW_REASONING_KEY) !== '0',
   };
+
+  function applyShowReasoning(show) {
+    state.showReasoning = Boolean(show);
+    localStorage.setItem(SHOW_REASONING_KEY, state.showReasoning ? '1' : '0');
+    document.body.classList.toggle('hide-reasoning', !state.showReasoning);
+    const cb = $('st-show-reasoning');
+    if (cb) cb.checked = state.showReasoning;
+  }
+
+  function deleteMessageById(msgId) {
+    if (state.streaming) {
+      showToast('正在生成中，请先停止后再删除消息', 'err');
+      return;
+    }
+    const idx = state.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const target = state.messages[idx];
+    const idsToRemove = new Set([msgId]);
+    // 若删除带 toolCalls 的助手消息，同步清理其紧随的 tool 结果消息，防止上下文错位
+    if (target.role === 'assistant' && Array.isArray(target.toolCalls) && target.toolCalls.length) {
+      const tcIds = new Set(target.toolCalls.map((tc) => tc.id).filter(Boolean));
+      for (const m of state.messages) {
+        if (m.role === 'tool' && tcIds.has(m.toolCallId)) {
+          idsToRemove.add(m.id || m.toolCallId);
+        }
+      }
+    }
+    state.messages = state.messages.filter((m) => {
+      if (m.id && idsToRemove.has(m.id)) return false;
+      if (m.role === 'tool' && idsToRemove.has(m.toolCallId)) return false;
+      return true;
+    });
+    renderMessages();
+    showToast('已删除该条消息');
+  }
 
   // ---------------- Toast ----------------
   function showToast(message, type = 'ok') {
@@ -524,6 +561,9 @@
             : '';
           return `<div class="msg-row is-user" ${idAttr}>
             <div class="msg-card">${imgs}${renderRichContent(m.displayContent || m.content)}</div>
+            <div class="msg-meta-acts">
+              <button type="button" class="btn btn-xs btn-glass msg-del-btn" data-del-msg="${esc(m.id || '')}" title="删除这条提问">✕ 删除</button>
+            </div>
           </div>`;
         }
 
@@ -531,7 +571,13 @@
         const canContinue = !m.streaming && m === visible[visible.length - 1];
         return `<div class="msg-row is-assistant" ${idAttr}>
           <div class="msg-card">${buildAssistantInnerHtml(m)}</div>
-          ${(metaStr || canContinue) ? `<div class="msg-meta-row"><div class="msg-meta">${esc(metaStr)}</div>${canContinue ? '<button type="button" class="btn btn-xs btn-glass msg-continue-btn" data-continue-gen="1" title="如果回复被截断，点击让模型接着往下写">↻ 继续生成</button>' : ''}</div>` : ''}
+          <div class="msg-meta-row">
+            <div class="msg-meta">${esc(metaStr)}</div>
+            <div class="msg-meta-acts">
+              ${canContinue ? '<button type="button" class="btn btn-xs btn-glass msg-continue-btn" data-continue-gen="1" title="如果回复被截断，点击让模型接着往下写">↻ 继续生成</button>' : ''}
+              ${!m.streaming ? `<button type="button" class="btn btn-xs btn-glass msg-del-btn" data-del-msg="${esc(m.id || '')}" title="删除这条回复">✕ 删除</button>` : ''}
+            </div>
+          </div>
         </div>`;
       })
       .join('');
@@ -1131,6 +1177,11 @@
   });
 
   $('chat-messages').addEventListener('click', async (e) => {
+    const delMsg = e.target.closest('[data-del-msg]');
+    if (delMsg) {
+      deleteMessageById(delMsg.dataset.delMsg);
+      return;
+    }
     const contBtn = e.target.closest('[data-continue-gen]');
     if (contBtn) {
       sendChat('请从刚才截断的位置继续输出剩余完整内容，不要重复已输出的部分。');
@@ -1224,6 +1275,10 @@
 
   $('btn-send').addEventListener('click', () => sendChat());
   $('btn-stop').addEventListener('click', () => state.abortController?.abort());
+  $('st-show-reasoning')?.addEventListener('change', (e) => {
+    applyShowReasoning(e.target.checked);
+    showToast(e.target.checked ? '已开启思考链显示' : '已隐藏思考链');
+  });
 
   $('studio-unlock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1251,6 +1306,7 @@
   // ---------------- 启动初始化 ----------------
   async function initStudio() {
     applyTheme(localStorage.getItem(THEME_KEY) || 'obsidian');
+    applyShowReasoning(state.showReasoning);
     if (state.sandboxRoot) {
       $('st-sandbox-dir').value = state.sandboxRoot;
     }
