@@ -67,7 +67,10 @@ namespace ApiKeyVault
 
             this.Text = isChildWindow ? "Probe Studio · API Key Vault" : "API Key Vault";
             this.Icon = appIcon;
-            this.Size = isChildWindow ? new Size(1280, 820) : new Size(1380, 880);
+            Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
+            int targetW = isChildWindow ? 1680 : 1920;
+            int targetH = isChildWindow ? 960 : 1080;
+            this.Size = new Size(Math.Min(targetW, workArea.Width), Math.Min(targetH, workArea.Height));
             this.MinimumSize = new Size(880, 580);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.BackColor = Color.FromArgb(20, 14, 12);
