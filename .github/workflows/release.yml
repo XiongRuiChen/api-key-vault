@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.1.5)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Test & Publish Windows Portable Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run syntax check and automated tests
+        shell: pwsh
+        run: |
+          foreach ($f in (Get-ChildItem src\*.mjs)) {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($f in (Get-ChildItem public\*.js)) {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          npm test
+
+      - name: Build native Windows WebView2 client (APIKeyVault.exe)
+        shell: pwsh
+        run: npm run build:exe
+
+      - name: Package portable zip and verify zero data leaks
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag) { throw "Missing release tag" }
+
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $zipName = "APIKeyVault-$tag-win-x64.zip"
+          $zipPath = Join-Path (Resolve-Path dist) $zipName
+          $stage = Join-Path $env:TEMP ("akv-rel-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          try {
+            $topFiles = @('APIKeyVault.exe', 'start.bat', 'package.json', 'LICENSE', 'README.md', 'README_EN.md', "RELEASE_$tag.md")
+            foreach ($f in $topFiles) {
+              if (Test-Path $f) { Copy-Item $f -Destination $stage -Force }
+            }
+            Copy-Item src -Destination (Join-Path $stage 'src') -Recurse -Force
+            Copy-Item public -Destination (Join-Path $stage 'public') -Recurse -Force
+            New-Item -ItemType Directory -Path (Join-Path $stage 'desktop') -Force | Out-Null
+            Copy-Item desktop\lib -Destination (Join-Path $stage 'desktop\lib') -Recurse -Force
+            foreach ($df in @('app.ico', 'app-icon.png')) {
+              $dfSrc = Join-Path desktop $df
+              if (Test-Path $dfSrc) { Copy-Item $dfSrc -Destination (Join-Path $stage 'desktop') -Force }
+            }
+
+            if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
+
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $z = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+              $entries = $z.Entries | ForEach-Object { $_.FullName }
+              $leaks = $entries | Where-Object { $_ -match '(^|[\\/])(data|\.git|dist)([\\/]|$)' -or $_ -match 'vault\.enc\.json' }
+              if (($leaks | Measure-Object).Count -gt 0) {
+                throw "Sensitive files detected inside release archive!"
+              }
+            } finally {
+              $z.Dispose()
+            }
+
+            $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+            $sumFile = Join-Path (Resolve-Path dist) 'SHA256SUMS.txt'
+            Set-Content -Path $sumFile -Value "$hash  $zipName" -Encoding UTF8
+
+            "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "sum_path=$sumFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } finally {
+            if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          }
+
+      - name: Prepare release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $zipName = "${{ steps.pkg.outputs.zip_name }}"
+          $sha = "${{ steps.pkg.outputs.sha256 }}"
+          $notesOut = Join-Path $env:TEMP 'release-notes.md'
+          $localNotes = "RELEASE_$tag.md"
+
+          if (Test-Path $localNotes) {
+            $body = Get-Content $localNotes -Raw -Encoding UTF8
+          } else {
+            $body = "## API Key Vault $tag`n`nAutomated build & test passed on Windows runner."
+          }
+
+          $body += "`n`n---`n### CI 构建校验值（SHA-256）`n- ``$zipName``: ``$sha``"
+          Set-Content -Path $notesOut -Value $body -Encoding UTF8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $zipPath = "${{ steps.pkg.outputs.zip_path }}"
+          $sumPath = "${{ steps.pkg.outputs.sum_path }}"
+          $notesPath = Join-Path $env:TEMP 'release-notes.md'
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zipPath $sumPath --clobber
+            gh release edit $tag --notes-file $notesPath
+          } else {
+            gh release create $tag $zipPath $sumPath --title "API Key Vault $tag" --notes-file $notesPath
+          }
