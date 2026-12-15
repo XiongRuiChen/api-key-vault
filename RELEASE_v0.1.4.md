@@ -33,6 +33,22 @@
 
 ---
 
-## 升级说明
+## 数据格式与兼容迁移说明
 
-- 下载 `APIKeyVault-v0.1.4-win-x64.zip` 解压覆盖原有程序文件即可，**请务必保留原有的 `data/` 目录**。
+- **向后兼容**：`v0.1.4` 新加密信封引入了 `aadVersion: 2`（将 `kdfParams` 绑定至 AES-256-GCM 附加认证数据）。旧版本（`v0.1.0` ~ `v0.1.3`）创建的无 `aadVersion` 加密库及早期 `N=16384` 参数库均可**直接解锁、无缝兼容**；解锁旧参数库时会自动无感升级至 `scrypt (N=65536, r=8, p=1)` 并原子回写。
+- **沙箱内部备份目录**：新版本会在开启文件工具的工作区根目录下按需创建 `.akv-backups/` 用于存储覆盖/删除前的自动备份，该目录受内部隔离保护，禁止模型直接访问。
+
+---
+
+## 升级与安装包校验（SHA-256）
+
+- **升级方式（Windows 绿色便携版）**：解压 `APIKeyVault-v0.1.4-win-x64.zip` 并覆盖原有程序文件即可，**请务必保留原有的 `data/` 目录**（加密库 `data/vault.enc.json` 位于其中）。
+- **便携包校验值**：
+  - 文件名：`APIKeyVault-v0.1.4-win-x64.zip`
+  - 大小：`2,871,833` 字节（约 2.74 MB，隐私扫描 0 敏感文件泄露）
+  - SHA-256：`8F327DC3E57EB353E87CB6F61E1CD1D2246B747E3CE8C1762E918721FC39D2D6`
+  - Windows PowerShell 校验命令：
+    ```powershell
+    Get-FileHash .\APIKeyVault-v0.1.4-win-x64.zip -Algorithm SHA256
+    ```
+
