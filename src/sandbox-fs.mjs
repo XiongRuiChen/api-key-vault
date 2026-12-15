@@ -15,10 +15,12 @@ const BACKUP_DIR_NAME = '.akv-backups';
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', '.next', BACKUP_DIR_NAME]);
 
 const SENSITIVE_FILE_ERROR = '安全限制：默认禁止模型访问敏感凭据或密钥文件（如 .env、私钥、证书）';
+const RESERVED_BACKUP_ERROR = '安全限制：禁止直接访问内部备份目录 .akv-backups';
 const BACKUP_ID_RE = /^[a-zA-Z0-9._-]+\.bak$/;
 
 const SENSITIVE_EXACT_NAMES = new Set([
   '.env',
+  '.git-credentials',
   'id_rsa',
   'id_ed25519',
   'vault.enc.json',
@@ -33,6 +35,7 @@ const SENSITIVE_EXACT_NAMES = new Set([
 const SENSITIVE_EXTENSIONS_RE = /\.(pem|key|p12|pfx|jks|kdbx|crt)$/i;
 const SENSITIVE_CREDENTIALS_JSON_RE = /credentials.*\.json$/i;
 const SENSITIVE_SECRET_DATA_RE = /secret.*\.(json|ya?ml)$/i;
+const SENSITIVE_DATABASE_CFG_RE = /^database[-_].*\.(ya?ml|properties|json)$/i;
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
@@ -52,7 +55,23 @@ function isSensitiveSegment(segment) {
   if (SENSITIVE_EXTENSIONS_RE.test(lower)) return true;
   if (SENSITIVE_CREDENTIALS_JSON_RE.test(lower)) return true;
   if (SENSITIVE_SECRET_DATA_RE.test(lower)) return true;
+  if (SENSITIVE_DATABASE_CFG_RE.test(lower)) return true;
   return false;
+}
+
+/**
+ * 若路径指向或经过内部保留备份目录 .akv-backups 则直接拒绝
+ * @param {string} relNormalized
+ */
+function assertNotReservedBackupPath(relNormalized) {
+  const normalized = String(relNormalized || '').replace(/\\/g, '/');
+  if (!normalized) return;
+  const segments = normalized.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (seg.toLowerCase() === BACKUP_DIR_NAME) {
+      throw new Error(RESERVED_BACKUP_ERROR);
+    }
+  }
 }
 
 /**
@@ -451,14 +470,50 @@ function createFileBackup(rootReal, absPath) {
 
 /**
  * 执行受控沙箱文件操作
- * @param {{ rootDir: string, action: 'list'|'read'|'write'|'delete'|'restore', path?: string, content?: string, backupId?: string }} payload
+ * @param {{ rootDir: string, action: 'list'|'stat'|'read'|'write'|'delete'|'restore', path?: string, content?: string, backupId?: string }} payload
  */
 export function executeSandboxFs(payload) {
   const rootReal = resolveSandboxRoot(payload?.rootDir);
   const action = String(payload?.action || '').trim().toLowerCase();
 
+  if (action === 'stat') {
+    const targetPath = String(payload?.path || '').trim();
+    if (!targetPath) throw new Error('请提供要检查的文件路径');
+    const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: false });
+    assertNotReservedBackupPath(relNormalized);
+    assertNotSensitivePath(relNormalized);
+    const stat = tryLstatSync(absPath);
+    if (!stat) {
+      return {
+        ok: true,
+        action: 'stat',
+        path: relNormalized,
+        exists: false,
+        isFile: false,
+        size: 0,
+        readable: false,
+      };
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('拒绝访问：沙箱内禁止操作符号链接');
+    }
+    const isFile = stat.isFile();
+    const size = isFile ? stat.size : 0;
+    return {
+      ok: true,
+      action: 'stat',
+      path: relNormalized,
+      exists: true,
+      isFile,
+      size,
+      readable: isFile && size <= MAX_READ_BYTES,
+    };
+  }
+
   if (action === 'list') {
     const { absPath, relNormalized } = resolveSafeTarget(rootReal, payload?.path || '', { mustExist: true });
+    assertNotReservedBackupPath(relNormalized);
+    assertNotSensitivePath(relNormalized);
     const stat = fs.lstatSync(absPath);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       throw new Error('目标路径不是有效目录');
@@ -512,6 +567,7 @@ export function executeSandboxFs(payload) {
     const targetPath = String(payload?.path || '').trim();
     if (!targetPath) throw new Error('请提供要读取的文件路径');
     const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: false });
+    assertNotReservedBackupPath(relNormalized);
     assertNotSensitivePath(relNormalized);
     if (!tryLstatSync(absPath)) {
       throw new Error(`文件或目录不存在: ${targetPath}`);
@@ -538,6 +594,7 @@ export function executeSandboxFs(payload) {
     if (absPath === rootReal) {
       throw new Error('不能覆盖沙箱根目录本身');
     }
+    assertNotReservedBackupPath(relNormalized);
     assertNotSensitivePath(relNormalized);
 
     let backupId = null;
@@ -572,6 +629,7 @@ export function executeSandboxFs(payload) {
     if (absPath === rootReal) {
       throw new Error('不能删除沙箱根目录');
     }
+    assertNotReservedBackupPath(relNormalized);
     assertNotSensitivePath(relNormalized);
     assertNoSymlinkComponents(rootReal, absPath);
     const stat = tryLstatSync(absPath);
@@ -606,6 +664,7 @@ export function executeSandboxFs(payload) {
     if (absPath === rootReal) {
       throw new Error('不能覆盖沙箱根目录本身');
     }
+    assertNotReservedBackupPath(relNormalized);
     assertNotSensitivePath(relNormalized);
 
     const backupRel = `${BACKUP_DIR_NAME}/${backupId}`;

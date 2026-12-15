@@ -166,6 +166,41 @@ test('默认隐藏并拦截敏感凭据与密钥文件（list 隐藏，read/writ
   }
 });
 
+test('内部备份目录 .akv-backups 禁止直接 list/stat/read/write/delete，且大文件 stat 准确区分存在性与可读性', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sb-iso-'));
+  try {
+    // 1. 生成一份真实备份后，验证 .akv-backups 对所有直接文件操作完全隔离
+    executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'doc.txt', content: 'v1' });
+    const ow = executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'doc.txt', content: 'v2' });
+    assert.ok(ow.backupId);
+
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'list', path: '.akv-backups' }), /内部备份目录/);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'stat', path: `.akv-backups/${ow.backupId}` }), /内部备份目录/);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'read', path: `.akv-backups/${ow.backupId}` }), /内部备份目录/);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'write', path: '.akv-backups/evil.bak', content: 'x' }), /内部备份目录/);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'delete', path: `.akv-backups/${ow.backupId}` }), /内部备份目录/);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: '.akv-backups/out.txt', backupId: ow.backupId }), /内部备份目录/);
+
+    // 2. 验证 >256KB 大文件 stat 返回 exists: true, readable: false（防覆盖审批误判为新建）
+    const bigContent = 'A'.repeat(300 * 1024);
+    executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'large.txt', content: bigContent });
+    const st = executeSandboxFs({ rootDir: tmpDir, action: 'stat', path: 'large.txt' });
+    assert.equal(st.exists, true);
+    assert.equal(st.isFile, true);
+    assert.equal(st.readable, false);
+    assert.equal(st.size, 300 * 1024);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'read', path: 'large.txt' }), /文件过大/);
+
+    // 3. 验证新增敏感文件规则（.git-credentials / database-local.yml）
+    fs.writeFileSync(path.join(tmpDir, '.git-credentials'), 'https://user:token@github.com', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'database-local.yml'), 'password: 123', 'utf8');
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'read', path: '.git-credentials' }), /敏感凭据/);
+    assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'stat', path: 'database-local.yml' }), /敏感凭据/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('覆盖写入与删除前自动创建 .akv-backups 备份，并支持 restore 回滚与非法 backupId 拦截', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sb-bak-'));
   try {

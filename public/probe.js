@@ -782,7 +782,7 @@
   /**
    * 弹出人工审批确认框（新建 / 覆盖 / 删除），返回 Promise<boolean>
    */
-  function requestFsApproval({ action, path, oldContent = '', newContent = '', exists = false, sourceLabel = '' }) {
+  function requestFsApproval({ action, path, oldContent = '', newContent = '', exists = false, unreadableExisting = false, existingSize = 0, sourceLabel = '' }) {
     return new Promise((resolve) => {
       const modal = $('fs-approve-modal');
       const badgeEl = $('fs-approve-badge');
@@ -815,7 +815,14 @@
 
       // 生成行级 Diff 或内容预览
       let ops = [];
-      if (isCreate) {
+      let warnBanner = '';
+      if (unreadableExisting && exists) {
+        const kb = existingSize ? `${(existingSize / 1024).toFixed(1)} KB` : '超大文件';
+        warnBanner = `<div class="diff-line diff-del"><span class="diff-prefix">!</span><span class="diff-code">目标文件已存在（${esc(kb)}，超过 256 KB 预览上限，无法完整读取原内容），本次操作将${isDelete ? '删除' : '覆盖'}现有文件。</span></div>`;
+        if (!isDelete) {
+          ops = splitLines(newContent).map((line) => ({ type: 'add', text: line }));
+        }
+      } else if (isCreate) {
         ops = splitLines(newContent).map((line) => ({ type: 'add', text: line }));
       } else if (isDelete) {
         ops = splitLines(oldContent).map((line) => ({ type: 'del', text: line }));
@@ -829,7 +836,9 @@
         if (op.type === 'add') addCount++;
         else if (op.type === 'del') delCount++;
       }
-      if (isCreate) {
+      if (unreadableExisting && exists) {
+        statsEl.textContent = isDelete ? '覆盖/删除超大现有文件' : `覆盖超大现有文件 · 新内容 +${addCount} 行`;
+      } else if (isCreate) {
         statsEl.textContent = `+${addCount} 行`;
       } else if (isDelete) {
         statsEl.textContent = delCount ? `-${delCount} 行` : '待删除文件';
@@ -838,7 +847,7 @@
       }
 
       const MAX_LINES = 500;
-      if (!ops.length) {
+      if (!ops.length && !warnBanner) {
         diffEl.innerHTML = `<div class="diff-sep">${isDelete ? '（无法预览文件内容或文件为空）' : '（无内容变更）'}</div>`;
       } else {
         const sliced = ops.slice(0, MAX_LINES);
@@ -855,7 +864,7 @@
         const truncNote = ops.length > MAX_LINES
           ? `<div class="diff-sep">··· 其余 ${ops.length - MAX_LINES} 行已折叠省略 ···</div>`
           : '';
-        diffEl.innerHTML = rowsHtml + truncNote;
+        diffEl.innerHTML = warnBanner + rowsHtml + truncNote;
       }
       diffEl.scrollTop = 0;
 
@@ -1157,16 +1166,24 @@
               throw new Error('安全拦截：未开启「允许模型调用文件工具」开关，已拒绝执行本地文件操作');
             }
 
-            // 对 write_file / delete_file 强制执行人工审批（带 Diff 预览）
+            // 对 write_file / delete_file 强制执行人工审批（先 stat 精确区分存在性与可读性，避免大文件误判为新建）
             if (act === 'write' || act === 'delete') {
+              const st = await runSandboxFs('stat', args.path || '');
+              const exists = Boolean(st?.exists);
+              const existingSize = Number(st?.size || 0);
               let oldContent = '';
-              let exists = false;
-              try {
-                const prev = await runSandboxFs('read', args.path || '');
-                oldContent = prev.content ?? '';
-                exists = true;
-              } catch {
-                exists = false;
+              let unreadableExisting = false;
+              if (exists) {
+                if (st.readable) {
+                  try {
+                    const prev = await runSandboxFs('read', args.path || '');
+                    oldContent = prev.content ?? '';
+                  } catch {
+                    unreadableExisting = true;
+                  }
+                } else {
+                  unreadableExisting = true;
+                }
               }
               const activeEntry = currentEntry();
               const activeModel = $('st-model').value.trim();
@@ -1176,6 +1193,8 @@
                 oldContent,
                 newContent: args.content ?? '',
                 exists,
+                unreadableExisting,
+                existingSize,
                 sourceLabel: `中转站「${activeEntry?.name || '未知'}」${activeModel ? ` · ${activeModel}` : ''}`,
               });
               if (!approved) {
@@ -1213,6 +1232,11 @@
               backupId: toolResult.backupId || '',
               restored: false,
             });
+            // 回传给模型的结果不暴露内部 backupId，仅保留在前端审计卡片供用户一键撤销
+            if (toolResult && typeof toolResult === 'object' && 'backupId' in toolResult) {
+              const { backupId: _omit, ...sanitized } = toolResult;
+              toolResult = sanitized;
+            }
             // 若写入了 HTML/SVG，直接加载到右侧预览
             if (act === 'write' && /\.(html?|svg)$/i.test(args.path || '')) {
               const lang = /\.svg$/i.test(args.path) ? 'svg' : 'html';
