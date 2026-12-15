@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test",
     "build:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-exe.ps1"
   },
   "engines": {
