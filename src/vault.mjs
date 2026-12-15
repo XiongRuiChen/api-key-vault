@@ -436,13 +436,22 @@ export class VaultManager {
     // 检测到旧版较低成本的 scrypt 参数时，解锁成功后自动无感升级并原子回写
     if (kdfParams.N < DEFAULT_SCRYPT_PARAMS.N) {
       const upgraded = encryptWithPassword(data, String(password || ''), DEFAULT_SCRYPT_PARAMS);
-      this.#writeEnvelope(upgraded.envelope);
+      try {
+        this.#writeEnvelope(upgraded.envelope);
+      } catch (err) {
+        upgraded.key.fill(0);
+        key.fill(0);
+        throw err;
+      }
       key.fill(0);
       activeKey = upgraded.key;
       activeSalt = upgraded.salt;
       activeKdfParams = upgraded.kdfParams;
     }
 
+    if (this.key && this.key !== activeKey) {
+      this.key.fill(0);
+    }
     this.failedAttempts = 0;
     this.lockoutUntil = 0;
     this.key = activeKey;
@@ -476,13 +485,13 @@ export class VaultManager {
     if (!this.isUnlocked()) {
       throw httpError('保险库未解锁', 401);
     }
-    if (!password) {
-      throw httpError('请输入当前主密码', 400);
-    }
     const now = Date.now();
     if (now < this.lockoutUntil) {
       const waitSec = Math.ceil((this.lockoutUntil - now) / 1000);
       throw httpError(`密码错误次数过多，请 ${waitSec} 秒后再试`, 429);
+    }
+    if (!password) {
+      throw httpError('请输入当前主密码', 400);
     }
 
     const raw = fs.readFileSync(this.vaultPath, 'utf8');
@@ -1035,7 +1044,8 @@ export class VaultManager {
       if (!options.backupPassword) {
         throw new Error('导入加密备份需要提供该备份的主密码');
       }
-      const { data } = decryptWithPassword(payload, String(options.backupPassword));
+      const { data, key: backupKey } = decryptWithPassword(payload, String(options.backupPassword));
+      backupKey.fill(0);
       if (!data || !Array.isArray(data.entries)) {
         throw new Error('加密备份中的数据结构无效');
       }

@@ -77,7 +77,7 @@
 - **HTML / SVG 实时安全沙箱 & 模型直发文件**：自动捕获回复中的 HTML / SVG 代码块在右侧隔离沙箱中实时渲染并支持源码编辑；内置 `deliver_file` 文件直发卡片与 `16384` 默认 `max_tokens` + **「↻ 继续生成」** 防截断；还可选开启严格受限的本地沙箱工作区目录（防路径穿越、禁止指向系统目录及本程序目录）让模型读写文件！
 - **余额 / 账号钱包查询（支持自定义接口！）**：
   - 默认自动尝试 New-API / One-API 的令牌额度接口（`/api/usage/token` 与 `/v1/dashboard/billing/*`）。
-  - 在编辑中转站底部展开 **「高级：自定义余额 / 钱包查询接口」**，可自定义 URL、GET/POST、鉴权方式（Bearer / `x-api-key` / Query / 自定义请求头如 `New-Api-User` + Access Token）、JSON 点路径（如 `data.quota`、`balance_infos.0.total_balance`）、换算除数、货币单位（`$` / `¥`）与口径（钱包余额 / Key 额度），内置 **New-API 账号钱包、DeepSeek、SiliconFlow、OpenRouter** 一键模板，并支持**实时试跑预览原始 JSON**！
+  - 在编辑中转站弹窗切换到 **「03 余额接口」** 标签页，可自定义 URL、GET/POST、鉴权方式（Bearer / `x-api-key` / Query / 自定义请求头如 `New-Api-User` + Access Token）、JSON 点路径（如 `data.quota`、`balance_infos.0.total_balance`）、换算除数、货币单位（`$` / `¥`）与口径（钱包余额 / Key 额度），内置 **New-API 账号钱包、DeepSeek、SiliconFlow、OpenRouter** 一键模板，并支持**实时试跑预览原始 JSON**！
 
 ### 🎨 4. 建筑感静奢 UI + Windows 11 原生桌面客户端
 - 采用 **Quiet Editorial Luxury（建筑感静奢）** 设计语言，内置四套高定皮肤：**静奢暗金（Atelier）** / **暖象牙（Ivory）** / **极简石墨（Graphite）** / **静奢深青（Abyss）**，支持 **View Transitions 径向光波扩散切肤** 与 **舒适 / 紧凑显示密度一键切换**；搭配 1px 建筑细线、反色高对比主按钮、单卡局部刷新不闪烁、三段式 Tab 编辑弹窗（`01`–`03` 序标 + 多 Key 拖拽排序 + 等高 JSON 预览）、磨砂防误删确认弹窗、`Ctrl+K` 磨砂命令面板、3 并发批量测速/查余额流动进度条与低余额/到期预警横条！
@@ -92,7 +92,7 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版（推荐 · 开箱即用）
-1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.3-win-x64.zip` 并解压到任意目录。
+1. 前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.4-win-x64.zip` 并解压到任意目录。
 2. 双击 **`APIKeyVault.exe`** 启动，首次进入设置一个强主密码（推荐 12 位以上随机口令或密码短语）即可使用！
 3. 右键右下角托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
 > 升级提示：升级时请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
@@ -111,6 +111,12 @@ npm start
 npm run build:exe
 ```
 构建脚本会自动生成多尺寸高清图标、拉取官方 `Microsoft.Web.WebView2` 控件到 `desktop/lib/`，并在根目录编译出 **`APIKeyVault.exe`**！
+
+### 运行自动化测试（零依赖 `node:test`）
+```bash
+npm test
+```
+内置覆盖加密兼容（含旧版 `N=16384` 自动升级）、文件沙箱越权与符号链接逃逸拦截、以及备份导出/恢复与防爆破限速的自动化回归测试！
 
 ---
 
@@ -134,6 +140,7 @@ api-key-vault/
 │   ├── Launcher.cs         # Windows 原生 WebView2 桌面宿主（DWM 沉浸标题栏 + 子窗口 + 托盘）
 │   └── build-exe.ps1       # 自动生成 7 档分辨率 ICO + 一键编译 APIKeyVault.exe
 ├── docs/screenshots/       # README 实机界面截图
+├── tests/                  # 零依赖 node:test 自动化测试（加密兼容 / 沙箱越权 / 备份恢复）
 ├── start.bat               # Windows 快捷启动脚本
 ├── package.json
 └── LICENSE

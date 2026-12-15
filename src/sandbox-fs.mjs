@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,6 +13,22 @@ const MAX_WRITE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 160;
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', '.next']);
 
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+
+/**
+ * 安全调用 lstatSync：不存在返回 null，不跟随符号链接（避免 existsSync 漏检悬空链接）
+ * @param {string} targetPath
+ * @param {{ bigint?: boolean }} [opts]
+ */
+function tryLstatSync(targetPath, opts = undefined) {
+  try {
+    return opts ? fs.lstatSync(targetPath, opts) : fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 /**
  * 判断 target 是否等于 base 或位于 base 内部（Windows 下兼容大小写不敏感）
  * @param {string} base
@@ -22,6 +39,32 @@ function isPathInsideOrSame(base, target) {
   const t = IS_WIN ? target.toLowerCase() : target;
   const rel = path.relative(b, t);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * 逐段校验从 rootReal 到 candidate 路径上所有已存在的目录/文件分量均非符号链接（含悬空符号链接与 NTFS junction）
+ * @param {string} rootReal
+ * @param {string} candidate
+ */
+function assertNoSymlinkComponents(rootReal, candidate) {
+  const rel = path.relative(rootReal, candidate);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('拒绝访问：路径超出沙箱目录范围');
+  }
+  if (!rel) return;
+
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = rootReal;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    const lstat = tryLstatSync(cursor);
+    if (!lstat) {
+      break;
+    }
+    if (lstat.isSymbolicLink()) {
+      throw new Error('拒绝访问：沙箱内禁止遍历或操作符号链接');
+    }
+  }
 }
 
 /**
@@ -77,7 +120,7 @@ function resolveSandboxRoot(rawRoot) {
 }
 
 /**
- * 校验目标路径严格位于沙箱根目录内（防止 ../ 穿越与符号链接逃逸）
+ * 校验目标路径严格位于沙箱根目录内（防止 ../ 穿越、符号链接逃逸与 Windows ADS 流）
  * @param {string} rootReal
  * @param {string} relPath
  * @param {{ mustExist?: boolean }} [opts]
@@ -85,12 +128,25 @@ function resolveSandboxRoot(rawRoot) {
  */
 function resolveSafeTarget(rootReal, relPath, { mustExist = false } = {}) {
   const cleanRel = String(relPath || '').trim().replace(/^[/\\]+/, '');
+  if (cleanRel.includes('\0')) {
+    throw new Error('拒绝访问：路径包含非法空字节');
+  }
+  if (IS_WIN && cleanRel.includes(':')) {
+    throw new Error('拒绝访问：禁止使用盘符路径或 Windows 备用数据流');
+  }
+
   const candidate = path.resolve(rootReal, cleanRel);
   if (!isPathInsideOrSame(rootReal, candidate)) {
     throw new Error('拒绝访问：路径超出沙箱目录范围');
   }
 
-  if (fs.existsSync(candidate)) {
+  assertNoSymlinkComponents(rootReal, candidate);
+
+  const candLstat = tryLstatSync(candidate);
+  if (candLstat) {
+    if (candLstat.isSymbolicLink()) {
+      throw new Error('拒绝访问：沙箱内禁止操作符号链接');
+    }
     const realTarget = fs.realpathSync(candidate);
     if (!isPathInsideOrSame(rootReal, realTarget)) {
       throw new Error('拒绝访问：符号链接指向沙箱目录外部');
@@ -107,12 +163,16 @@ function resolveSafeTarget(rootReal, relPath, { mustExist = false } = {}) {
 
   // 对待创建路径，校验其最近存在的祖先目录仍在沙箱内
   let cursor = path.dirname(candidate);
-  while (!fs.existsSync(cursor)) {
+  while (!tryLstatSync(cursor)) {
     const parent = path.dirname(cursor);
     if (parent === cursor) break;
     cursor = parent;
   }
-  if (fs.existsSync(cursor)) {
+  const cursorLstat = tryLstatSync(cursor);
+  if (cursorLstat) {
+    if (cursorLstat.isSymbolicLink()) {
+      throw new Error('拒绝访问：父目录为符号链接');
+    }
     const realParent = fs.realpathSync(cursor);
     if (!isPathInsideOrSame(rootReal, realParent)) {
       throw new Error('拒绝访问：父目录指向沙箱外部');
@@ -126,6 +186,162 @@ function resolveSafeTarget(rootReal, relPath, { mustExist = false } = {}) {
 }
 
 /**
+ * 在沙箱内逐段校验并创建目录（绝不在校验前递归 mkdir）
+ * @param {string} rootReal
+ * @param {string} targetDir
+ * @returns {string}
+ */
+function ensureSafeDirectory(rootReal, targetDir) {
+  const rel = path.relative(rootReal, targetDir);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('拒绝访问：目标目录超出沙箱范围');
+  }
+  if (!rel) return rootReal;
+
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = rootReal;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    const lstat = tryLstatSync(cursor);
+    if (!lstat) {
+      fs.mkdirSync(cursor);
+      continue;
+    }
+    if (lstat.isSymbolicLink()) {
+      throw new Error('拒绝访问：沙箱内禁止穿越符号链接目录');
+    }
+    if (!lstat.isDirectory()) {
+      throw new Error('目标父路径不是目录');
+    }
+  }
+
+  const realDir = fs.realpathSync(cursor);
+  if (!isPathInsideOrSame(rootReal, realDir)) {
+    throw new Error('拒绝访问：目标目录超出沙箱范围');
+  }
+  return realDir;
+}
+
+/**
+ * 基于文件句柄安全读取文件内容（使用 O_NOFOLLOW + BigInt dev/ino 一致性校验，防 TOCTOU）
+ * @param {string} rootReal
+ * @param {string} absPath
+ * @returns {{ content: string, size: number }}
+ */
+function safeReadFileByHandle(rootReal, absPath) {
+  assertNoSymlinkComponents(rootReal, absPath);
+  const preLstat = tryLstatSync(absPath, { bigint: true });
+  if (!preLstat) {
+    throw new Error('文件不存在');
+  }
+  if (preLstat.isSymbolicLink()) {
+    throw new Error('拒绝访问：禁止读取符号链接');
+  }
+  if (!preLstat.isFile()) {
+    throw new Error('目标不是普通文件');
+  }
+
+  let fd;
+  try {
+    fd = fs.openSync(absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      throw new Error('拒绝访问：禁止读取符号链接');
+    }
+    throw err;
+  }
+
+  try {
+    const fstat = fs.fstatSync(fd, { bigint: true });
+    if (!fstat.isFile()) {
+      throw new Error('目标不是普通文件');
+    }
+    if (fstat.dev !== preLstat.dev || fstat.ino !== preLstat.ino) {
+      throw new Error('拒绝访问：检测到并发文件替换，已中止读取');
+    }
+    const fileSize = Number(fstat.size);
+    if (!Number.isSafeInteger(fileSize) || fileSize > MAX_READ_BYTES) {
+      throw new Error(`文件过大（${Math.round(fileSize / 1024)} KB），单次最多读取 256 KB`);
+    }
+    const buf = Buffer.alloc(fileSize);
+    let offset = 0;
+    while (offset < fileSize) {
+      const bytesRead = fs.readSync(fd, buf, offset, fileSize - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return {
+      content: buf.subarray(0, offset).toString('utf8'),
+      size: offset,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * 基于逐段安全建目录 + 独占临时文件句柄 + 原子替换写入文件（防 TOCTOU 符号链接覆盖）
+ * @param {string} rootReal
+ * @param {string} absPath
+ * @param {string} content
+ */
+function safeWriteFileByHandle(rootReal, absPath, content) {
+  const realDir = ensureSafeDirectory(rootReal, path.dirname(absPath));
+  const finalTarget = path.join(realDir, path.basename(absPath));
+
+  const targetLstat = tryLstatSync(finalTarget);
+  if (targetLstat) {
+    if (targetLstat.isSymbolicLink()) {
+      throw new Error('拒绝访问：禁止覆写符号链接');
+    }
+    if (!targetLstat.isFile()) {
+      throw new Error('拒绝访问：目标不是普通文件');
+    }
+  }
+
+  const tmpName = `.akv-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(realDir, tmpName);
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW;
+
+  let fd;
+  let writeFailed = false;
+  try {
+    fd = fs.openSync(tmpPath, flags, 0o600);
+    const data = Buffer.from(content, 'utf8');
+    let written = 0;
+    while (written < data.length) {
+      written += fs.writeSync(fd, data, written, data.length - written);
+    }
+    fs.fsyncSync(fd);
+  } catch (err) {
+    writeFailed = true;
+    throw err;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    if (writeFailed) {
+      try {
+        if (tryLstatSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {}
+    }
+  }
+
+  try {
+    // 原子替换前再次复核目标路径分量无符号链接
+    assertNoSymlinkComponents(rootReal, finalTarget);
+    fs.renameSync(tmpPath, finalTarget);
+  } catch (err) {
+    try {
+      if (tryLstatSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
+}
+
+/**
  * 执行受控沙箱文件操作
  * @param {{ rootDir: string, action: 'list'|'read'|'write'|'delete', path?: string, content?: string }} payload
  */
@@ -135,20 +351,22 @@ export function executeSandboxFs(payload) {
 
   if (action === 'list') {
     const { absPath, relNormalized } = resolveSafeTarget(rootReal, payload?.path || '', { mustExist: true });
-    const stat = fs.statSync(absPath);
-    if (!stat.isDirectory()) {
-      throw new Error('目标路径不是目录');
+    const stat = fs.lstatSync(absPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('目标路径不是有效目录');
     }
     const dirents = fs.readdirSync(absPath, { withFileTypes: true });
     const items = [];
     for (const d of dirents) {
+      if (d.isSymbolicLink()) continue;
       if (d.isDirectory() && IGNORED_DIRS.has(d.name)) continue;
       if (items.length >= MAX_LIST_ENTRIES) break;
       const full = path.join(absPath, d.name);
       let size = 0;
       let mtime = '';
       try {
-        const s = fs.statSync(full);
+        const s = fs.lstatSync(full);
+        if (s.isSymbolicLink()) continue;
         size = s.isFile() ? s.size : 0;
         mtime = s.mtime.toISOString();
       } catch {
@@ -180,17 +398,12 @@ export function executeSandboxFs(payload) {
     const targetPath = String(payload?.path || '').trim();
     if (!targetPath) throw new Error('请提供要读取的文件路径');
     const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: true });
-    const stat = fs.statSync(absPath);
-    if (!stat.isFile()) throw new Error('目标不是普通文件');
-    if (stat.size > MAX_READ_BYTES) {
-      throw new Error(`文件过大（${Math.round(stat.size / 1024)} KB），单次最多读取 256 KB`);
-    }
-    const content = fs.readFileSync(absPath, 'utf8');
+    const { content, size } = safeReadFileByHandle(rootReal, absPath);
     return {
       ok: true,
       action: 'read',
       path: relNormalized,
-      size: stat.size,
+      size,
       content,
     };
   }
@@ -207,8 +420,7 @@ export function executeSandboxFs(payload) {
     if (absPath === rootReal) {
       throw new Error('不能覆盖沙箱根目录本身');
     }
-    fs.mkdirSync(path.dirname(absPath), { recursive: true });
-    fs.writeFileSync(absPath, content, 'utf8');
+    safeWriteFileByHandle(rootReal, absPath, content);
     return {
       ok: true,
       action: 'write',
@@ -224,7 +436,14 @@ export function executeSandboxFs(payload) {
     if (absPath === rootReal) {
       throw new Error('不能删除沙箱根目录');
     }
-    const stat = fs.statSync(absPath);
+    assertNoSymlinkComponents(rootReal, absPath);
+    const stat = tryLstatSync(absPath);
+    if (!stat) {
+      throw new Error('文件不存在');
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('拒绝访问：禁止删除符号链接');
+    }
     if (!stat.isFile()) {
       throw new Error('安全限制：仅允许删除单个文件，不支持删除目录');
     }

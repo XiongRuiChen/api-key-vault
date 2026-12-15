@@ -41,12 +41,6 @@ const SECURITY_HEADERS = {
   'Referrer-Policy': 'no-referrer',
 };
 
-// 主密码解锁防暴力破解冷却（仅驻留内存）
-const UNLOCK_MAX_FAILS = 5;
-const UNLOCK_COOLDOWN_MS = 15 * 1000;
-let unlockFailCount = 0;
-let unlockLockedUntil = 0;
-
 /**
  * 发送 JSON 响应
  */
@@ -163,13 +157,13 @@ function serveStatic(reqPath, res) {
   const resolved = path.resolve(PUBLIC_DIR, `.${safePath}`);
   const rel = path.relative(PUBLIC_DIR, resolved);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-    res.writeHead(403);
+    res.writeHead(403, SECURITY_HEADERS);
     res.end('Forbidden');
     return;
   }
 
   if (!fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
-    res.writeHead(404);
+    res.writeHead(404, SECURITY_HEADERS);
     res.end('Not Found');
     return;
   }
@@ -214,7 +208,7 @@ const server = http.createServer(async (req, res) => {
     // 静态资源
     if (!pathname.startsWith('/api/')) {
       if (method !== 'GET' && method !== 'HEAD') {
-        res.writeHead(405);
+        res.writeHead(405, SECURITY_HEADERS);
         res.end('Method Not Allowed');
         return;
       }
@@ -242,25 +236,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/unlock' && method === 'POST') {
-      const now = Date.now();
-      if (now < unlockLockedUntil) {
-        const waitSec = Math.ceil((unlockLockedUntil - now) / 1000);
-        return sendJson(res, 429, { ok: false, error: `密码连续错误次数过多，请 ${waitSec} 秒后重试` });
-      }
       const body = await readJsonBody(req);
-      try {
-        const token = vault.unlock(body.password);
-        unlockFailCount = 0;
-        unlockLockedUntil = 0;
-        return sendJson(res, 200, { ok: true, token });
-      } catch (err) {
-        unlockFailCount += 1;
-        if (unlockFailCount >= UNLOCK_MAX_FAILS) {
-          unlockLockedUntil = Date.now() + UNLOCK_COOLDOWN_MS;
-          unlockFailCount = 0;
-        }
-        throw err;
-      }
+      const token = vault.unlock(body.password);
+      return sendJson(res, 200, { ok: true, token });
     }
 
     if (pathname === '/api/lock' && method === 'POST') {
@@ -409,6 +387,7 @@ const server = http.createServer(async (req, res) => {
       const { probeEntry } = resolveTargetKey(entry, body.keyId);
 
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
