@@ -1,34 +1,35 @@
-# API Key Vault v0.1.4 更新日志
+# API Key Vault v0.1.4 更新日志（安全与可靠性专项）
 
 > 发布日期：2026-12-15
 
-本次更新聚焦于**文件沙箱句柄级抗 TOCTOU 加固**、**零依赖自动化测试体系建设**、**文档与源码一致性修正**以及**全仓库版本号统一对齐**。
+本次版本为**安全与可靠性专项升级**，全面加固了 AI 文件沙箱授权与回滚机制、敏感凭据文件拦截、HTML / SVG 预览断网 CSP、`scrypt` 内存预算与 AEAD 元数据认证、零依赖自动化测试与 CI，并统一对齐了全仓库版本号。
 
 ---
 
 ## 核心更新
 
-### 1. 文件沙箱句柄级安全加固（抗 TOCTOU 并发竞态）
-- **杜绝悬空符号链接绕过**：[src/sandbox-fs.mjs](./src/sandbox-fs.mjs) 全面改用 `lstatSync`（`tryLstatSync`）替代 `existsSync` 逐段检查路径分量，防止悬空符号链接或损坏的 NTFS Junction 绕过校验。
-- **文件句柄级安全读取**：读取文件改用 `fs.openSync(absPath, O_RDONLY | O_NOFOLLOW)` 获取文件句柄 `fd`，使用 `{ bigint: true }` 比对 `fstat` 与 `lstat` 的 64 位 NTFS `(dev, ino)` 一致性，并直接从 `fd` 读取内容，不再二次按路径访问。
-- **安全逐段建目录与原子写入**：写入前从沙箱根目录逐段 `lstatSync` 校验并创建子目录（不再提前递归 `mkdir`），通过 `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` 独占临时文件句柄 `fsync` 后原子替换，出错时先关闭句柄再清理临时文件，防止 Windows 残留临时文件。
-- **Windows 边缘路径防护**：拦截包含空字节或冒号 `:` 的相对路径（防止 Windows Alternate Data Streams 备用数据流写入）。
+### 1. AI 文件工具逐次人工授权、差异预览与一键回滚
+- **人工审批弹窗（Human-in-the-Loop）**：Probe Studio 中模型请求 `write_file`（新建/覆盖）或 `delete_file` 时不再静默执行，必须弹出磨砂审批确认框，展示操作类型、目标路径、当前活跃中转站提醒以及**行级 Diff 差异预览（`+` 新增 / `-` 删除）**，经用户手动点击「批准执行」后才落盘；手动点击沙箱文件列表删除按钮同样需要二次确认。
+- **修改/删除前自动备份 & 一键撤销**：覆盖已有文件或删除文件前，后端自动将原文件备份至沙箱根目录下的 `.akv-backups/`（列表自动隐藏），并在对话的审计卡片上提供 **「↺ 撤销恢复」** 按钮，通过受控 `action: 'restore'` 一键原子回滚。
+- **默认屏蔽敏感凭据文件**：沙箱默认隐藏并拒绝读写/删除/恢复常见敏感凭据与密钥文件（`.env`、`.env.*`、`*.pem`、`*.key`、`*.p12`、`*.pfx`、`*.jks`、`*.kdbx`、`*.crt`、`id_rsa*`、`id_ed25519*`、`credentials*.json`、`*secret*.{json,yml,yaml}`、`application-prod.*`、`vault.enc.json`、`.npmrc`、`.netrc`、`.pypirc` 等）。
 
-### 2. 零依赖自动化测试体系（`npm test`）
-- 在 `package.json` 新增 `"test": "node --test tests/*.test.mjs"`，继续保持 **0 npm 运行时依赖**。
-- 新增 3 组自动化回归测试套件（共 12 个用例）：
-  - `tests/crypto.test.mjs`：`scrypt (N=65536)` 加解密往返、旧版 `N=16384` 信封向后兼容、篡改密文/AuthTag 拒绝、非法 `kdfParams` 防 DoS 回退。
-  - `tests/sandbox-fs.test.mjs`：沙箱正常读写删列、`../` 路径穿越拦截、危险根目录（盘符根/系统目录/本程序自身目录）拦截、符号链接/Junction 逃逸与 Windows ADS 拦截。
-  - `tests/vault-backup.test.mjs`：初始化/上锁/连续输错 3 次指数退避 `429`、旧库 `N=16384 → N=65536` 无感升级、加密备份导出、明文二次验密导出、合并去重与全量覆盖恢复、同站无损合并 Key。
+### 2. 文件沙箱句柄级抗 TOCTOU 加固
+- **杜绝悬空符号链接绕过**：`src/sandbox-fs.mjs` 全面改用 `lstatSync`（`tryLstatSync`）替代 `existsSync` 逐段校验路径分量，防止悬空符号链接或损坏的 NTFS Junction 绕过校验。
+- **文件句柄级安全读取与原子写入**：读取使用 `O_RDONLY | O_NOFOLLOW` 获取 `fd` 并通过 `{ bigint: true }` 比对 64 位 NTFS `(dev, ino)` 一致性；写入从沙箱根目录逐段校验建目录，通过 `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` 独占临时文件句柄 `fsync` 后原子替换，同时拦截 Windows 备用数据流（`:`）与空字节路径。
 
-### 3. 本地服务与密钥内存细节加固
-- 移除 `src/server.mjs` 中多余的重复解锁冷却逻辑，统一由 `src/vault.mjs` 执行**连续输错 3 次触发指数退避（HTTP `429`）**，解锁与二次验密行为完全一致。
-- 为 SSE 流式响应与静态错误响应（`403` / `404` / `405`）补齐 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy` 安全响应头。
-- 补齐 `importBackup()` 临时解密密钥及重复 `unlock()` / KDF 升级异常路径上的 `Buffer.fill(0)` 密钥清零。
+### 3. HTML / SVG 实时预览默认断网 CSP
+- 预览沙箱（`<iframe sandbox="allow-scripts allow-modals">`）默认向 HTML 与 SVG 预览文档注入严格断网 **Content-Security-Policy**（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none';`），默认禁止预览页面发起任何外部网络请求。
+- 预览工具栏新增显式 **「联网预览」** 开关（默认关闭），仅在用户主动信任并开启时放行外部资源。
 
-### 4. 文档同步与全仓库版本号统一
-- 全仓库统一对齐版本号为 **`v0.1.4`**（覆盖 `package.json`、`desktop/Launcher.cs` 程序集版本、锁屏界面标识、探测请求 `User-Agent`、`README.md` / `README_EN.md` 下载包名及 Git Tag）。
-- 更新 `README.md` / `README_EN.md`：修正自定义余额接口位置为「03 余额接口」Tab，并补充 `npm test` 与 `tests/` 目录说明。
+### 4. 加密模块资源预算与 AEAD 元数据认证
+- **严格 `scrypt` 内存预算**：`resolveScryptParams` 将参数范围收紧至 `N ∈ [16384, 131072]`、`r ∈ [1, 16]`、`p ∈ [1, 4]` 且总估算内存 `128 * N * r ≤ 256 MiB`，彻底消除恶意修改密文信封导致的 8 GiB 同步 OOM/DoS 风险。
+- **KDF 参数纳入 AES-256-GCM AAD（`aadVersion: 2`）**：新加密信封将 `kdfParams` 绑定进 GCM 附加认证数据，任何篡改 `kdfParams` 或移除 `aadVersion` 的行为都会导致解密校验失败；同时 100% 向后兼容旧版无 `aadVersion` 信封。
+- **密钥内存清零与统一限速**：移除 `server.mjs` 多余的重复冷却，统一由 `vault.mjs` 执行**连续输错 3 次触发指数退避（HTTP `429`）**；补齐 `importBackup()` 临时密钥及异常路径的 `Buffer.fill(0)` 清零；为 SSE 响应与静态错误响应补齐安全响应头。
+
+### 5. 零依赖自动化测试体系、CI 与版本号统一
+- 新增 `npm test`（`node --test tests/*.test.mjs`），保持 **0 npm 运行时依赖**，内置 3 组共 **15 个**核心回归测试（加密兼容与 AAD 防篡改 / 沙箱越权、敏感文件屏蔽与备份回滚 / 备份恢复、旧库升级与 3 次指数退避）。
+- 新增 `.github/workflows/ci.yml`：自动在 Windows + Ubuntu × Node.js 20/22 矩阵执行语法检查与 `npm test`。
+- 全仓库统一对齐版本号为 **`v0.1.4`**（覆盖 `package.json`、`desktop/Launcher.cs`、锁屏界面、`User-Agent`、`README.md` / `README_EN.md` 及 Git Tag）。
 
 ---
 

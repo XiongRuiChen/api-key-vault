@@ -112,3 +112,111 @@ test('拦截指向外部的符号链接 / 目录联接（防符号链接逃逸�
     fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('默认隐藏并拦截敏感凭据与密钥文件（list 隐藏，read/write/delete/restore 拦截）', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sb-sens-'));
+  try {
+    const sensitiveFiles = [
+      '.env',
+      '.env.production',
+      'private.pem',
+      'id_rsa',
+      'application-prod.yml',
+      'sub/credentials.json',
+      'sub/app-secret.yaml',
+      '.npmrc',
+    ];
+    fs.mkdirSync(path.join(tmpDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'normal.txt'), 'ok', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'sub/readme.md'), 'hi', 'utf8');
+    for (const rel of sensitiveFiles) {
+      fs.writeFileSync(path.join(tmpDir, rel), 'SENSITIVE', 'utf8');
+    }
+
+    // list 隐藏根目录与子目录下的敏感文件
+    const rootList = executeSandboxFs({ rootDir: tmpDir, action: 'list' });
+    const rootNames = rootList.items.map((it) => it.name);
+    assert.deepEqual(rootNames, ['sub', 'normal.txt']);
+
+    const subList = executeSandboxFs({ rootDir: tmpDir, action: 'list', path: 'sub' });
+    assert.deepEqual(subList.items.map((it) => it.name), ['readme.md']);
+
+    // read / write / delete / restore 全部拦截敏感文件
+    const expectedErr = /安全限制：默认禁止模型访问敏感凭据或密钥文件/;
+    for (const rel of sensitiveFiles) {
+      assert.throws(
+        () => executeSandboxFs({ rootDir: tmpDir, action: 'read', path: rel }),
+        expectedErr,
+      );
+      assert.throws(
+        () => executeSandboxFs({ rootDir: tmpDir, action: 'write', path: rel, content: 'overwrite' }),
+        expectedErr,
+      );
+      assert.throws(
+        () => executeSandboxFs({ rootDir: tmpDir, action: 'delete', path: rel }),
+        expectedErr,
+      );
+      assert.throws(
+        () => executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: rel, backupId: '1-abcd-demo.bak' }),
+        expectedErr,
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('覆盖写入与删除前自动创建 .akv-backups 备份，并支持 restore 回滚与非法 backupId 拦截', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sb-bak-'));
+  try {
+    // 首次新建文件不触发旧版本备份
+    const w1 = executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'notes/doc.txt', content: 'version-1' });
+    assert.equal(w1.ok, true);
+    assert.equal(w1.hadPrevious, false);
+    assert.equal(w1.backupId, undefined);
+
+    // 覆盖已有文件：自动备份 version-1
+    const w2 = executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'notes/doc.txt', content: 'version-2' });
+    assert.equal(w2.ok, true);
+    assert.equal(w2.hadPrevious, true);
+    assert.match(w2.backupId, /^[a-zA-Z0-9._-]+\.bak$/);
+    assert.equal(fs.existsSync(path.join(tmpDir, '.akv-backups', w2.backupId)), true);
+
+    // .akv-backups 目录在 list 中隐藏
+    const rootList = executeSandboxFs({ rootDir: tmpDir, action: 'list' });
+    assert.equal(rootList.items.some((it) => it.name === '.akv-backups'), false);
+
+    // 删除文件：自动备份 version-2
+    const del = executeSandboxFs({ rootDir: tmpDir, action: 'delete', path: 'notes/doc.txt' });
+    assert.equal(del.ok, true);
+    assert.equal(del.hadPrevious, true);
+    assert.match(del.backupId, /^[a-zA-Z0-9._-]+\.bak$/);
+    assert.equal(fs.existsSync(path.join(tmpDir, '.akv-backups', del.backupId)), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'notes/doc.txt')), false);
+
+    // 通过 restore 从删除备份恢复 version-2
+    const r2 = executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: 'notes/doc.txt', backupId: del.backupId });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.action, 'restore');
+    assert.equal(r2.path, 'notes/doc.txt');
+    assert.equal(r2.backupId, del.backupId);
+    assert.equal(r2.bytes, Buffer.byteLength('version-2', 'utf8'));
+    assert.equal(executeSandboxFs({ rootDir: tmpDir, action: 'read', path: 'notes/doc.txt' }).content, 'version-2');
+
+    // 通过 restore 从覆盖前备份回滚到 version-1
+    const r1 = executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: 'notes/doc.txt', backupId: w2.backupId });
+    assert.equal(r1.ok, true);
+    assert.equal(executeSandboxFs({ rootDir: tmpDir, action: 'read', path: 'notes/doc.txt' }).content, 'version-1');
+
+    // 非法 backupId 必须被拦截
+    const invalidIds = ['../outside.bak', '..\\outside.bak', 'sub/foo.bak', 'evil..bak', 'noext.txt', ''];
+    for (const badId of invalidIds) {
+      assert.throws(
+        () => executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: 'notes/doc.txt', backupId: badId }),
+        /拒绝访问/,
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

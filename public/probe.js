@@ -302,16 +302,32 @@
     return blocks;
   }
 
+  const OFFLINE_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; frame-src \'none\';">';
+
   function buildPreviewDocument(code, lang) {
     const trimmed = String(code || '').trim();
+    const allowNetwork = Boolean($('st-preview-network')?.checked);
+    const cspTag = allowNetwork ? '' : OFFLINE_CSP_META;
     if (lang === 'svg' || (/^<svg[\s>]/i.test(trimmed) && !/<html/i.test(trimmed))) {
-      return `<!doctype html><html><head><meta charset="utf-8"><style>
+      return `<!doctype html><html><head><meta charset="utf-8">${cspTag}<style>
         html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;background:#140e0c;overflow:auto;}
         svg{max-width:96%;max-height:96%;height:auto;}
       </style></head><body>${trimmed}</body></html>`;
     }
-    if (/<html[\s>]|<!doctype/i.test(trimmed)) return trimmed;
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${trimmed}</body></html>`;
+    if (/<html[\s>]|<!doctype/i.test(trimmed)) {
+      if (!cspTag) return trimmed;
+      if (/<head\b[^>]*>/i.test(trimmed)) {
+        return trimmed.replace(/<head\b[^>]*>/i, (m) => `${m}${cspTag}`);
+      }
+      if (/<html\b[^>]*>/i.test(trimmed)) {
+        return trimmed.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${cspTag}</head>`);
+      }
+      if (/<!doctype[^>]*>/i.test(trimmed)) {
+        return trimmed.replace(/<!doctype[^>]*>/i, (m) => `${m}<head>${cspTag}</head>`);
+      }
+      return `${cspTag}${trimmed}`;
+    }
+    return `<!doctype html><html><head><meta charset="utf-8">${cspTag}<meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${trimmed}</body></html>`;
   }
 
   function loadPreview(code, lang = 'html', { switchTab = true } = {}) {
@@ -456,13 +472,23 @@
 
     const auditHtml = Array.isArray(m.auditCards) && m.auditCards.length
       ? m.auditCards
-          .map((c) => `<div class="tool-audit-card">
+          .map((c) => {
+            const statusText = c.rejected ? '✕ 已拒绝' : (c.ok ? '✓ 完成' : '✕ 失败');
+            const statusCls = c.rejected ? ' is-rejected' : (c.ok ? ' is-ok' : ' is-err');
+            const restoreBtn = c.ok && c.backupId
+              ? `<button type="button" class="btn btn-xs btn-glass tool-restore-btn${c.restored ? ' is-restored' : ''}" data-sb-restore-id="${esc(c.backupId)}" data-sb-restore-path="${esc(c.path || '')}" ${c.restored ? 'disabled' : ''}>${c.restored ? '✓ 已恢复' : '↺ 撤销恢复'}</button>`
+              : '';
+            return `<div class="tool-audit-card${c.rejected ? ' is-rejected' : ''}">
             <div class="tool-audit-head">
               <span>⚙ ${esc(c.name)}(${esc(c.path || '')})</span>
-              <span>${c.ok ? '✓ 完成' : '✕ 失败'}</span>
+              <span class="tool-audit-right">
+                ${restoreBtn}
+                <span class="tool-audit-status${statusCls}">${statusText}</span>
+              </span>
             </div>
             <div class="tool-audit-body">${esc(c.summary)}</div>
-          </div>`)
+          </div>`;
+          })
           .join('')
       : '';
 
@@ -646,15 +672,224 @@
     renderAttachments();
   }
 
-  // ---------------- 本地沙箱文件操作 ----------------
-  async function runSandboxFs(action, relPath = '', content = undefined) {
+  // ---------------- 本地沙箱文件操作与人工审批 ----------------
+  async function runSandboxFs(action, relPath = '', content = undefined, backupId = undefined) {
     const rootDir = ($('st-sandbox-dir').value || '').trim();
     if (!rootDir) throw new Error('请先在「沙箱与设定」中填写本地沙箱目录');
     localStorage.setItem(SANDBOX_DIR_KEY, rootDir);
     state.sandboxRoot = rootDir;
+    const body = { rootDir, action, path: relPath };
+    if (content !== undefined) body.content = content;
+    if (backupId !== undefined) body.backupId = backupId;
     return api('/api/sandbox/fs', {
       method: 'POST',
-      body: { rootDir, action, path: relPath, content },
+      body,
+    });
+  }
+
+  /**
+   * 轻量行级 Diff 计算（支持新建、覆盖、删除；大文件自动退化为前后缀比对以防卡顿）
+   */
+  function splitLines(text) {
+    const str = String(text ?? '').replace(/\r\n/g, '\n');
+    if (!str) return [];
+    return str.split('\n');
+  }
+
+  function computeLineDiff(oldText, newText) {
+    const a = splitLines(oldText);
+    const b = splitLines(newText);
+    const rawOps = [];
+
+    if (a.length * b.length <= 250000) {
+      // 标准 LCS 动态规划
+      const n = a.length;
+      const m = b.length;
+      const dp = new Uint32Array((n + 1) * (m + 1));
+      const stride = m + 1;
+      for (let i = n - 1; i >= 0; i--) {
+        const row = i * stride;
+        const nextRow = (i + 1) * stride;
+        for (let j = m - 1; j >= 0; j--) {
+          if (a[i] === b[j]) {
+            dp[row + j] = dp[nextRow + j + 1] + 1;
+          } else {
+            const down = dp[nextRow + j];
+            const right = dp[row + j + 1];
+            dp[row + j] = down >= right ? down : right;
+          }
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < n && j < m) {
+        if (a[i] === b[j]) {
+          rawOps.push({ type: 'ctx', text: a[i] });
+          i++;
+          j++;
+        } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+          rawOps.push({ type: 'del', text: a[i] });
+          i++;
+        } else {
+          rawOps.push({ type: 'add', text: b[j] });
+          j++;
+        }
+      }
+      while (i < n) rawOps.push({ type: 'del', text: a[i++] });
+      while (j < m) rawOps.push({ type: 'add', text: b[j++] });
+    } else {
+      // 超大文件：公共前后缀 + 变更块
+      let prefix = 0;
+      while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+        rawOps.push({ type: 'ctx', text: a[prefix] });
+        prefix++;
+      }
+      let aEnd = a.length - 1;
+      let bEnd = b.length - 1;
+      const suffixOps = [];
+      while (aEnd >= prefix && bEnd >= prefix && a[aEnd] === b[bEnd]) {
+        suffixOps.push({ type: 'ctx', text: a[aEnd] });
+        aEnd--;
+        bEnd--;
+      }
+      for (let i = prefix; i <= aEnd; i++) rawOps.push({ type: 'del', text: a[i] });
+      for (let j = prefix; j <= bEnd; j++) rawOps.push({ type: 'add', text: b[j] });
+      for (let k = suffixOps.length - 1; k >= 0; k--) rawOps.push(suffixOps[k]);
+    }
+
+    // 折叠连续较长的未变更上下文行（前后各保留 3 行）
+    const compact = [];
+    let idx = 0;
+    while (idx < rawOps.length) {
+      if (rawOps[idx].type !== 'ctx') {
+        compact.push(rawOps[idx++]);
+        continue;
+      }
+      const start = idx;
+      while (idx < rawOps.length && rawOps[idx].type === 'ctx') idx++;
+      const runLen = idx - start;
+      if (runLen <= 7) {
+        for (let k = start; k < idx; k++) compact.push(rawOps[k]);
+      } else {
+        for (let k = start; k < start + 3; k++) compact.push(rawOps[k]);
+        compact.push({ type: 'sep', text: `··· 省略 ${runLen - 6} 行未变更内容 ···` });
+        for (let k = idx - 3; k < idx; k++) compact.push(rawOps[k]);
+      }
+    }
+    return compact;
+  }
+
+  /**
+   * 弹出人工审批确认框（新建 / 覆盖 / 删除），返回 Promise<boolean>
+   */
+  function requestFsApproval({ action, path, oldContent = '', newContent = '', exists = false, sourceLabel = '' }) {
+    return new Promise((resolve) => {
+      const modal = $('fs-approve-modal');
+      const badgeEl = $('fs-approve-badge');
+      const titleEl = $('fs-approve-title');
+      const providerEl = $('fs-approve-provider');
+      const pathEl = $('fs-approve-path');
+      const statsEl = $('fs-approve-stats');
+      const diffEl = $('fs-approve-diff');
+      const rejectBtn = $('btn-fs-reject');
+      const approveBtn = $('btn-fs-approve');
+      if (!modal || !diffEl || !rejectBtn || !approveBtn) {
+        resolve(false);
+        return;
+      }
+
+      const isDelete = action === 'delete';
+      const isCreate = !isDelete && !exists;
+      const opLabel = isDelete ? '删除文件' : (isCreate ? '新建文件' : '覆盖文件');
+
+      badgeEl.textContent = opLabel;
+      badgeEl.className = `fs-op-badge ${isDelete ? 'is-delete' : (isCreate ? 'is-create' : 'is-overwrite')}`;
+      titleEl.textContent = isDelete ? '确认删除沙箱文件' : (isCreate ? '确认在沙箱中新建文件' : '确认覆盖沙箱现有文件');
+
+      const entryName = currentEntry()?.name || '当前中转站';
+      providerEl.textContent = sourceLabel || `请求来源：${entryName}`;
+      pathEl.textContent = path || '.';
+
+      approveBtn.classList.toggle('btn-danger', isDelete);
+      approveBtn.classList.toggle('btn-primary', !isDelete);
+
+      // 生成行级 Diff 或内容预览
+      let ops = [];
+      if (isCreate) {
+        ops = splitLines(newContent).map((line) => ({ type: 'add', text: line }));
+      } else if (isDelete) {
+        ops = splitLines(oldContent).map((line) => ({ type: 'del', text: line }));
+      } else {
+        ops = computeLineDiff(oldContent, newContent);
+      }
+
+      let addCount = 0;
+      let delCount = 0;
+      for (const op of ops) {
+        if (op.type === 'add') addCount++;
+        else if (op.type === 'del') delCount++;
+      }
+      if (isCreate) {
+        statsEl.textContent = `+${addCount} 行`;
+      } else if (isDelete) {
+        statsEl.textContent = delCount ? `-${delCount} 行` : '待删除文件';
+      } else {
+        statsEl.textContent = `+${addCount} / -${delCount} 行`;
+      }
+
+      const MAX_LINES = 500;
+      if (!ops.length) {
+        diffEl.innerHTML = `<div class="diff-sep">${isDelete ? '（无法预览文件内容或文件为空）' : '（无内容变更）'}</div>`;
+      } else {
+        const sliced = ops.slice(0, MAX_LINES);
+        const rowsHtml = sliced
+          .map((op) => {
+            if (op.type === 'sep') {
+              return `<div class="diff-sep">${esc(op.text)}</div>`;
+            }
+            const cls = op.type === 'add' ? 'diff-add' : (op.type === 'del' ? 'diff-del' : 'diff-ctx');
+            const prefix = op.type === 'add' ? '+' : (op.type === 'del' ? '-' : ' ');
+            return `<div class="diff-line ${cls}"><span class="diff-prefix">${prefix}</span><span class="diff-code">${esc(op.text)}</span></div>`;
+          })
+          .join('');
+        const truncNote = ops.length > MAX_LINES
+          ? `<div class="diff-sep">··· 其余 ${ops.length - MAX_LINES} 行已折叠省略 ···</div>`
+          : '';
+        diffEl.innerHTML = rowsHtml + truncNote;
+      }
+      diffEl.scrollTop = 0;
+
+      let settled = false;
+      const finish = (approved) => {
+        if (settled) return;
+        settled = true;
+        modal.classList.add('hidden');
+        rejectBtn.removeEventListener('click', onReject);
+        approveBtn.removeEventListener('click', onApprove);
+        modal.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKeydown);
+        resolve(approved);
+      };
+
+      const onReject = () => finish(false);
+      const onApprove = () => finish(true);
+      const onBackdrop = (ev) => {
+        if (ev.target === modal) finish(false);
+      };
+      const onKeydown = (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          finish(false);
+        }
+      };
+
+      rejectBtn.addEventListener('click', onReject);
+      approveBtn.addEventListener('click', onApprove);
+      modal.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKeydown);
+
+      modal.classList.remove('hidden');
+      rejectBtn.focus();
     });
   }
 
@@ -921,6 +1156,47 @@
             if (!sandboxAllowed) {
               throw new Error('安全拦截：未开启「允许模型调用文件工具」开关，已拒绝执行本地文件操作');
             }
+
+            // 对 write_file / delete_file 强制执行人工审批（带 Diff 预览）
+            if (act === 'write' || act === 'delete') {
+              let oldContent = '';
+              let exists = false;
+              try {
+                const prev = await runSandboxFs('read', args.path || '');
+                oldContent = prev.content ?? '';
+                exists = true;
+              } catch {
+                exists = false;
+              }
+              const activeEntry = currentEntry();
+              const activeModel = $('st-model').value.trim();
+              const approved = await requestFsApproval({
+                action: act,
+                path: args.path || '',
+                oldContent,
+                newContent: args.content ?? '',
+                exists,
+                sourceLabel: `中转站「${activeEntry?.name || '未知'}」${activeModel ? ` · ${activeModel}` : ''}`,
+              });
+              if (!approved) {
+                toolResult = { ok: false, error: '用户已拒绝该文件操作' };
+                assistantMsg.auditCards.push({
+                  name: tc.name,
+                  path: args.path || '.',
+                  ok: false,
+                  rejected: true,
+                  summary: '用户已拒绝该文件操作',
+                });
+                state.messages.push({
+                  role: 'tool',
+                  toolCallId: tc.id || `call_${round}`,
+                  toolName: tc.name,
+                  content: JSON.stringify(toolResult),
+                });
+                continue;
+              }
+            }
+
             toolResult = await runSandboxFs(act, args.path || '', args.content);
             const summary = act === 'list'
               ? `共 ${toolResult.items.length} 项：${toolResult.items.slice(0, 12).map((x) => x.name).join(', ')}`
@@ -929,7 +1205,14 @@
                 : act === 'write'
                   ? `已写入 ${toolResult.bytes} 字节 → ${toolResult.path}`
                   : `已删除 ${toolResult.path}`;
-            assistantMsg.auditCards.push({ name: tc.name, path: args.path || '.', ok: true, summary });
+            assistantMsg.auditCards.push({
+              name: tc.name,
+              path: args.path || '.',
+              ok: true,
+              summary,
+              backupId: toolResult.backupId || '',
+              restored: false,
+            });
             // 若写入了 HTML/SVG，直接加载到右侧预览
             if (act === 'write' && /\.(html?|svg)$/i.test(args.path || '')) {
               const lang = /\.svg$/i.test(args.path) ? 'svg' : 'html';
@@ -1088,6 +1371,22 @@
     if (delBtn) {
       const p = delBtn.dataset.sbDel;
       try {
+        let oldContent = '';
+        try {
+          const prev = await runSandboxFs('read', p);
+          oldContent = prev.content ?? '';
+        } catch {
+          oldContent = '';
+        }
+        const approved = await requestFsApproval({
+          action: 'delete',
+          path: p,
+          oldContent,
+          newContent: '',
+          exists: true,
+          sourceLabel: '手动操作 · 沙箱文件管理',
+        });
+        if (!approved) return;
         await runSandboxFs('delete', p);
         showToast(`已删除 ${p}`);
         refreshSandboxBrowser(state.sandboxSubPath);
@@ -1167,6 +1466,13 @@
     btn.addEventListener('click', () => switchPreviewTab(btn.dataset.previewTab));
   });
 
+  $('st-preview-network')?.addEventListener('change', (e) => {
+    if (state.previewCode.trim()) {
+      loadPreview(state.previewCode, state.previewLang, { switchTab: false });
+    }
+    showToast(e.target.checked ? '已开启联网预览' : '已恢复默认断网安全 CSP');
+  });
+
   $('btn-preview-run').addEventListener('click', () => {
     const code = $('code-editor').value;
     const lang = /^<svg[\s>]/i.test(code.trim()) ? 'svg' : state.previewLang;
@@ -1205,6 +1511,33 @@
   });
 
   $('chat-messages').addEventListener('click', async (e) => {
+    const restoreBtn = e.target.closest('[data-sb-restore-id]');
+    if (restoreBtn) {
+      const backupId = restoreBtn.dataset.sbRestoreId;
+      const targetPath = restoreBtn.dataset.sbRestorePath || '';
+      if (!backupId || restoreBtn.disabled) return;
+      restoreBtn.disabled = true;
+      restoreBtn.textContent = '恢复中...';
+      try {
+        await runSandboxFs('restore', targetPath, undefined, backupId);
+        // 同步更新消息状态，避免重绘时按钮复位
+        for (const msg of state.messages) {
+          if (!Array.isArray(msg.auditCards)) continue;
+          for (const card of msg.auditCards) {
+            if (card.backupId === backupId) card.restored = true;
+          }
+        }
+        restoreBtn.textContent = '✓ 已恢复';
+        restoreBtn.classList.add('is-restored');
+        showToast(`已撤销并恢复：${targetPath}`);
+        refreshSandboxBrowser(state.sandboxSubPath);
+      } catch (err) {
+        restoreBtn.disabled = false;
+        restoreBtn.textContent = '↺ 撤销恢复';
+        showToast(err.message, 'err');
+      }
+      return;
+    }
     const delMsg = e.target.closest('[data-del-msg]');
     if (delMsg) {
       deleteMessageById(delMsg.dataset.delMsg);

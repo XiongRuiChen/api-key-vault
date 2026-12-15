@@ -5,11 +5,33 @@ const ALGORITHM = 'aes-256-gcm';
 const KEY_LENGTH = 32;
 const SALT_LENGTH = 16;
 const IV_LENGTH = 12;
+const AAD_VERSION = 2;
+const MAX_SCRYPT_MEM = 256 * 1024 * 1024;
 
 // 新建与改密默认使用更强的 scrypt 成本参数（64 MiB 内存成本，兼顾安全与本地解锁流畅度）
 export const DEFAULT_SCRYPT_PARAMS = Object.freeze({ N: 65536, r: 8, p: 1 });
 // 兼容旧版本未记录 kdfParams 时的默认参数
 const LEGACY_SCRYPT_PARAMS = Object.freeze({ N: 16384, r: 8, p: 1 });
+
+/**
+ * 构造确定性的 AES-256-GCM 附加认证数据（AAD），绑定加密算法与 KDF 参数防篡改
+ * @param {unknown} kdfParams
+ * @returns {Buffer}
+ */
+function buildAad(kdfParams) {
+  const N = kdfParams && typeof kdfParams === 'object' ? Number(kdfParams.N) : NaN;
+  const r = kdfParams && typeof kdfParams === 'object' ? Number(kdfParams.r) : NaN;
+  const p = kdfParams && typeof kdfParams === 'object' ? Number(kdfParams.p) : NaN;
+  return Buffer.from(
+    JSON.stringify({
+      v: AAD_VERSION,
+      cipher: ALGORITHM,
+      kdf: 'scrypt',
+      kdfParams: { N, r, p },
+    }),
+    'utf8'
+  );
+}
 
 /**
  * 校验并规范化信封中记录的 scrypt 参数，兼容旧库同时防止异常参数导致 DoS
@@ -23,10 +45,12 @@ export function resolveScryptParams(raw) {
   const N = Number(raw.N);
   const r = Number(raw.r);
   const p = Number(raw.p);
-  const isPowerOfTwo = Number.isInteger(N) && N >= 16384 && N <= 1048576 && (N & (N - 1)) === 0;
-  const validR = Number.isInteger(r) && r >= 1 && r <= 32;
-  const validP = Number.isInteger(p) && p >= 1 && p <= 16;
-  if (!isPowerOfTwo || !validR || !validP) {
+  const isPowerOfTwo = Number.isInteger(N) && N >= 16384 && N <= 131072 && (N & (N - 1)) === 0;
+  const validR = Number.isInteger(r) && r >= 1 && r <= 16;
+  const validP = Number.isInteger(p) && p >= 1 && p <= 4;
+  // 严格限制 scrypt 估算内存总量不超过 256 MiB
+  const estimatedMem = 128 * N * r;
+  if (!isPowerOfTwo || !validR || !validP || estimatedMem > MAX_SCRYPT_MEM) {
     return { ...LEGACY_SCRYPT_PARAMS };
   }
   return { N, r, p };
@@ -41,8 +65,8 @@ export function resolveScryptParams(raw) {
  */
 export function deriveKey(password, salt, params = DEFAULT_SCRYPT_PARAMS) {
   const safeParams = resolveScryptParams(params);
-  // Node.js scrypt 默认 maxmem 仅 32 MiB，N>=32768 时需显式放宽内存上限
-  const maxmem = Math.max(128 * 1024 * 1024, 256 * safeParams.N * safeParams.r);
+  // Node.js scrypt 默认 maxmem 仅 32 MiB，按需放宽但严格封顶在 256 MiB
+  const maxmem = Math.min(MAX_SCRYPT_MEM, Math.max(128 * 1024 * 1024, 256 * safeParams.N * safeParams.r));
   return crypto.scryptSync(password, salt, KEY_LENGTH, {
     N: safeParams.N,
     r: safeParams.r,
@@ -63,12 +87,14 @@ export function encryptWithKey(payload, key, salt, kdfParams = DEFAULT_SCRYPT_PA
   const safeParams = resolveScryptParams(kdfParams);
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
+  cipher.setAAD(buildAad(safeParams));
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
   return {
     version: 1,
+    aadVersion: AAD_VERSION,
     cipher: ALGORITHM,
     kdf: 'scrypt',
     kdfParams: { N: safeParams.N, r: safeParams.r, p: safeParams.p },
@@ -114,6 +140,10 @@ export function decryptWithPassword(envelope, password) {
 
   const key = deriveKey(password, salt, kdfParams);
   const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
+  // v2 信封使用 AAD 保护 kdfParams（按原始解析数值构造，篡改即触发 AuthTag 校验失败）；旧版无 aadVersion 保持向后兼容
+  if (envelope.aadVersion === AAD_VERSION) {
+    decipher.setAAD(buildAad(envelope.kdfParams));
+  }
   decipher.setAuthTag(authTag);
 
   try {

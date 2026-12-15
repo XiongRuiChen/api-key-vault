@@ -11,9 +11,74 @@ const IS_WIN = process.platform === 'win32';
 const MAX_READ_BYTES = 256 * 1024;
 const MAX_WRITE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 160;
-const IGNORED_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', '.next']);
+const BACKUP_DIR_NAME = '.akv-backups';
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', '.next', BACKUP_DIR_NAME]);
+
+const SENSITIVE_FILE_ERROR = '安全限制：默认禁止模型访问敏感凭据或密钥文件（如 .env、私钥、证书）';
+const BACKUP_ID_RE = /^[a-zA-Z0-9._-]+\.bak$/;
+
+const SENSITIVE_EXACT_NAMES = new Set([
+  '.env',
+  'id_rsa',
+  'id_ed25519',
+  'vault.enc.json',
+  'credentials.json',
+  'application-prod.yml',
+  'application-prod.yaml',
+  'application-prod.properties',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+]);
+const SENSITIVE_EXTENSIONS_RE = /\.(pem|key|p12|pfx|jks|kdbx|crt)$/i;
+const SENSITIVE_CREDENTIALS_JSON_RE = /credentials.*\.json$/i;
+const SENSITIVE_SECRET_DATA_RE = /secret.*\.(json|ya?ml)$/i;
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+
+/**
+ * 判断单个路径分量是否命中敏感凭据/密钥文件黑名单（大小写不敏感）
+ * @param {string} segment
+ * @returns {boolean}
+ */
+function isSensitiveSegment(segment) {
+  const lower = String(segment || '').trim().toLowerCase();
+  if (!lower) return false;
+  if (SENSITIVE_EXACT_NAMES.has(lower)) return true;
+  if (lower.startsWith('.env.')) return true;
+  if (lower.startsWith('id_rsa.')) return true;
+  if (lower.startsWith('id_ed25519.')) return true;
+  if (lower.startsWith('id_ecdsa')) return true;
+  if (SENSITIVE_EXTENSIONS_RE.test(lower)) return true;
+  if (SENSITIVE_CREDENTIALS_JSON_RE.test(lower)) return true;
+  if (SENSITIVE_SECRET_DATA_RE.test(lower)) return true;
+  return false;
+}
+
+/**
+ * 判断规范化相对路径（含任意父目录分量与文件名）是否命中敏感文件黑名单
+ * @param {string} relNormalized
+ * @returns {boolean}
+ */
+function isSensitiveFilePath(relNormalized) {
+  const normalized = String(relNormalized || '').replace(/\\/g, '/');
+  if (!normalized) return false;
+  const segments = normalized.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (isSensitiveSegment(seg)) return true;
+  }
+  return false;
+}
+
+/**
+ * 若路径命中敏感文件黑名单则直接拒绝
+ * @param {string} relNormalized
+ */
+function assertNotSensitivePath(relNormalized) {
+  if (isSensitiveFilePath(relNormalized)) {
+    throw new Error(SENSITIVE_FILE_ERROR);
+  }
+}
 
 /**
  * 安全调用 lstatSync：不存在返回 null，不跟随符号链接（避免 existsSync 漏检悬空链接）
@@ -223,12 +288,13 @@ function ensureSafeDirectory(rootReal, targetDir) {
 }
 
 /**
- * 基于文件句柄安全读取文件内容（使用 O_NOFOLLOW + BigInt dev/ino 一致性校验，防 TOCTOU）
+ * 基于文件句柄安全读取原始字节（使用 O_NOFOLLOW + BigInt dev/ino 一致性校验，防 TOCTOU）
  * @param {string} rootReal
  * @param {string} absPath
- * @returns {{ content: string, size: number }}
+ * @param {number} maxBytes
+ * @returns {{ buffer: Buffer, size: number }}
  */
-function safeReadFileByHandle(rootReal, absPath) {
+function safeReadBufferByHandle(rootReal, absPath, maxBytes) {
   assertNoSymlinkComponents(rootReal, absPath);
   const preLstat = tryLstatSync(absPath, { bigint: true });
   if (!preLstat) {
@@ -260,8 +326,8 @@ function safeReadFileByHandle(rootReal, absPath) {
       throw new Error('拒绝访问：检测到并发文件替换，已中止读取');
     }
     const fileSize = Number(fstat.size);
-    if (!Number.isSafeInteger(fileSize) || fileSize > MAX_READ_BYTES) {
-      throw new Error(`文件过大（${Math.round(fileSize / 1024)} KB），单次最多读取 256 KB`);
+    if (!Number.isSafeInteger(fileSize) || fileSize > maxBytes) {
+      throw new Error(`文件过大（${Math.round(fileSize / 1024)} KB），单次最多读取 ${Math.round(maxBytes / 1024)} KB`);
     }
     const buf = Buffer.alloc(fileSize);
     let offset = 0;
@@ -271,7 +337,7 @@ function safeReadFileByHandle(rootReal, absPath) {
       offset += bytesRead;
     }
     return {
-      content: buf.subarray(0, offset).toString('utf8'),
+      buffer: buf.subarray(0, offset),
       size: offset,
     };
   } finally {
@@ -280,12 +346,26 @@ function safeReadFileByHandle(rootReal, absPath) {
 }
 
 /**
- * 基于逐段安全建目录 + 独占临时文件句柄 + 原子替换写入文件（防 TOCTOU 符号链接覆盖）
+ * 基于文件句柄安全读取 UTF-8 文本内容
  * @param {string} rootReal
  * @param {string} absPath
- * @param {string} content
+ * @returns {{ content: string, size: number }}
  */
-function safeWriteFileByHandle(rootReal, absPath, content) {
+function safeReadFileByHandle(rootReal, absPath) {
+  const { buffer, size } = safeReadBufferByHandle(rootReal, absPath, MAX_READ_BYTES);
+  return {
+    content: buffer.toString('utf8'),
+    size,
+  };
+}
+
+/**
+ * 基于逐段安全建目录 + 独占临时文件句柄 + 原子替换写入原始字节（防 TOCTOU 符号链接覆盖）
+ * @param {string} rootReal
+ * @param {string} absPath
+ * @param {Buffer} data
+ */
+function safeWriteBufferByHandle(rootReal, absPath, data) {
   const realDir = ensureSafeDirectory(rootReal, path.dirname(absPath));
   const finalTarget = path.join(realDir, path.basename(absPath));
 
@@ -307,7 +387,6 @@ function safeWriteFileByHandle(rootReal, absPath, content) {
   let writeFailed = false;
   try {
     fd = fs.openSync(tmpPath, flags, 0o600);
-    const data = Buffer.from(content, 'utf8');
     let written = 0;
     while (written < data.length) {
       written += fs.writeSync(fd, data, written, data.length - written);
@@ -342,8 +421,37 @@ function safeWriteFileByHandle(rootReal, absPath, content) {
 }
 
 /**
+ * 基于逐段安全建目录 + 独占临时文件句柄 + 原子替换写入 UTF-8 文本文件
+ * @param {string} rootReal
+ * @param {string} absPath
+ * @param {string} content
+ */
+function safeWriteFileByHandle(rootReal, absPath, content) {
+  safeWriteBufferByHandle(rootReal, absPath, Buffer.from(content, 'utf8'));
+}
+
+/**
+ * 在覆盖或删除已有普通文件前，将其当前内容安全备份至 <rootReal>/.akv-backups/
+ * @param {string} rootReal
+ * @param {string} absPath
+ * @returns {string} 备份文件名（backupId）
+ */
+function createFileBackup(rootReal, absPath) {
+  const { buffer } = safeReadBufferByHandle(rootReal, absPath, MAX_WRITE_BYTES);
+  const rawBase = path.basename(absPath);
+  const safeBase = rawBase
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .slice(0, 64) || 'file';
+  const backupId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBase}.bak`;
+  const backupAbsPath = path.join(rootReal, BACKUP_DIR_NAME, backupId);
+  safeWriteBufferByHandle(rootReal, backupAbsPath, buffer);
+  return backupId;
+}
+
+/**
  * 执行受控沙箱文件操作
- * @param {{ rootDir: string, action: 'list'|'read'|'write'|'delete', path?: string, content?: string }} payload
+ * @param {{ rootDir: string, action: 'list'|'read'|'write'|'delete'|'restore', path?: string, content?: string, backupId?: string }} payload
  */
 export function executeSandboxFs(payload) {
   const rootReal = resolveSandboxRoot(payload?.rootDir);
@@ -357,11 +465,17 @@ export function executeSandboxFs(payload) {
     }
     const dirents = fs.readdirSync(absPath, { withFileTypes: true });
     const items = [];
+    let truncated = false;
     for (const d of dirents) {
       if (d.isSymbolicLink()) continue;
       if (d.isDirectory() && IGNORED_DIRS.has(d.name)) continue;
-      if (items.length >= MAX_LIST_ENTRIES) break;
       const full = path.join(absPath, d.name);
+      const itemRelPath = path.relative(rootReal, full).replace(/\\/g, '/');
+      if (isSensitiveFilePath(itemRelPath)) continue;
+      if (items.length >= MAX_LIST_ENTRIES) {
+        truncated = true;
+        break;
+      }
       let size = 0;
       let mtime = '';
       try {
@@ -374,7 +488,7 @@ export function executeSandboxFs(payload) {
       }
       items.push({
         name: d.name,
-        relPath: path.relative(rootReal, full).replace(/\\/g, '/'),
+        relPath: itemRelPath,
         isDir: d.isDirectory(),
         size,
         mtime,
@@ -390,14 +504,18 @@ export function executeSandboxFs(payload) {
       rootDir: rootReal,
       path: relNormalized,
       items,
-      truncated: dirents.length > items.length,
+      truncated,
     };
   }
 
   if (action === 'read') {
     const targetPath = String(payload?.path || '').trim();
     if (!targetPath) throw new Error('请提供要读取的文件路径');
-    const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: true });
+    const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: false });
+    assertNotSensitivePath(relNormalized);
+    if (!tryLstatSync(absPath)) {
+      throw new Error(`文件或目录不存在: ${targetPath}`);
+    }
     const { content, size } = safeReadFileByHandle(rootReal, absPath);
     return {
       ok: true,
@@ -420,26 +538,45 @@ export function executeSandboxFs(payload) {
     if (absPath === rootReal) {
       throw new Error('不能覆盖沙箱根目录本身');
     }
+    assertNotSensitivePath(relNormalized);
+
+    let backupId = null;
+    let hadPrevious = false;
+    const existingLstat = tryLstatSync(absPath);
+    if (existingLstat) {
+      if (existingLstat.isSymbolicLink()) {
+        throw new Error('拒绝访问：禁止覆写符号链接');
+      }
+      if (!existingLstat.isFile()) {
+        throw new Error('拒绝访问：目标不是普通文件');
+      }
+      backupId = createFileBackup(rootReal, absPath);
+      hadPrevious = true;
+    }
+
     safeWriteFileByHandle(rootReal, absPath, content);
     return {
       ok: true,
       action: 'write',
       path: relNormalized,
       bytes: byteLen,
+      hadPrevious,
+      ...(backupId ? { backupId } : {}),
     };
   }
 
   if (action === 'delete') {
     const targetPath = String(payload?.path || '').trim();
     if (!targetPath) throw new Error('请提供要删除的文件路径');
-    const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: true });
+    const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: false });
     if (absPath === rootReal) {
       throw new Error('不能删除沙箱根目录');
     }
+    assertNotSensitivePath(relNormalized);
     assertNoSymlinkComponents(rootReal, absPath);
     const stat = tryLstatSync(absPath);
     if (!stat) {
-      throw new Error('文件不存在');
+      throw new Error(`文件或目录不存在: ${targetPath}`);
     }
     if (stat.isSymbolicLink()) {
       throw new Error('拒绝访问：禁止删除符号链接');
@@ -447,11 +584,40 @@ export function executeSandboxFs(payload) {
     if (!stat.isFile()) {
       throw new Error('安全限制：仅允许删除单个文件，不支持删除目录');
     }
+    const backupId = createFileBackup(rootReal, absPath);
     fs.unlinkSync(absPath);
     return {
       ok: true,
       action: 'delete',
       path: relNormalized,
+      hadPrevious: true,
+      backupId,
+    };
+  }
+
+  if (action === 'restore') {
+    const targetPath = String(payload?.path || '').trim();
+    if (!targetPath) throw new Error('请提供要恢复的文件路径');
+    const backupId = String(payload?.backupId || '').trim();
+    if (!backupId || !BACKUP_ID_RE.test(backupId) || backupId.includes('..')) {
+      throw new Error('拒绝访问：无效的备份标识 backupId');
+    }
+    const { absPath, relNormalized } = resolveSafeTarget(rootReal, targetPath, { mustExist: false });
+    if (absPath === rootReal) {
+      throw new Error('不能覆盖沙箱根目录本身');
+    }
+    assertNotSensitivePath(relNormalized);
+
+    const backupRel = `${BACKUP_DIR_NAME}/${backupId}`;
+    const { absPath: backupAbsPath } = resolveSafeTarget(rootReal, backupRel, { mustExist: true });
+    const { buffer, size } = safeReadBufferByHandle(rootReal, backupAbsPath, MAX_WRITE_BYTES);
+    safeWriteBufferByHandle(rootReal, absPath, buffer);
+    return {
+      ok: true,
+      action: 'restore',
+      path: relNormalized,
+      backupId,
+      bytes: size,
     };
   }
 

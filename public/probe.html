@@ -202,6 +202,11 @@
           <button type="button" class="preview-tab" data-preview-tab="files"><span class="tab-num">03</span>沙箱文件</button>
         </div>
         <div class="preview-actions">
+          <label class="switch studio-switch-sm preview-net-switch" title="默认启用严格断网 CSP，禁止预览页面加载外部脚本、图片或发起网络请求；仅在信任预览代码时开启">
+            <input id="st-preview-network" type="checkbox" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span>联网预览</span>
+          </label>
           <span id="preview-lang-badge" class="badge">HTML</span>
           <button type="button" id="btn-preview-run" class="icon-btn" title="运行 / 刷新预览"><svg class="ic"><use href="#i-refresh"/></svg></button>
           <button type="button" id="btn-preview-copy" class="icon-btn" title="复制当前源码"><svg class="ic"><use href="#i-copy"/></svg></button>
@@ -241,6 +246,32 @@
       </div>
     </aside>
   </main>
+
+  <!-- 沙箱文件写入 / 删除人工审批弹窗 -->
+  <div id="fs-approve-modal" class="fs-approve-mask hidden" role="dialog" aria-modal="true" aria-labelledby="fs-approve-title">
+    <div class="glass fs-approve-card">
+      <div class="fs-approve-head">
+        <div class="fs-approve-title-row">
+          <span id="fs-approve-badge" class="fs-op-badge">覆盖文件</span>
+          <h3 id="fs-approve-title">确认沙箱文件变更</h3>
+        </div>
+        <div id="fs-approve-provider" class="fs-approve-provider"></div>
+      </div>
+      <div class="fs-approve-meta">
+        <span class="fs-approve-meta-label">目标路径</span>
+        <code id="fs-approve-path" class="mono fs-approve-path"></code>
+        <span id="fs-approve-stats" class="mono fs-approve-stats"></span>
+      </div>
+      <div id="fs-approve-diff" class="fs-approve-diff mono"></div>
+      <div class="fs-approve-foot">
+        <span class="fs-approve-hint">按 Esc 或点击拒绝可取消此次操作</span>
+        <div class="fs-approve-btns">
+          <button type="button" id="btn-fs-reject" class="btn btn-sm btn-glass">拒绝</button>
+          <button type="button" id="btn-fs-approve" class="btn btn-sm btn-primary">批准执行</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast-container" class="toast-container"></div>
   <script src="/probe.js"></script>
