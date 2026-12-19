@@ -3154,7 +3154,7 @@
 
       // 1. 拉取待审批密文信封
       const pendingRes = await api('/api/lan-drop/sync/pending');
-      const pending = pendingRes?.envelope ? pendingRes : (pendingRes?.sync || pendingRes?.pending || pendingRes);
+      const pending = pendingRes?.pendingSync || (pendingRes?.envelope ? pendingRes : (pendingRes?.sync || pendingRes?.pending || null));
       if (!pending || !pending.id || !pending.envelope) {
         throw new Error('同步请求已过期或不存在');
       }

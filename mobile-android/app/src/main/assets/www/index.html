@@ -178,8 +178,8 @@
 
           <form id="lan-connect-form" autocomplete="off">
             <div class="field">
-              <label for="lan-url-input">桌面端局域网地址</label>
-              <input id="lan-url-input" type="url" placeholder="http://192.168.1.100:54321" inputmode="url" required>
+              <label for="lan-url-input">桌面端局域网地址（免填 http://）</label>
+              <input id="lan-url-input" type="text" class="mono" placeholder="192.168.1.175:7265" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required>
             </div>
             <div class="field">
               <label for="lan-pin-input">6 位动态 PIN 码</label>
@@ -527,6 +527,20 @@
   <div id="clipboard-pill" class="clipboard-pill hidden" role="status" aria-live="polite">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
     <span id="clipboard-pill-text" class="mono">剪贴板将在 30s 后自动清空</span>
+  </div>
+
+  <!-- 自定义静奢底部下拉选择抽屉（替代原生 Android select） -->
+  <div id="picker-sheet-modal" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="picker-sheet-title">
+    <div class="glass sheet-card picker-sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3 id="picker-sheet-title">请选择</h3>
+        <button id="btn-picker-close" type="button" class="icon-btn" aria-label="关闭">
+          <svg class="ic"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div id="picker-sheet-list" class="picker-sheet-list" role="listbox"></div>
+    </div>
   </div>
 
   <!-- 轻提示容器 -->

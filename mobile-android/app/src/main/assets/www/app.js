@@ -51,12 +51,30 @@
     }
   };
 
-  // 原生扫码完成回调
+  // 原生扫码完成回调（兼容原生 JSON 包装 { ok, data, error } 与纯文本）
   window.__onNativeQrResult = function (text) {
     if (!pendingQrResolver) return;
     var resolve = pendingQrResolver;
     pendingQrResolver = null;
-    resolve(typeof text === 'string' ? text : '');
+    if (typeof text !== 'string') {
+      resolve('');
+      return;
+    }
+    var trimmed = text.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        var parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && ('ok' in parsed)) {
+          if (parsed.ok && typeof parsed.data === 'string') {
+            resolve(parsed.data);
+          } else {
+            resolve('');
+          }
+          return;
+        }
+      } catch (_) {}
+    }
+    resolve(trimmed);
   };
 
   // 原生生物识别结果回调
@@ -72,12 +90,26 @@
     }
   };
 
-  // 原生文件导入结果回调
+  // 原生文件导入结果回调（兼容原生 JSON 包装 { ok, filename, data, error } 与纯文本）
   window.__onNativeFileImport = function (contentStr) {
     if (!pendingFileImportResolver) return;
     var resolve = pendingFileImportResolver;
     pendingFileImportResolver = null;
-    resolve(typeof contentStr === 'string' ? contentStr : '');
+    if (typeof contentStr !== 'string') {
+      resolve('');
+      return;
+    }
+    var trimmed = contentStr.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        var parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && ('ok' in parsed) && ('data' in parsed)) {
+          resolve(parsed.ok && typeof parsed.data === 'string' ? parsed.data : '');
+          return;
+        }
+      } catch (_) {}
+    }
+    resolve(contentStr);
   };
 
   // ==================== 原生桥接封装（带浏览器降级） ====================
@@ -1497,16 +1529,24 @@
   function parseQrPayload(rawText) {
     var text = String(rawText || '').trim();
     if (!text) return null;
-    // 尝试 JSON 格式
+    // 尝试 JSON 格式（兼容 { url, pin } 与原生包装 { ok, data }）
     if (text.startsWith('{')) {
       try {
         var obj = JSON.parse(text);
-        if (obj.url) return { url: String(obj.url).replace(/\/+$/, ''), pin: String(obj.pin || '') };
+        if (obj && typeof obj.data === 'string' && obj.data.trim()) {
+          return parseQrPayload(obj.data);
+        }
+        if (obj && obj.url) {
+          return { url: String(obj.url).replace(/\/+$/, ''), pin: String(obj.pin || '') };
+        }
       } catch (_) {}
     }
+    // 兼容不含协议前缀的 192.168.x.x:port/#pin=123456
+    var normalized = /^https?:\/\//i.test(text) ? text : ('http://' + text);
     // 解析 http://192.168.x.x:port/#pin=123456 或 ?pin=123456
     try {
-      var u = new URL(text);
+      var u = new URL(normalized);
+      if (!u.hostname) return null;
       var pin = u.searchParams.get('pin') || '';
       if (!pin && u.hash) {
         var m = u.hash.match(/pin=([0-9A-Za-z_-]{4,16})/i);
@@ -1538,14 +1578,42 @@
 
   async function connectLan(rawUrl, rawPin) {
     dom.lanConnectError.classList.add('hidden');
-    var baseUrl = String(rawUrl || '').trim().replace(/\/+$/, '');
+    var inputUrl = String(rawUrl || '').trim();
     var pin = String(rawPin || '').trim();
+    // 支持直接粘贴带 #pin= 的完整地址，自动提取地址与 PIN
+    var parsedPaste = parseQrPayload(inputUrl);
+    var baseUrl = (parsedPaste && parsedPaste.url ? parsedPaste.url : inputUrl).replace(/\/+$/, '');
+    if (!pin && parsedPaste && parsedPaste.pin) {
+      pin = parsedPaste.pin;
+      dom.lanPinInput.value = pin;
+    }
+    if (!baseUrl) {
+      dom.lanConnectError.textContent = '请输入桌面端局域网地址，例如 192.168.1.175:7265';
+      dom.lanConnectError.classList.remove('hidden');
+      return;
+    }
     if (!/^https?:\/\//i.test(baseUrl)) baseUrl = 'http://' + baseUrl;
+    try {
+      var checkU = new URL(baseUrl);
+      if (!checkU.port) {
+        dom.lanConnectError.textContent = '请在 IP 后附上桌面端显示的端口，例如 ' + checkU.hostname + ':7265';
+        dom.lanConnectError.classList.remove('hidden');
+        return;
+      }
+      baseUrl = checkU.origin;
+    } catch (_) {
+      dom.lanConnectError.textContent = '地址格式无效，请输入如 192.168.1.175:7265';
+      dom.lanConnectError.classList.remove('hidden');
+      return;
+    }
     if (!pin) {
       dom.lanConnectError.textContent = '请输入 6 位动态 PIN 码';
       dom.lanConnectError.classList.remove('hidden');
       return;
     }
+
+    // 记忆最近使用的局域网地址（去掉 http:// 方便阅读）
+    try { localStorage.setItem('akv_mobile_last_lan_url', baseUrl.replace(/^http:\/\//i, '')); } catch (_) {}
 
     dom.btnLanConnect.disabled = true;
     dom.btnLanConnect.textContent = '正在建立加密通道...';
@@ -2343,10 +2411,145 @@
     dom.btnSettingsLock.addEventListener('click', function () { lockVault('已手动锁定保险库'); });
   }
 
+  // ==================== 静奢自定义底部选择器（替代原生 Android select） ====================
+  var activePickerSelect = null;
+  var activePickerTrigger = null;
+
+  function syncCustomSelectLabel(selectEl) {
+    if (!selectEl || !selectEl._customTrigger) return;
+    var labelEl = selectEl._customTrigger.querySelector('.m-select-label');
+    if (!labelEl) return;
+    var opt = selectEl.options[selectEl.selectedIndex];
+    labelEl.textContent = opt ? opt.textContent : '请选择';
+  }
+
+  function closeMobilePicker() {
+    var modal = document.getElementById('picker-sheet-modal');
+    if (modal) modal.classList.add('hidden');
+    if (activePickerTrigger) activePickerTrigger.classList.remove('is-open');
+    activePickerSelect = null;
+    activePickerTrigger = null;
+  }
+
+  function openMobilePicker(selectEl, triggerBtn) {
+    var modal = document.getElementById('picker-sheet-modal');
+    var listEl = document.getElementById('picker-sheet-list');
+    var titleEl = document.getElementById('picker-sheet-title');
+    if (!modal || !listEl) return;
+
+    activePickerSelect = selectEl;
+    activePickerTrigger = triggerBtn;
+    triggerBtn.classList.add('is-open');
+
+    // 从关联 label 提取抽屉标题
+    var labelNode = selectEl.id ? document.querySelector('label[for="' + selectEl.id + '"]') : null;
+    if (titleEl) {
+      titleEl.textContent = labelNode ? labelNode.textContent.trim() : '请选择';
+    }
+
+    var opts = Array.from(selectEl.options || []);
+    listEl.innerHTML = opts.map(function (opt, idx) {
+      var selected = idx === selectEl.selectedIndex;
+      return '<button type="button" class="picker-opt' + (selected ? ' is-selected' : '') + '" data-opt-idx="' + idx + '" role="option" aria-selected="' + (selected ? 'true' : 'false') + '">' +
+        '<span>' + escapeHtml(opt.textContent || '') + '</span>' +
+        '<svg class="picker-opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
+        '</button>';
+    }).join('');
+
+    modal.classList.remove('hidden');
+  }
+
+  function enhanceMobileSelects() {
+    var selects = document.querySelectorAll('select');
+    selects.forEach(function (sel) {
+      if (sel._customTrigger) {
+        syncCustomSelectLabel(sel);
+        return;
+      }
+      var wrap = document.createElement('div');
+      wrap.className = 'm-select-wrap';
+      sel.parentNode.insertBefore(wrap, sel);
+      wrap.appendChild(sel);
+      sel.classList.add('m-select-native');
+      sel.tabIndex = -1;
+      sel.setAttribute('aria-hidden', 'true');
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'm-select-trigger';
+      btn.innerHTML = '<span class="m-select-label"></span>' +
+        '<svg class="m-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+      wrap.appendChild(btn);
+      sel._customTrigger = btn;
+
+      btn.addEventListener('click', function () {
+        if (sel.disabled) return;
+        openMobilePicker(sel, btn);
+      });
+
+      sel.addEventListener('change', function () {
+        syncCustomSelectLabel(sel);
+      });
+
+      // 拦截代码赋值 sel.value 时自动同步自定义按钮文字
+      var valueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+      if (valueDesc && valueDesc.set && valueDesc.get) {
+        Object.defineProperty(sel, 'value', {
+          configurable: true,
+          get: function () { return valueDesc.get.call(sel); },
+          set: function (v) {
+            valueDesc.set.call(sel, v);
+            syncCustomSelectLabel(sel);
+          },
+        });
+      }
+
+      // 自动监听动态填充的 option 变化，保持按钮文本实时同步
+      var observer = new MutationObserver(function () {
+        syncCustomSelectLabel(sel);
+      });
+      observer.observe(sel, { childList: true, subtree: true, attributes: true });
+      syncCustomSelectLabel(sel);
+    });
+
+    // 绑定一次底部选择抽屉事件
+    var modal = document.getElementById('picker-sheet-modal');
+    var closeBtn = document.getElementById('btn-picker-close');
+    var listEl = document.getElementById('picker-sheet-list');
+    if (modal && !modal._bound) {
+      modal._bound = true;
+      modal.addEventListener('click', function (e) {
+        if (e.target === modal) closeMobilePicker();
+      });
+      if (closeBtn) closeBtn.addEventListener('click', closeMobilePicker);
+      if (listEl) {
+        listEl.addEventListener('click', function (e) {
+          var optBtn = e.target.closest('[data-opt-idx]');
+          if (!optBtn || !activePickerSelect) return;
+          var idx = Number(optBtn.getAttribute('data-opt-idx'));
+          if (idx >= 0 && idx < activePickerSelect.options.length) {
+            activePickerSelect.selectedIndex = idx;
+            syncCustomSelectLabel(activePickerSelect);
+            activePickerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          closeMobilePicker();
+        });
+      }
+    }
+  }
+
   // ==================== 启动入口 ====================
   function init() {
     applyTheme(state.theme, false);
     bindEvents();
+    enhanceMobileSelects();
+    // 回填上次记住的局域网地址
+    try {
+      var savedLan = localStorage.getItem('akv_mobile_last_lan_url');
+      if (savedLan && dom.lanUrlInput && !dom.lanUrlInput.value) {
+        dom.lanUrlInput.value = savedLan;
+      }
+    } catch (_) {}
     initAutoLockWatcher();
     refreshAuthView();
   }
