@@ -585,7 +585,8 @@
     probeKeySelect: document.getElementById('probe-key-select'),
     probeProtocolSelect: document.getElementById('probe-protocol-select'),
     probeModelInput: document.getElementById('probe-model-input'),
-    probeModelDatalist: document.getElementById('probe-model-datalist'),
+    btnProbeModelPicker: document.getElementById('btn-probe-model-picker'),
+    btnProbeFetchModels: document.getElementById('btn-probe-fetch-models'),
     probePromptInput: document.getElementById('probe-prompt-input'),
     btnProbeSend: document.getElementById('btn-probe-send'),
     probeResultCard: document.getElementById('probe-result-card'),
@@ -630,7 +631,7 @@
     entryBaseUrl: document.getElementById('entry-baseurl'),
     entryProvider: document.getElementById('entry-provider'),
     entryGroup: document.getElementById('entry-group'),
-    entryGroupDatalist: document.getElementById('entry-group-datalist'),
+    btnEntryGroupPicker: document.getElementById('btn-entry-group-picker'),
     entryKeysEditor: document.getElementById('entry-keys-editor'),
     btnAddKeyRow: document.getElementById('btn-add-key-row'),
     entryTags: document.getElementById('entry-tags'),
@@ -1465,8 +1466,6 @@
   }
 
   function openEntryModal(entry, prefill) {
-    var groups = getAllGroups().filter(function (g) { return g !== '全部'; });
-    dom.entryGroupDatalist.innerHTML = groups.map(function (g) { return '<option value="' + esc(g) + '"></option>'; }).join('');
     dom.entryKeysEditor.innerHTML = '';
 
     if (entry) {
@@ -2124,12 +2123,16 @@
   }
 
   // ==================== Tab 3: 迷你探针 ====================
+  var currentProbeModels = [];
+
   function populateProbeSelectors(preselectEntryId, preselectKeyId) {
     var entries = state.vault.entries || [];
     if (entries.length === 0) {
       dom.probeSiteSelect.innerHTML = '<option value="">请先在保险库添加站点</option>';
       dom.probeKeySelect.innerHTML = '<option value="">无可用 Key</option>';
-      dom.probeModelDatalist.innerHTML = '';
+      currentProbeModels = [];
+      syncCustomSelectLabel(dom.probeSiteSelect);
+      syncCustomSelectLabel(dom.probeKeySelect);
       return;
     }
 
@@ -2139,6 +2142,7 @@
     dom.probeSiteSelect.innerHTML = entries.map(function (e) {
       return '<option value="' + esc(e.id) + '"' + (e.id === currentSiteId ? ' selected' : '') + '>' + esc(e.name) + '</option>';
     }).join('');
+    syncCustomSelectLabel(dom.probeSiteSelect);
 
     syncProbeSiteDetails(currentSiteId, preselectKeyId);
   }
@@ -2151,19 +2155,76 @@
       var sel = preselectKeyId && k.id === preselectKeyId ? ' selected' : '';
       return '<option value="' + esc(k.key) + '"' + sel + '>' + esc(k.label) + ' (' + esc(maskKey(k.key)) + ')</option>';
     }).join('');
+    syncCustomSelectLabel(dom.probeKeySelect);
 
     var proto = resolveProtocol(entry.providerType);
     dom.probeProtocolSelect.value = proto;
+    syncCustomSelectLabel(dom.probeProtocolSelect);
 
     var models = entry.models && entry.models.length ? entry.models : (
       proto === 'anthropic' ? ['claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022']
         : (proto === 'gemini' ? ['gemini-2.5-flash', 'gemini-2.5-pro'] : ['gpt-4o-mini', 'gpt-4o', 'deepseek-chat'])
     );
-    dom.probeModelDatalist.innerHTML = models.map(function (m) {
-      return '<option value="' + esc(m) + '"></option>';
-    }).join('');
+    currentProbeModels = models.slice();
     if (!dom.probeModelInput.value.trim() || preselectEntryId) {
       dom.probeModelInput.value = models[0] || '';
+    }
+  }
+
+  // 在探针页直接拉取当前站点的实时模型列表（与桌面端 Probe Studio 一致）
+  async function handleProbeFetchModels() {
+    var entry = findEntry(dom.probeSiteSelect.value);
+    if (!entry) {
+      showToast('请先选择一个站点', 'err');
+      return;
+    }
+    var btn = dom.btnProbeFetchModels;
+    if (btn) { btn.disabled = true; btn.textContent = '拉取中...'; }
+    try {
+      var protocol = dom.probeProtocolSelect.value || resolveProtocol(entry.providerType);
+      var urls = buildProtocolUrls(entry.baseUrl, protocol);
+      var apiKey = dom.probeKeySelect.value || entry.apiKey || (entry.keys[0] && entry.keys[0].key) || '';
+      var headers = { Accept: 'application/json' };
+      if (protocol === 'openai' && apiKey) {
+        headers.Authorization = 'Bearer ' + apiKey;
+      } else if (protocol === 'anthropic') {
+        if (apiKey) headers['x-api-key'] = apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+      } else if (protocol === 'gemini' && apiKey) {
+        headers['x-goog-api-key'] = apiKey;
+      }
+
+      var res = await bridge.httpRequest({ url: urls.modelsUrl, method: 'GET', headers: headers, timeoutMs: 15000 });
+      if (!res.ok || !res.body) {
+        throw new Error(res.error || ('HTTP ' + (res.status || 'ERR')));
+      }
+      var parsed = JSON.parse(res.body);
+      var models = [];
+      if (Array.isArray(parsed.data)) {
+        models = parsed.data.map(function (m) { return m.id || m.name; }).filter(Boolean);
+      } else if (Array.isArray(parsed.models)) {
+        models = parsed.models.map(function (m) { return String(m.name || m.id || '').replace(/^models\//, ''); }).filter(Boolean);
+      }
+      models = Array.from(new Set(models)).sort();
+      if (models.length === 0) {
+        throw new Error('接口返回成功但未解析到模型列表');
+      }
+      entry.models = models;
+      currentProbeModels = models.slice();
+      if (!dom.probeModelInput.value.trim()) {
+        dom.probeModelInput.value = models[0];
+      }
+      await persistVault();
+      showToast('已拉取 ' + models.length + ' 个可用模型', 'ok');
+      openCustomPickerSheet('选择测试模型 (' + models.length + ')', models.map(function (m) {
+        return { value: m, label: m };
+      }), dom.probeModelInput.value.trim(), function (val) {
+        dom.probeModelInput.value = val;
+      });
+    } catch (err) {
+      showToast('拉取模型失败：' + (err.message || '未知错误'), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '拉取模型列表'; }
     }
   }
 
@@ -2689,6 +2750,29 @@
     dom.probeSiteSelect.addEventListener('change', function () {
       syncProbeSiteDetails(dom.probeSiteSelect.value);
     });
+    if (dom.btnProbeModelPicker) {
+      dom.btnProbeModelPicker.addEventListener('click', function () {
+        var list = currentProbeModels.length ? currentProbeModels : ['gpt-4o-mini', 'gpt-4o', 'claude-3-7-sonnet-20250219', 'gemini-2.5-flash'];
+        openCustomPickerSheet('选择测试模型 (' + list.length + ')', list.map(function (m) {
+          return { value: m, label: m };
+        }), dom.probeModelInput.value.trim(), function (val) {
+          dom.probeModelInput.value = val;
+        });
+      });
+    }
+    if (dom.btnProbeFetchModels) {
+      dom.btnProbeFetchModels.addEventListener('click', handleProbeFetchModels);
+    }
+    if (dom.btnEntryGroupPicker) {
+      dom.btnEntryGroupPicker.addEventListener('click', function () {
+        var groups = getAllGroups().filter(function (g) { return g !== '全部'; });
+        openCustomPickerSheet('选择分组', groups.map(function (g) {
+          return { value: g, label: g };
+        }), dom.entryGroup.value.trim(), function (val) {
+          dom.entryGroup.value = val;
+        });
+      });
+    }
     document.querySelectorAll('[data-probe-preset]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         dom.probePromptInput.value = btn.getAttribute('data-probe-preset');
@@ -2748,9 +2832,12 @@
     dom.btnSettingsLock.addEventListener('click', function () { lockVault('已手动锁定保险库'); });
   }
 
-  // ==================== 静奢自定义底部选择器（替代原生 Android select） ====================
+  // ==================== 静奢自定义底部选择器（替代原生 Android select 与 datalist） ====================
   var activePickerSelect = null;
   var activePickerTrigger = null;
+  var activePickerOptions = [];
+  var activePickerSelectedValue = '';
+  var activePickerOnChoose = null;
 
   function syncCustomSelectLabel(selectEl) {
     if (!selectEl || !selectEl._customTrigger) return;
@@ -2762,38 +2849,79 @@
 
   function closeMobilePicker() {
     var modal = document.getElementById('picker-sheet-modal');
+    var searchInput = document.getElementById('picker-search-input');
     if (modal) modal.classList.add('hidden');
+    if (searchInput) searchInput.value = '';
     if (activePickerTrigger) activePickerTrigger.classList.remove('is-open');
     activePickerSelect = null;
     activePickerTrigger = null;
+    activePickerOptions = [];
+    activePickerSelectedValue = '';
+    activePickerOnChoose = null;
   }
 
-  function openMobilePicker(selectEl, triggerBtn) {
-    var modal = document.getElementById('picker-sheet-modal');
+  function renderPickerSheetOptions(filterQuery) {
     var listEl = document.getElementById('picker-sheet-list');
-    var titleEl = document.getElementById('picker-sheet-title');
-    if (!modal || !listEl) return;
-
-    activePickerSelect = selectEl;
-    activePickerTrigger = triggerBtn;
-    triggerBtn.classList.add('is-open');
-
-    // 从关联 label 提取抽屉标题
-    var labelNode = selectEl.id ? document.querySelector('label[for="' + selectEl.id + '"]') : null;
-    if (titleEl) {
-      titleEl.textContent = labelNode ? labelNode.textContent.trim() : '请选择';
+    if (!listEl) return;
+    var q = String(filterQuery || '').trim().toLowerCase();
+    var filtered = activePickerOptions.filter(function (item) {
+      if (!q) return true;
+      return String(item.label || '').toLowerCase().indexOf(q) !== -1 ||
+        String(item.value || '').toLowerCase().indexOf(q) !== -1;
+    });
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="key-masked" style="text-align:center;padding:18px 0;">无匹配选项</div>';
+      return;
     }
-
-    var opts = Array.from(selectEl.options || []);
-    listEl.innerHTML = opts.map(function (opt, idx) {
-      var selected = idx === selectEl.selectedIndex;
-      return '<button type="button" class="picker-opt' + (selected ? ' is-selected' : '') + '" data-opt-idx="' + idx + '" role="option" aria-selected="' + (selected ? 'true' : 'false') + '">' +
-        '<span>' + esc(opt.textContent || '') + '</span>' +
+    listEl.innerHTML = filtered.map(function (item) {
+      var selected = item.value === activePickerSelectedValue;
+      return '<button type="button" class="picker-opt' + (selected ? ' is-selected' : '') + '" data-opt-idx="' + item.idx + '" role="option" aria-selected="' + (selected ? 'true' : 'false') + '">' +
+        '<span>' + esc(item.label || '') + '</span>' +
         '<svg class="picker-opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
         '</button>';
     }).join('');
+  }
 
+  function openCustomPickerSheet(title, items, currentValue, onChoose, triggerBtn) {
+    var modal = document.getElementById('picker-sheet-modal');
+    var titleEl = document.getElementById('picker-sheet-title');
+    var searchWrap = document.getElementById('picker-search-wrap');
+    var searchInput = document.getElementById('picker-search-input');
+    if (!modal) return;
+
+    activePickerSelect = null;
+    activePickerTrigger = triggerBtn || null;
+    if (activePickerTrigger) activePickerTrigger.classList.add('is-open');
+    activePickerOptions = (items || []).map(function (it, idx) {
+      return { idx: idx, value: String(it.value != null ? it.value : ''), label: String(it.label != null ? it.label : '') };
+    });
+    activePickerSelectedValue = String(currentValue != null ? currentValue : '');
+    activePickerOnChoose = onChoose;
+
+    if (titleEl) titleEl.textContent = title || '请选择';
+    if (searchWrap && searchInput) {
+      searchInput.value = '';
+      searchWrap.classList.toggle('hidden', activePickerOptions.length < 6);
+    }
+    renderPickerSheetOptions('');
     modal.classList.remove('hidden');
+  }
+
+  function openMobilePicker(selectEl, triggerBtn) {
+    var labelNode = selectEl.id ? document.querySelector('label[for="' + selectEl.id + '"]') : null;
+    var title = labelNode ? labelNode.textContent.trim() : '请选择';
+    var opts = Array.from(selectEl.options || []).map(function (opt) {
+      return { value: opt.value, label: opt.textContent || '' };
+    });
+    var curVal = selectEl.options[selectEl.selectedIndex] ? selectEl.options[selectEl.selectedIndex].value : '';
+    openCustomPickerSheet(title, opts, curVal, function (val, idx) {
+      if (idx >= 0 && idx < selectEl.options.length) {
+        selectEl.selectedIndex = idx;
+        syncCustomSelectLabel(selectEl);
+        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }, triggerBtn);
+    activePickerSelect = selectEl;
   }
 
   function enhanceMobileSelects() {
@@ -2853,23 +2981,29 @@
     var modal = document.getElementById('picker-sheet-modal');
     var closeBtn = document.getElementById('btn-picker-close');
     var listEl = document.getElementById('picker-sheet-list');
+    var searchInput = document.getElementById('picker-search-input');
     if (modal && !modal._bound) {
       modal._bound = true;
       modal.addEventListener('click', function (e) {
         if (e.target === modal) closeMobilePicker();
       });
       if (closeBtn) closeBtn.addEventListener('click', closeMobilePicker);
+      if (searchInput) {
+        searchInput.addEventListener('input', function () {
+          renderPickerSheetOptions(searchInput.value);
+        });
+      }
       if (listEl) {
         listEl.addEventListener('click', function (e) {
           var optBtn = e.target.closest('[data-opt-idx]');
-          if (!optBtn || !activePickerSelect) return;
+          if (!optBtn) return;
           var idx = Number(optBtn.getAttribute('data-opt-idx'));
-          if (idx >= 0 && idx < activePickerSelect.options.length) {
-            activePickerSelect.selectedIndex = idx;
-            syncCustomSelectLabel(activePickerSelect);
-            activePickerSelect.dispatchEvent(new Event('change', { bubbles: true }));
-          }
+          var chosen = activePickerOptions[idx];
+          var cb = activePickerOnChoose;
           closeMobilePicker();
+          if (chosen && typeof cb === 'function') {
+            cb(chosen.value, chosen.idx);
+          }
         });
       }
     }

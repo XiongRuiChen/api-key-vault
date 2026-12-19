@@ -295,9 +295,16 @@
             </div>
 
             <div class="field">
-              <label for="probe-model-input">测试模型</label>
-              <input id="probe-model-input" type="text" list="probe-model-datalist" placeholder="例如 gpt-4o-mini / claude-3-7-sonnet / gemini-2.5-flash" required>
-              <datalist id="probe-model-datalist"></datalist>
+              <div class="field-label-row">
+                <label for="probe-model-input">测试模型</label>
+                <button type="button" id="btn-probe-fetch-models" class="btn btn-sm btn-ghost">拉取模型列表</button>
+              </div>
+              <div class="input-with-action">
+                <input id="probe-model-input" type="text" placeholder="选择或手填模型 ID，如 gpt-4o-mini" autocomplete="off" spellcheck="false" required>
+                <button type="button" id="btn-probe-model-picker" class="icon-btn-inline" aria-label="展开模型列表" title="展开模型列表">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+              </div>
             </div>
 
             <div class="field">
@@ -478,8 +485,12 @@
           </div>
           <div class="field">
             <label for="entry-group">分组</label>
-            <input id="entry-group" type="text" list="entry-group-datalist" placeholder="主力">
-            <datalist id="entry-group-datalist"></datalist>
+            <div class="input-with-action">
+              <input id="entry-group" type="text" placeholder="主力" autocomplete="off">
+              <button type="button" id="btn-entry-group-picker" class="icon-btn-inline" aria-label="选择已有分组" title="选择已有分组">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -597,15 +608,16 @@
     <span id="clipboard-pill-text" class="mono">剪贴板将在 30s 后自动清空</span>
   </div>
 
-  <!-- 自定义静奢底部下拉选择抽屉（替代原生 Android select） -->
-  <div id="picker-sheet-modal" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="picker-sheet-title">
-    <div class="glass sheet-card picker-sheet-card">
-      <div class="sheet-handle"></div>
-      <div class="sheet-head">
+  <!-- 自定义静奢底部下拉选择抽屉（替代原生 Android select 与 datalist） -->
+  <div id="picker-sheet-modal" class="sheet-backdrop picker-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="picker-sheet-title">
+    <div class="sheet-dialog picker-sheet-card">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
         <h3 id="picker-sheet-title">请选择</h3>
-        <button id="btn-picker-close" type="button" class="icon-btn" aria-label="关闭">
-          <svg class="ic"><use href="#i-close"/></svg>
-        </button>
+        <button id="btn-picker-close" type="button" class="icon-btn" aria-label="关闭">&times;</button>
+      </div>
+      <div id="picker-search-wrap" class="picker-search-wrap hidden">
+        <input id="picker-search-input" type="search" placeholder="搜索过滤选项..." autocomplete="off">
       </div>
       <div id="picker-sheet-list" class="picker-sheet-list" role="listbox"></div>
     </div>
