@@ -45,6 +45,11 @@
     clearTimeout(entry.timer);
     try {
       var parsed = typeof resJsonStr === 'string' ? JSON.parse(resJsonStr) : resJsonStr;
+      if (parsed && typeof parsed === 'object') {
+        var ms = parsed.latencyMs != null ? parsed.latencyMs : (parsed.durationMs != null ? parsed.durationMs : 0);
+        parsed.latencyMs = Number(ms) || 0;
+        parsed.durationMs = parsed.latencyMs;
+      }
       entry.resolve(parsed || { ok: false, status: 0, latencyMs: 0, headers: {}, body: '', error: '空响应' });
     } catch (err) {
       entry.resolve({ ok: false, status: 0, latencyMs: 0, headers: {}, body: '', error: '解析原生响应失败: ' + err.message });

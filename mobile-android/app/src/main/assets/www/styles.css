@@ -1490,6 +1490,16 @@ textarea:focus {
   align-items: stretch;
 }
 
+.setting-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-row .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .setting-label {
   font-size: 14px;
   font-weight: 600;
