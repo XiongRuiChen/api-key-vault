@@ -185,8 +185,9 @@ if (-not ((Test-Path $wvCore) -and (Test-Path $wvWinForms) -and (Test-Path $wvLo
     $tmpExtract = Join-Path $env:TEMP "webview2_extract_$ver"
     try {
         Invoke-WebRequest -UseBasicParsing -Uri $nupkgUrl -OutFile $tmpZip -TimeoutSec 30
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
         if (Test-Path $tmpExtract) { Remove-Item $tmpExtract -Recurse -Force }
-        Expand-Archive -Path $tmpZip -DestinationPath $tmpExtract -Force
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $tmpExtract)
         $coreSrc = Get-ChildItem -Path (Join-Path $tmpExtract "lib") -Recurse -Filter "Microsoft.Web.WebView2.Core.dll" | Where-Object { $_.Directory.Name -like "net4*" } | Select-Object -First 1
         $wfSrc = Get-ChildItem -Path (Join-Path $tmpExtract "lib") -Recurse -Filter "Microsoft.Web.WebView2.WinForms.dll" | Where-Object { $_.Directory.Name -like "net4*" } | Select-Object -First 1
         $loaderSrc = Get-ChildItem -Path (Join-Path $tmpExtract "runtimes\win-x64") -Recurse -Filter "WebView2Loader.dll" | Select-Object -First 1
