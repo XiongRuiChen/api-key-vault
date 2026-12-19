@@ -61,6 +61,7 @@
       <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
       <symbol id="i-density" viewBox="0 0 24 24"><path d="M4 5h16M4 10h16M4 15h16M4 20h16"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><circle cx="12" cy="12" r="2"/></symbol>
     </defs>
   </svg>
 
@@ -74,7 +75,7 @@
   <section id="auth-screen" class="auth-screen">
     <div class="auth-watermark" aria-hidden="true">V A U L T</div>
     <div class="auth-topbar">
-      <div class="auth-brand-mark">API KEY VAULT · v0.1.4</div>
+      <div class="auth-brand-mark">API KEY VAULT · v0.1.5</div>
       <div id="auth-theme-switcher" class="theme-switcher" aria-label="切换主题">
         <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="静奢暗金 · Atelier"></button>
         <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="暖象牙 · Ivory"></button>
@@ -168,6 +169,9 @@
             <button type="button" class="theme-swatch sw-aurora" data-theme-val="aurora" title="静奢深青 · Abyss"></button>
           </div>
         </div>
+        <button type="button" id="btn-lan-drop" class="nav-item">
+          <svg class="ic"><use href="#i-radio"/></svg><span class="nav-label">局域网密传</span><span id="lan-drop-dot" class="lan-dot hidden" title="局域网密传运行中"></span>
+        </button>
         <button type="button" id="btn-merge-sites" class="nav-item">
           <svg class="ic"><use href="#i-layers"/></svg><span class="nav-label">按同站合并 Key</span>
         </button>
@@ -753,6 +757,100 @@
     </div>
   </div>
 
+  <!-- 弹窗：局域网密传 (LAN Drop) -->
+  <div id="lan-drop-modal" class="modal-backdrop hidden">
+    <div class="modal modal-xl lan-drop-modal" role="dialog" aria-modal="true" aria-label="局域网隐私密传">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h2>局域网密传 · LAN Drop</h2>
+          <p class="modal-sub">浏览器端 AES-256-GCM 端到端加密 · 阅后即焚 · 纯内存不落盘 · 保险库上锁自动停服</p>
+        </div>
+        <div class="lan-header-acts">
+          <span id="lan-status-badge" class="lan-badge">未开启</span>
+          <button type="button" class="icon-btn" data-close-modal="lan-drop-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+      </div>
+
+      <div class="lan-drop-grid">
+        <aside class="lan-side-panel">
+          <div class="lan-ctrl-group">
+            <button type="button" id="btn-lan-toggle" class="btn btn-primary btn-block">开启局域网密传</button>
+          </div>
+
+          <div id="lan-running-controls" class="lan-running-controls hidden">
+            <div id="lan-sync-card" class="lan-sync-card hidden" role="region" aria-live="polite" aria-label="手机端同步请求">
+              <div class="lan-sync-head">
+                <span class="lan-sync-dot" aria-hidden="true"></span>
+                <span class="lan-sync-title">手机端请求双向加密同步</span>
+              </div>
+              <div id="lan-sync-device" class="lan-sync-device mono">未知移动设备</div>
+              <div class="lan-sync-pw-wrap">
+                <input type="password" id="lan-sync-password" class="lan-sync-pw-input" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="输入电脑端主密码以授权写入合并" />
+                <div id="lan-sync-pw-err" class="lan-sync-pw-err hidden" role="alert"></div>
+              </div>
+              <div class="lan-sync-actions">
+                <button type="button" id="btn-lan-sync-approve" class="btn btn-xs btn-primary">验密并双向合并</button>
+                <button type="button" id="btn-lan-sync-reject" class="btn btn-xs btn-glass">拒绝</button>
+              </div>
+            </div>
+
+            <button type="button" id="btn-lan-sync-push" class="btn btn-glass btn-block" title="将当前电脑端保险库加密推送到已连接的手机端">
+              向手机推送加密同步快照
+            </button>
+
+            <div class="lan-field">
+              <label for="lan-ip-select">局域网网卡 IP</label>
+              <select id="lan-ip-select" class="lan-native-select"></select>
+            </div>
+
+            <div class="lan-pin-card">
+              <div class="lan-pin-head">
+                <span>6 位配对口令</span>
+                <button type="button" id="btn-lan-rotate" class="btn btn-xs btn-glass" title="刷新配对码并清空现有会话">换一个</button>
+              </div>
+              <div id="lan-pin-code" class="lan-pin-code mono">------</div>
+            </div>
+
+            <div class="lan-qr-card">
+              <div id="lan-qr-box" class="lan-qr-box" aria-label="手机扫码直连二维码"></div>
+              <label class="lan-check-row">
+                <input type="checkbox" id="lan-qr-with-pin" checked />
+                <span>二维码附带 #pin（扫码自动解锁，# 片段不发往服务端）</span>
+              </label>
+              <div class="lan-url-row">
+                <input type="text" id="lan-url-input" class="mono lan-url-input" readonly />
+                <button type="button" id="btn-lan-copy-url" class="btn btn-xs btn-glass">复制</button>
+              </div>
+            </div>
+
+            <div class="lan-meta-stats">
+              <span id="lan-client-stat">在线设备: 0</span>
+              <button type="button" id="btn-lan-clear" class="btn btn-xs btn-glass">清空暂存</button>
+            </div>
+          </div>
+
+          <div class="lan-security-note">
+            <strong>安全边界说明</strong>
+            <ul>
+              <li>独立临时端口，仅暴露密传页，绝不访问主保险库接口。</li>
+              <li>所有文本与附件均在浏览器本地 AES-256-GCM 加密后传输。</li>
+              <li>收到的 API Key 可在右侧直接点击「一键存入保险库」。</li>
+            </ul>
+          </div>
+        </aside>
+
+        <section class="lan-stage-panel">
+          <div id="lan-idle-placeholder" class="lan-idle-placeholder">
+            <div class="lan-idle-icon"><svg class="ic"><use href="#i-radio"/></svg></div>
+            <h3>手机 / 局域网电脑安全互传 API Key</h3>
+            <p>默认完全关闭零端口监听。点击左侧「开启局域网密传」后，用手机扫码即可端到端加密传输 API Key、配置片段、图片或小文件（最大 5 MB）。</p>
+          </div>
+          <iframe id="lan-drop-iframe" class="lan-drop-iframe hidden" title="局域网密传收发面板"></iframe>
+        </section>
+      </div>
+    </div>
+  </div>
+
   <!-- 命令面板（Ctrl+K） -->
   <div id="palette-modal" class="modal-backdrop palette-backdrop hidden">
     <div class="palette-panel" role="dialog" aria-modal="true" aria-label="快速命令与搜索">
@@ -773,6 +871,8 @@
   </div>
 
   <div id="toast-container" class="toast-container"></div>
+  <script src="/qrcode-lite.js"></script>
+  <script src="/lan-crypto.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

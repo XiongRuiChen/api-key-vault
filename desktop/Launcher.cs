@@ -16,8 +16,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("API Key Vault")]
 [assembly: AssemblyDescription("本地加密的 AI 中转站与 API Key 管理工具")]
 [assembly: AssemblyProduct("API Key Vault")]
-[assembly: AssemblyVersion("0.1.4.0")]
-[assembly: AssemblyFileVersion("0.1.4.0")]
+[assembly: AssemblyVersion("0.1.5.0")]
+[assembly: AssemblyFileVersion("0.1.5.0")]
 
 namespace ApiKeyVault
 {

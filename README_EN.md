@@ -91,10 +91,10 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 - **Node.js 20+** (zero npm dependencies—no `npm install` needed!)
 - Windows native desktop `.exe`: Windows 10/11 (uses built-in WebView2 Runtime; `.NET Framework 4.x` `csc.exe` is only needed if building from source)
 
-### Option 1: Download Portable Windows Release (Recommended)
-1. Download the latest `APIKeyVault-v0.1.4-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) and extract it anywhere.
-2. Double-click **`APIKeyVault.exe`** and set a strong master password (12+ character random password or passphrase recommended) on first launch!
-3. Right-click its system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
+### Option 1: Download Portable Windows / Android Releases (Recommended)
+1. **Windows Desktop**: Download the latest `APIKeyVault-v0.1.5-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest), extract it anywhere, and double-click **`APIKeyVault.exe`**.
+2. **Android Mobile App**: Download `APIKeyVault-v0.1.5-android.apk` from the same Release page for hardware Keystore biometric unlock, LAN QR-code bidirectional encrypted vault sync, E2E LAN file/key drop, and 100% `vault.enc.json` compatibility with Desktop.
+3. Right-click the Windows system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
 > Upgrading: keep your existing `data/` folder and overwrite the remaining files; legacy vaults automatically upgrade their `scrypt` parameters to `N=65536` on next unlock.
 
 ### Option 2: Run from Source (Windows / macOS / Linux)

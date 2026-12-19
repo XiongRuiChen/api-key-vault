@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#140e0c">
+  <meta name="color-scheme" content="dark light">
+  <title>API Key Vault · 移动保险库</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- 氛围渐变光晕与微噪点背景 -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="noise-layer"></div>
+  </div>
+
+  <!-- =========================================================
+       锁屏 / 首次初始化视图
+       ========================================================= -->
+  <section id="auth-view" class="auth-view">
+    <div class="auth-container">
+      <div class="auth-brand">
+        <div class="brand-crest" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="14" width="20" height="13" rx="2.5"></rect>
+            <path d="M10 14V10a6 6 0 0 1 12 0v4"></path>
+            <circle cx="16" cy="20.5" r="1.8" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </div>
+        <h1 class="brand-title">API Key Vault</h1>
+        <p id="auth-subtitle" class="brand-subtitle">本地 AES-256-GCM 端到端加密保险库</p>
+      </div>
+
+      <!-- 首次创建保险库表单 -->
+      <form id="setup-form" class="glass-panel auth-card hidden" autocomplete="off">
+        <div class="card-eyebrow">首次启用 · 设定主密码</div>
+        <div class="field">
+          <label for="setup-password">主密码（至少 8 位）</label>
+          <div class="input-with-action">
+            <input id="setup-password" type="password" minlength="8" placeholder="输入高强度主密码" autocomplete="new-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="setup-password" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="strength-wrap" aria-live="polite">
+            <div class="strength-bars" id="setup-strength-bars">
+              <span></span><span></span><span></span><span></span>
+            </div>
+            <span id="setup-strength-label" class="strength-label">请输入至少 8 位字符</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="setup-password-confirm">确认主密码</label>
+          <div class="input-with-action">
+            <input id="setup-password-confirm" type="password" minlength="8" placeholder="再次输入主密码" autocomplete="new-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="setup-password-confirm" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="setup-error" class="form-error hidden" role="alert"></div>
+
+        <button type="submit" id="btn-setup-submit" class="btn btn-primary btn-block">创建加密保险库</button>
+
+        <div class="auth-divider"><span>或从桌面端迁移</span></div>
+
+        <button type="button" id="btn-setup-import" class="btn btn-ghost btn-block">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          导入桌面 vault.enc.json
+        </button>
+      </form>
+
+      <!-- 解锁保险库表单 -->
+      <form id="unlock-form" class="glass-panel auth-card hidden" autocomplete="off">
+        <div class="card-eyebrow">保险库已锁定</div>
+        <div class="field">
+          <label for="unlock-password">主密码</label>
+          <div class="input-with-action">
+            <input id="unlock-password" type="password" placeholder="输入主密码解锁" autocomplete="current-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="unlock-password" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="unlock-error" class="form-error hidden" role="alert"></div>
+
+        <button type="submit" id="btn-unlock-submit" class="btn btn-primary btn-block">解锁保险库</button>
+
+        <button type="button" id="btn-biometric-unlock" class="btn btn-accent-soft btn-block hidden">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 0 0 8 11a4 4 0 1 1 8 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0 0 15.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 0 0 8 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"/></svg>
+          指纹 / 面容解锁
+        </button>
+
+        <div class="auth-footer-links">
+          <button type="button" id="btn-unlock-import" class="link-btn">导入桌面 vault.enc.json</button>
+        </div>
+      </form>
+
+      <div class="auth-meta-note">零云端上传 · 5 分钟无操作自动锁定</div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       主应用外壳（4 标签底部导航）
+       ========================================================= -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- 顶部栏 -->
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <span class="top-bar-eyebrow">API KEY VAULT</span>
+        <h2 id="top-bar-title" class="top-bar-title">保险库</h2>
+      </div>
+      <div class="top-bar-right">
+        <span id="vault-count-pill" class="meta-pill mono">0 站点</span>
+        <button type="button" id="btn-top-lock" class="icon-btn" aria-label="立即锁定保险库" title="立即锁定">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 主内容滚动视口 -->
+    <main class="tab-viewport">
+      <!-- ==================== Tab 1: 保险库 ==================== -->
+      <section id="tab-vault" class="tab-panel is-active" role="tabpanel">
+        <div class="vault-sticky-controls">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="vault-search" type="search" placeholder="搜索站点、域名、标签、模型或 Key 备注..." autocomplete="off">
+            <button type="button" id="btn-search-clear" class="search-clear hidden" aria-label="清除搜索">&times;</button>
+          </div>
+          <div id="group-filter-bar" class="group-pills" role="tablist" aria-label="分组筛选"></div>
+        </div>
+
+        <div id="vault-list" class="site-list"></div>
+
+        <div id="vault-empty" class="empty-state hidden">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          </div>
+          <p class="empty-title">暂无匹配的 API 站点</p>
+          <p class="empty-desc">点击右下角 + 添加新中转站，或前往「同步密传」扫码同步桌面端数据。</p>
+        </div>
+
+        <!-- 悬浮新增按钮 -->
+        <button type="button" id="btn-fab-add" class="fab-btn" aria-label="新增中转站或 API Key">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+      </section>
+
+      <!-- ==================== Tab 2: 同步与密传 ==================== -->
+      <section id="tab-sync" class="tab-panel" role="tabpanel">
+        <!-- 未配对视图 -->
+        <div id="lan-pair-card" class="glass-panel section-card">
+          <div class="card-header-row">
+            <div>
+              <div class="card-eyebrow">LAN E2E · AES-256-GCM</div>
+              <h3 class="card-title">配对桌面端保险库</h3>
+            </div>
+            <span class="status-badge is-idle">未连接</span>
+          </div>
+          <p class="card-desc">在同一局域网内扫码或输入桌面端地址与 6 位 PIN 码，建立端到端加密通道。</p>
+
+          <button type="button" id="btn-scan-qr" class="btn btn-primary btn-block">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="3" height="3"/><rect x="14" y="7" width="3" height="3"/><rect x="7" y="14" width="3" height="3"/><path d="M14 14h3v3h-3z"/></svg>
+            扫描桌面二维码
+          </button>
+
+          <div class="auth-divider"><span>或手动输入连接信息</span></div>
+
+          <form id="lan-connect-form" autocomplete="off">
+            <div class="field">
+              <label for="lan-url-input">桌面端局域网地址（免填 http://）</label>
+              <input id="lan-url-input" type="text" class="mono" placeholder="192.168.1.175:7265" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+            </div>
+            <div class="field">
+              <label for="lan-pin-input">6 位动态 PIN 码</label>
+              <input id="lan-pin-input" type="text" class="mono" placeholder="输入 6 位 PIN" inputmode="numeric" maxlength="16" required>
+            </div>
+            <div id="lan-connect-error" class="form-error hidden" role="alert"></div>
+            <button type="submit" id="btn-lan-connect" class="btn btn-secondary btn-block">建立加密连接</button>
+          </form>
+        </div>
+
+        <!-- 已配对视图 -->
+        <div id="lan-connected-wrap" class="hidden">
+          <div class="glass-panel section-card connected-bar">
+            <div class="connected-info">
+              <span class="pulse-dot"></span>
+              <div class="connected-text">
+                <div class="connected-title">已加密连接桌面端</div>
+                <div id="lan-connected-url" class="connected-url mono">http://192.168.x.x</div>
+              </div>
+            </div>
+            <button type="button" id="btn-lan-disconnect" class="btn btn-sm btn-ghost">断开</button>
+          </div>
+
+          <!-- 双向加密同步卡片 -->
+          <div class="glass-panel section-card">
+            <div class="card-header-row">
+              <div>
+                <div class="card-eyebrow">VAULT SYNC</div>
+                <h3 class="card-title">双向加密同步</h3>
+              </div>
+              <span id="sync-status-badge" class="status-badge is-ok">就绪</span>
+            </div>
+            <p class="card-desc">将手机端站点与分组经 AES-256-GCM 加密提交至桌面端，桌面端点击批准后自动合并并回写手机保险库。</p>
+
+            <div id="desktop-push-box" class="sync-progress hidden">
+              <div class="sync-progress-text">
+                <div id="desktop-push-title">收到电脑端加密同步推送</div>
+                <div id="desktop-push-sub" class="mono">共 0 个站点</div>
+              </div>
+              <button type="button" id="btn-accept-desktop-push" class="btn btn-sm btn-primary">接收合并</button>
+            </div>
+
+            <div id="sync-progress-box" class="sync-progress hidden">
+              <div class="spinner"></div>
+              <div class="sync-progress-text">
+                <div id="sync-progress-title">正在等待桌面端点击批准...</div>
+                <div id="sync-progress-sub" class="mono">提案 ID: --</div>
+              </div>
+              <button type="button" id="btn-sync-cancel" class="btn btn-sm btn-ghost">取消</button>
+            </div>
+
+            <button type="button" id="btn-start-sync" class="btn btn-primary btn-block">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              一键双向加密同步
+            </button>
+          </div>
+
+          <!-- 局域网密传（LAN Drop） -->
+          <div class="glass-panel section-card">
+            <div class="card-header-row">
+              <div>
+                <div class="card-eyebrow">LAN DROP</div>
+                <h3 class="card-title">端到端密传消息</h3>
+              </div>
+              <button type="button" id="btn-lan-refresh" class="btn btn-sm btn-ghost">刷新</button>
+            </div>
+
+            <form id="lan-send-form" class="lan-composer" autocomplete="off">
+              <textarea id="lan-msg-input" rows="3" placeholder="粘贴 API Key、中转站网址或文本，也可附加 JSON/图片/小文件..."></textarea>
+              <div id="lan-attach-preview" class="lan-attach-preview hidden"></div>
+              <div class="composer-options">
+                <button type="button" id="btn-lan-attach" class="btn btn-sm btn-ghost">附件</button>
+                <input id="lan-file-input" type="file" class="hidden">
+                <label class="toggle-chip">
+                  <input id="lan-burn-toggle" type="checkbox" checked>
+                  <span>阅后即焚</span>
+                </label>
+                <select id="lan-ttl-select" class="mini-select" aria-label="消息有效期">
+                  <option value="300">5 分钟</option>
+                  <option value="600" selected>10 分钟</option>
+                  <option value="1800">30 分钟</option>
+                </select>
+                <button type="submit" id="btn-lan-send" class="btn btn-primary btn-sm">加密发送</button>
+              </div>
+            </form>
+
+            <div class="inbox-header">
+              <span>局域网收件箱</span>
+              <span id="lan-inbox-count" class="mono">0 条</span>
+            </div>
+            <div id="lan-inbox-list" class="lan-inbox-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== Tab 3: 迷你探针 ==================== -->
+      <section id="tab-probe" class="tab-panel" role="tabpanel">
+        <div class="glass-panel section-card">
+          <div class="card-eyebrow">MINI PROBE</div>
+          <h3 class="card-title">实时连通与对话探针</h3>
+
+          <form id="probe-form" autocomplete="off">
+            <div class="field">
+              <label for="probe-site-select">选择站点</label>
+              <select id="probe-site-select"></select>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field">
+                <label for="probe-key-select">选择 Key</label>
+                <select id="probe-key-select"></select>
+              </div>
+              <div class="field">
+                <label for="probe-protocol-select">接口协议</label>
+                <select id="probe-protocol-select">
+                  <option value="openai">OpenAI 兼容</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="gemini">Gemini</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <label for="probe-model-input">测试模型</label>
+                <button type="button" id="btn-probe-fetch-models" class="btn btn-sm btn-ghost">拉取模型列表</button>
+              </div>
+              <div class="input-with-action">
+                <input id="probe-model-input" type="text" placeholder="选择或手填模型 ID，如 gpt-4o-mini" autocomplete="off" spellcheck="false" required>
+                <button type="button" id="btn-probe-model-picker" class="icon-btn-inline" aria-label="展开模型列表" title="展开模型列表">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="probe-prompt-input">测试提示词</label>
+              <textarea id="probe-prompt-input" rows="3" placeholder="输入测试内容...">请只回复 "OK" 两个字母，不要输出其他内容。</textarea>
+              <div class="preset-chips">
+                <button type="button" class="chip-btn" data-probe-preset='请只回复 "OK" 两个字母，不要输出其他内容。'>极速 OK</button>
+                <button type="button" class="chip-btn" data-probe-preset="你是什么模型？请用一句话自我介绍。">模型身份</button>
+                <button type="button" class="chip-btn" data-probe-preset="用 3 行以内写出 Python 快速排序。">代码能力</button>
+              </div>
+            </div>
+
+            <button type="submit" id="btn-probe-send" class="btn btn-primary btn-block">发送探测请求</button>
+          </form>
+        </div>
+
+        <!-- 探针结果卡片 -->
+        <div id="probe-result-card" class="glass-panel section-card hidden">
+          <div class="card-header-row">
+            <div class="probe-metrics">
+              <span id="probe-status-badge" class="status-badge">HTTP 200</span>
+              <span id="probe-latency-badge" class="meta-pill mono">0 ms</span>
+            </div>
+            <button type="button" id="btn-probe-copy" class="btn btn-sm btn-ghost">复制回复</button>
+          </div>
+          <div id="probe-tokens-bar" class="probe-tokens mono hidden"></div>
+          <div id="probe-hint-box" class="probe-hint hidden"></div>
+          <pre id="probe-reply-text" class="probe-reply"></pre>
+        </div>
+      </section>
+
+      <!-- ==================== Tab 4: 设置 ==================== -->
+      <section id="tab-settings" class="tab-panel" role="tabpanel">
+        <!-- 主题外观 -->
+        <div class="glass-panel section-card">
+          <div class="card-eyebrow">APPEARANCE</div>
+          <h3 class="card-title">静奢玻璃主题</h3>
+          <div id="theme-swatch-grid" class="theme-grid">
+            <button type="button" class="theme-swatch" data-theme-id="obsidian">
+              <span class="swatch-preview swatch-obsidian"></span>
+              <span class="swatch-name">曜石工坊</span>
+              <span class="swatch-sub">Atelier</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme-id="porcelain">
+              <span class="swatch-preview swatch-porcelain"></span>
+              <span class="swatch-name">象牙釉瓷</span>
+              <span class="swatch-sub">Ivory</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme-id="gpt">
+              <span class="swatch-preview swatch-gpt"></span>
+              <span class="swatch-name">石墨极简</span>
+              <span class="swatch-sub">Graphite</span>
+            </button>
+            <button type="button" class="theme-swatch" data-theme-id="aurora">
+              <span class="swatch-preview swatch-aurora"></span>
+              <span class="swatch-name">极光深渊</span>
+              <span class="swatch-sub">Abyss</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 安全设置 -->
+        <div class="glass-panel section-card">
+          <div class="card-eyebrow">SECURITY</div>
+          <h3 class="card-title">安全与硬件保护</h3>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">指纹 / 面容生物识别解锁</div>
+              <div id="biometric-setting-desc" class="setting-desc">使用 Android 硬件 Keystore 加密保护主密码</div>
+            </div>
+            <label class="switch">
+              <input id="biometric-toggle" type="checkbox">
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row setting-row-col">
+            <div class="setting-info">
+              <div class="setting-label">剪贴板敏感内容自动清空</div>
+              <div class="setting-desc">复制 API Key 后到达设定时长自动擦除剪贴板</div>
+            </div>
+            <div id="clipboard-ttl-group" class="segmented-control" role="radiogroup">
+              <button type="button" class="seg-btn" data-clip-ttl="15">15 秒</button>
+              <button type="button" class="seg-btn is-active" data-clip-ttl="30">30 秒</button>
+              <button type="button" class="seg-btn" data-clip-ttl="60">60 秒</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">保险库主密码</div>
+              <div class="setting-desc">验证当前密码并重新加密本地 vault.enc.json</div>
+            </div>
+            <button type="button" id="btn-change-password" class="btn btn-sm btn-secondary">更改密码</button>
+          </div>
+        </div>
+
+        <!-- 数据备份与锁定 -->
+        <div class="glass-panel section-card">
+          <div class="card-eyebrow">BACKUP &amp; LOCK</div>
+          <h3 class="card-title">桌面兼容加密备份</h3>
+          <p class="card-desc">导出与导入的 <code>vault.enc.json</code> 与桌面版 API Key Vault 100% 互通。</p>
+
+          <div class="action-stack">
+            <button type="button" id="btn-export-vault" class="btn btn-secondary btn-block">导出加密备份 (vault.enc.json)</button>
+            <button type="button" id="btn-import-vault" class="btn btn-ghost btn-block">导入加密备份 (vault.enc.json)</button>
+            <button type="button" id="btn-settings-lock" class="btn btn-danger-soft btn-block">立即锁定保险库</button>
+          </div>
+        </div>
+
+        <!-- 设备信息 -->
+        <div class="glass-panel section-card device-info-card">
+          <div class="device-row"><span>运行环境</span><span id="info-platform" class="mono">--</span></div>
+          <div class="device-row"><span>设备型号</span><span id="info-model" class="mono">--</span></div>
+          <div class="device-row"><span>应用版本</span><span id="info-version" class="mono">--</span></div>
+          <div class="device-row"><span>已存站点 / 密钥</span><span id="info-stats" class="mono">0 / 0</span></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部 4 标签导航栏 -->
+    <nav class="bottom-nav" aria-label="主导航">
+      <button type="button" class="nav-item is-active" data-tab="vault" aria-selected="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>保险库</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="sync" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+        <span>同步密传</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="probe" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>迷你探针</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="settings" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- =========================================================
+       新增 / 编辑中转站底部抽屉模态框
+       ========================================================= -->
+  <div id="entry-modal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="entry-modal-title">
+    <div class="sheet-dialog">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h3 id="entry-modal-title">新增中转站</h3>
+        <button type="button" id="btn-close-entry-modal" class="icon-btn" aria-label="关闭">&times;</button>
+      </div>
+      <form id="entry-form" class="sheet-body" autocomplete="off">
+        <input type="hidden" id="entry-id">
+
+        <div class="field">
+          <label for="entry-name">站点名称 *</label>
+          <input id="entry-name" type="text" placeholder="例如：主力 New-API 中转" required>
+        </div>
+
+        <div class="field">
+          <label for="entry-baseurl">API Base URL *</label>
+          <input id="entry-baseurl" type="url" placeholder="https://api.example.com/v1" inputmode="url" required>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="entry-provider">接口类型</label>
+            <select id="entry-provider">
+              <option value="new-api">New-API / One-API</option>
+              <option value="openai">OpenAI 兼容</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="custom">自定义</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="entry-group">分组</label>
+            <div class="input-with-action">
+              <input id="entry-group" type="text" placeholder="主力" autocomplete="off">
+              <button type="button" id="btn-entry-group-picker" class="icon-btn-inline" aria-label="选择已有分组" title="选择已有分组">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <label>API Keys *</label>
+            <button type="button" id="btn-add-key-row" class="btn btn-sm btn-ghost">+ 添加 Key</button>
+          </div>
+          <div id="entry-keys-editor" class="keys-editor"></div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="entry-tags">标签（逗号分隔）</label>
+            <input id="entry-tags" type="text" placeholder="高稳, Claude, 低价">
+          </div>
+          <div class="field">
+            <label for="entry-siteurl">官网 / 控制台地址</label>
+            <input id="entry-siteurl" type="url" placeholder="https://panel.example.com" inputmode="url">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="entry-notes">备注</label>
+          <textarea id="entry-notes" rows="2" placeholder="倍率、限流或到期说明..."></textarea>
+        </div>
+
+        <label class="toggle-chip">
+          <input id="entry-pinned" type="checkbox">
+          <span>置顶显示此站点</span>
+        </label>
+
+        <div class="sheet-actions">
+          <button type="button" id="btn-cancel-entry" class="btn btn-ghost">取消</button>
+          <button type="submit" id="btn-save-entry" class="btn btn-primary">保存站点</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       更改保险库主密码底部抽屉模态框
+       ========================================================= -->
+  <div id="change-password-modal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cp-modal-title">
+    <div class="sheet-dialog">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h3 id="cp-modal-title">更改保险库主密码</h3>
+        <button type="button" id="btn-close-cp-modal" class="icon-btn" aria-label="关闭">&times;</button>
+      </div>
+      <form id="change-password-form" class="sheet-body" autocomplete="off">
+        <div class="field">
+          <label for="cp-current">当前主密码 *</label>
+          <div class="input-with-action">
+            <input id="cp-current" type="password" placeholder="输入当前主密码以验证身份" autocomplete="current-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="cp-current" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cp-new">新主密码（至少 8 位）*</label>
+          <div class="input-with-action">
+            <input id="cp-new" type="password" minlength="8" placeholder="输入新的高强度主密码" autocomplete="new-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="cp-new" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="strength-wrap" aria-live="polite">
+            <div class="strength-bars" id="cp-strength-bars">
+              <span></span><span></span><span></span><span></span>
+            </div>
+            <span id="cp-strength-label" class="strength-label">请输入至少 8 位字符</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cp-confirm">确认新主密码 *</label>
+          <div class="input-with-action">
+            <input id="cp-confirm" type="password" minlength="8" placeholder="再次输入新主密码" autocomplete="new-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="cp-confirm" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="cp-error" class="form-error hidden" role="alert"></div>
+
+        <div class="sheet-actions">
+          <button type="button" id="btn-cp-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" id="btn-cp-submit" class="btn btn-primary">确认更改密码</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       通用确认对话框
+       ========================================================= -->
+  <div id="confirm-modal" class="dialog-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-panel dialog-card">
+      <h3 id="confirm-title" class="dialog-title">确认操作</h3>
+      <p id="confirm-message" class="dialog-message"></p>
+      <div class="dialog-actions">
+        <button type="button" id="btn-confirm-cancel" class="btn btn-ghost">取消</button>
+        <button type="button" id="btn-confirm-ok" class="btn btn-danger">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 剪贴板自动清空倒计时浮窗 -->
+  <div id="clipboard-pill" class="clipboard-pill hidden" role="status" aria-live="polite">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    <span id="clipboard-pill-text" class="mono">剪贴板将在 30s 后自动清空</span>
+  </div>
+
+  <!-- 自定义静奢底部下拉选择抽屉（替代原生 Android select 与 datalist） -->
+  <div id="picker-sheet-modal" class="sheet-backdrop picker-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="picker-sheet-title">
+    <div class="sheet-dialog picker-sheet-card">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h3 id="picker-sheet-title">请选择</h3>
+        <button id="btn-picker-close" type="button" class="icon-btn" aria-label="关闭">&times;</button>
+      </div>
+      <div id="picker-search-wrap" class="picker-search-wrap hidden">
+        <input id="picker-search-input" type="search" placeholder="搜索过滤选项..." autocomplete="off">
+      </div>
+      <div id="picker-sheet-list" class="picker-sheet-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <!-- 轻提示容器 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- 浏览器降级模式文件导入控件 -->
+  <input id="browser-file-input" type="file" accept=".json,application/json" class="hidden">
+
+  <script src="./lan-crypto.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

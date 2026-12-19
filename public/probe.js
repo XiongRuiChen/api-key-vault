@@ -419,6 +419,22 @@
     return parts.join(' · ');
   }
 
+  function renderMsgMetaHtml(msg) {
+    const meta = msg?.meta || {};
+    const base = esc(formatMsgMeta(meta));
+    let badge = '';
+    const fr = String(meta.finishReason || '');
+    const isThinkingExhausted = Boolean(meta.truncated) && !String(msg?.content || '').trim() && Boolean(String(msg?.reasoning || '').trim());
+    if (isThinkingExhausted) {
+      badge = `<span class="meta-badge-warn" title="思考过程已耗尽本次 max_tokens 额度，正文未能输出。建议调高 max_tokens 或将思考强度调低后重试">⚠ 思考阶段耗尽额度 (${esc(fr || 'length')})</span>`;
+    } else if (meta.truncated) {
+      badge = `<span class="meta-badge-warn" title="模型输出达到 max_tokens 上限被截断，可点击右侧「继续生成」续写">⚠ 达到输出上限 (${esc(fr || 'length')})</span>`;
+    } else if (fr && !['stop', 'end_turn', 'STOP', 'tool_calls', 'tool_use'].includes(fr)) {
+      badge = `<span class="meta-badge-warn">结束原因: ${esc(fr)}</span>`;
+    }
+    return [base, badge].filter(Boolean).join(' ');
+  }
+
   const deliveredFilesStore = new Map();
 
   function formatByteSize(bytes) {
@@ -558,15 +574,15 @@
       }
 
       // 3. 元信息行原地更新
-      const metaStr = formatMsgMeta(msg.meta);
+      const metaHtml = renderMsgMetaHtml(msg);
       let metaEl = row.querySelector('.msg-meta');
-      if (metaStr) {
+      if (metaHtml) {
         if (!metaEl) {
           metaEl = document.createElement('div');
           metaEl.className = 'msg-meta';
           row.appendChild(metaEl);
         }
-        metaEl.textContent = metaStr;
+        metaEl.innerHTML = metaHtml;
       }
 
       // 仅当用户在底部附近时平滑跟随滚动
@@ -607,12 +623,12 @@
           </div>`;
         }
 
-        const metaStr = formatMsgMeta(m.meta);
+        const metaHtml = renderMsgMetaHtml(m);
         const canContinue = !m.streaming && m === visible[visible.length - 1];
         return `<div class="msg-row is-assistant ${m.streaming ? 'is-streaming' : ''}" ${idAttr}>
           <div class="msg-card">${buildAssistantInnerHtml(m)}</div>
           <div class="msg-meta-row">
-            <div class="msg-meta">${esc(metaStr)}</div>
+            <div class="msg-meta">${metaHtml}</div>
             <div class="msg-meta-acts">
               ${canContinue ? '<button type="button" class="btn btn-xs btn-glass msg-continue-btn" data-continue-gen="1" title="如果回复被截断，点击让模型接着往下写">↻ 继续生成</button>' : ''}
               ${!m.streaming ? `<button type="button" class="btn btn-xs btn-glass msg-del-btn" data-del-msg="${esc(m.id || '')}" title="删除这条回复">✕ 删除</button>` : ''}
@@ -984,6 +1000,7 @@
         model,
         protocol: $('st-protocol').value,
         maxTokens: Number($('st-max-tokens').value) || 16384,
+        reasoningEffort: $('st-reasoning-effort')?.value || '',
         stream: $('st-stream').checked,
         systemPrompt,
         messages: apiMessages,
@@ -1047,6 +1064,8 @@
               ttftMs: data.ttftMs ?? assistantMsg.meta?.ttftMs,
               latencyMs: data.latencyMs,
               usage: data.usage,
+              finishReason: data.finishReason ?? assistantMsg.meta?.finishReason ?? null,
+              truncated: Boolean(data.truncated),
               error: data.ok ? null : (data.hint || data.error),
             };
           }
@@ -1569,7 +1588,20 @@
     }
     const contBtn = e.target.closest('[data-continue-gen]');
     if (contBtn) {
-      sendChat('请从刚才截断的位置继续输出剩余完整内容，不要重复已输出的部分。');
+      const lastAssistant = [...state.messages].reverse().find((m) => m.role === 'assistant');
+      const hasBody = Boolean(String(lastAssistant?.content || '').trim());
+      const hasReasoning = Boolean(String(lastAssistant?.reasoning || '').trim());
+      if (lastAssistant && !hasBody && hasReasoning) {
+        // 死在思考阶段时，多轮历史不含上一轮 reasoning_content，直接续写只会让模型重新思考一遍
+        showToast('上一轮在思考阶段就耗尽了额度（正文为空），直接续写会重头再想一遍；请调高 max_tokens 或将「思考」调为低/中后重发！', 'err');
+        [$('st-max-tokens'), $('st-reasoning-effort')].forEach((el) => {
+          if (!el) return;
+          el.classList.add('studio-param-highlight');
+          setTimeout(() => el.classList.remove('studio-param-highlight'), 2400);
+        });
+        return;
+      }
+      sendChat('请简短思考并直接从刚才截断的最后一个字符继续输出剩余完整内容，不要重复已输出的部分。');
       return;
     }
     const dfPrev = e.target.closest('[data-df-preview]');

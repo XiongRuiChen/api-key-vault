@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ApiKeyVault" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/vault_obsidian</item>
+        <item name="android:statusBarColor">@color/vault_obsidian</item>
+        <item name="android:navigationBarColor">@color/vault_obsidian</item>
+        <item name="colorPrimary">@color/vault_gold_primary</item>
+        <item name="colorPrimaryDark">@color/vault_obsidian</item>
+        <item name="colorAccent">@color/vault_gold_light</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

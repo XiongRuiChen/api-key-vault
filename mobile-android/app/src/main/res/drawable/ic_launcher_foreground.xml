@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 静奢盾形外廓（居中于 66dp 安全区） -->
+    <path
+        android:fillColor="#14161E"
+        android:pathData="M54,25 L75,33.5 L75,53.5 C75,67.5 65.8,77.6 54,82.5 C42.2,77.6 33,67.5 33,53.5 L33,33.5 Z"
+        android:strokeWidth="2.2"
+        android:strokeColor="#D4AF37"
+        android:strokeLineJoin="round" />
+
+    <!-- 内层微距金边 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,29.5 L70.8,36.4 L70.8,53.2 C70.8,64.8 63.3,73.2 54,77.4 C44.7,73.2 37.2,64.8 37.2,53.2 L37.2,36.4 Z"
+        android:strokeWidth="0.8"
+        android:strokeAlpha="0.45"
+        android:strokeColor="#E8CA6B" />
+
+    <!-- 香槟金钥匙主干与钥匙环 -->
+    <path android:pathData="M54,37 C49.03,37 45,41.03 45,46 C45,50.14 47.8,53.63 51.6,54.68 L51.6,69.5 L56.4,69.5 L56.4,65.2 L61.2,65.2 L61.2,61.6 L56.4,61.6 L56.4,58.8 L59.6,58.8 L59.6,55.5 L56.4,55.5 L56.4,54.68 C60.2,53.63 63,50.14 63,46 C63,41.03 58.97,37 54,37 Z M54,49.8 C51.9,49.8 50.2,48.1 50.2,46 C50.2,43.9 51.9,42.2 54,42.2 C56.1,42.2 57.8,43.9 57.8,46 C57.8,48.1 56.1,49.8 54,49.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="63"
+                android:endY="70"
+                android:startX="45"
+                android:startY="37"
+                android:type="linear">
+                <item
+                    android:color="#F1D884"
+                    android:offset="0.0" />
+                <item
+                    android:color="#D4AF37"
+                    android:offset="0.55" />
+                <item
+                    android:color="#A58220"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

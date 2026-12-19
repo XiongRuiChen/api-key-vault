@@ -88,7 +88,13 @@
         <option value="anthropic">Anthropic</option>
         <option value="gemini">Gemini</option>
       </select>
-      <input id="st-max-tokens" class="mono studio-tokens" type="number" min="64" max="65536" value="16384" title="max_tokens（推理模型建议 16384+）" />
+      <input id="st-max-tokens" class="mono studio-tokens" type="number" min="64" max="131072" value="16384" title="max_tokens（推理模型思考链与正文共享额度，建议 16384~65536）" />
+      <select id="st-reasoning-effort" class="studio-select studio-effort-select" title="思考强度（OpenAI/DeepSeek/Gemini 推理模型生效；默认不传）">
+        <option value="">思考: 默认</option>
+        <option value="low">思考: 低</option>
+        <option value="medium">思考: 中</option>
+        <option value="high">思考: 高</option>
+      </select>
     </div>
 
     <div class="studio-actions">
