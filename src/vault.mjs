@@ -1001,17 +1001,21 @@ export class VaultManager {
   }
 
   /**
-   * 无损合并来自远端设备（如局域网同步移动端）的快照数据
+   * 无损合并来自远端设备（如局域网同步移动端）的快照数据，支持远端新增、更新、多 Key 合并与删除墓碑同步
    * @param {object[]} remoteEntries
    * @param {string[]} remoteGroups
+   * @param {Record<string, string>} [remoteDeletedIds]
    */
-  mergeRemoteSnapshot(remoteEntries = [], remoteGroups = []) {
+  mergeRemoteSnapshot(remoteEntries = [], remoteGroups = [], remoteDeletedIds = {}) {
     if (!this.isUnlocked()) {
       throw httpError('保险库未解锁', 401);
     }
 
     const incomingEntries = Array.isArray(remoteEntries) ? remoteEntries : [];
     const incomingGroups = Array.isArray(remoteGroups) ? remoteGroups : [];
+    const incomingDeleted = remoteDeletedIds && typeof remoteDeletedIds === 'object' && !Array.isArray(remoteDeletedIds)
+      ? remoteDeletedIds
+      : {};
 
     // 合并远端分组，去重并保留默认分组与现有分组
     const baseGroups = Array.isArray(this.data.groups) ? this.data.groups : [...DEFAULT_GROUPS];
@@ -1027,7 +1031,27 @@ export class VaultManager {
 
     let added = 0;
     let updated = 0;
+    let deleted = 0;
     let mergedKeys = 0;
+
+    // 先处理远端删除墓碑：若远端删除时间晚于本地条目最后修改时间，则同步删除本地条目
+    const deletedKeys = Object.keys(incomingDeleted);
+    if (deletedKeys.length > 0) {
+      const surviving = [];
+      for (const local of this.data.entries) {
+        const delTsRaw = incomingDeleted[local.id];
+        if (typeof delTsRaw === 'string' && delTsRaw) {
+          const delTime = Date.parse(delTsRaw) || 0;
+          const localTime = Date.parse(local.updatedAt || local.createdAt || '') || 0;
+          if (delTime > 0 && delTime >= localTime) {
+            deleted += 1;
+            continue;
+          }
+        }
+        surviving.push(local);
+      }
+      this.data.entries = surviving;
+    }
 
     for (const rawRemote of incomingEntries) {
       if (!rawRemote || typeof rawRemote !== 'object') continue;
@@ -1057,7 +1081,7 @@ export class VaultManager {
 
       if (matchIdx === -1) {
         this.#ensureGroupRegistered(normalizedRemote.group);
-        this.data.entries.push(normalizedRemote);
+        this.data.entries.unshift(normalizedRemote);
         added += 1;
         continue;
       }
@@ -1219,6 +1243,7 @@ export class VaultManager {
     return {
       added,
       updated,
+      deleted,
       mergedKeys,
       totalEntries: this.data.entries.length,
       snapshot: {

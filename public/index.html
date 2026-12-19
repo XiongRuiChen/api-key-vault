@@ -784,8 +784,12 @@
                 <span class="lan-sync-title">手机端请求双向加密同步</span>
               </div>
               <div id="lan-sync-device" class="lan-sync-device mono">未知移动设备</div>
+              <div class="lan-sync-pw-wrap">
+                <input type="password" id="lan-sync-password" class="lan-sync-pw-input" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="输入电脑端主密码以授权写入合并" />
+                <div id="lan-sync-pw-err" class="lan-sync-pw-err hidden" role="alert"></div>
+              </div>
               <div class="lan-sync-actions">
-                <button type="button" id="btn-lan-sync-approve" class="btn btn-xs btn-primary">批准并双向合并</button>
+                <button type="button" id="btn-lan-sync-approve" class="btn btn-xs btn-primary">验密并双向合并</button>
                 <button type="button" id="btn-lan-sync-reject" class="btn btn-xs btn-glass">拒绝</button>
               </div>
             </div>

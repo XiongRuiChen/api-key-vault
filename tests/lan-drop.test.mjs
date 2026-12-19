@@ -304,6 +304,24 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
       headers: { 'X-Lan-Auth': authHash },
     });
     assert.equal(afterReject.status, 404);
+
+    // 10. 验证手机删除墓碑（deletedIds）同步到电脑端，以及电脑端主密码二次校验
+    assert.throws(() => vault.verifyMasterPassword('WrongPassword!'), /当前主密码错误/);
+    vault.verifyMasterPassword('StrongPass1234');
+
+    const toDeleteEntry = vault.createEntry({
+      name: '待手机删除站点',
+      baseUrl: 'https://to-delete.example.com/v1',
+      apiKey: 'sk-to-delete-001',
+      group: '测试观察',
+    });
+    const delMerge = vault.mergeRemoteSnapshot(
+      [],
+      [],
+      { [toDeleteEntry.id]: new Date(Date.now() + 5000).toISOString() },
+    );
+    assert.equal(delMerge.deleted, 1);
+    assert.equal(vault.getEntry(toDeleteEntry.id), null);
   } finally {
     await manager.stop();
     vault.lock();

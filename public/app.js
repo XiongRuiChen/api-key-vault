@@ -3023,12 +3023,23 @@
   function renderLanSyncCard() {
     const card = $('lan-sync-card');
     const deviceEl = $('lan-sync-device');
+    const pwInput = $('lan-sync-password');
+    const pwErr = $('lan-sync-pw-err');
     if (!card) return;
     const pending = lanDropState.running ? lanDropState.pendingSync : null;
     const hasPending = Boolean(pending && (pending.id || pending.deviceName));
     card.classList.toggle('hidden', !hasPending);
     if (hasPending && deviceEl) {
-      deviceEl.textContent = pending.deviceName || '未知移动设备';
+      const countText = pending.summary && typeof pending.summary.entryCount === 'number'
+        ? ` · 携带 ${pending.summary.entryCount} 站`
+        : '';
+      deviceEl.textContent = (pending.deviceName || '未知移动设备') + countText;
+    } else {
+      if (pwInput) pwInput.value = '';
+      if (pwErr) {
+        pwErr.textContent = '';
+        pwErr.classList.add('hidden');
+      }
     }
   }
 
@@ -3131,16 +3142,34 @@
     await refreshLanDropStatus();
   }
 
-  // 批准手机端双向加密同步请求
-  $('btn-lan-sync-approve')?.addEventListener('click', async () => {
+  // 批准手机端双向加密同步请求（需二次校验电脑端主密码）
+  async function handleLanSyncApprove() {
     if (lanSyncBusy) return;
     const approveBtn = $('btn-lan-sync-approve');
     const rejectBtn = $('btn-lan-sync-reject');
-    const origText = approveBtn?.textContent || '批准并双向合并';
+    const pwInput = $('lan-sync-password');
+    const pwErr = $('lan-sync-pw-err');
+    const password = String(pwInput?.value || '');
+
+    if (pwErr) {
+      pwErr.textContent = '';
+      pwErr.classList.add('hidden');
+    }
+
+    if (!password) {
+      if (pwErr) {
+        pwErr.textContent = '请先输入电脑端主密码以授权手机数据写入合并';
+        pwErr.classList.remove('hidden');
+      }
+      pwInput?.focus();
+      return;
+    }
+
+    const origText = approveBtn?.textContent || '验密并双向合并';
     lanSyncBusy = true;
     if (approveBtn) {
       approveBtn.disabled = true;
-      approveBtn.textContent = '合并加密中...';
+      approveBtn.textContent = '验密合并中...';
     }
     if (rejectBtn) rejectBtn.disabled = true;
 
@@ -3167,11 +3196,19 @@
       );
       const remoteEntries = Array.isArray(remotePayload?.entries) ? remotePayload.entries : [];
       const remoteGroups = Array.isArray(remotePayload?.groups) ? remotePayload.groups : [];
+      const remoteDeletedIds = remotePayload?.deletedIds && typeof remotePayload.deletedIds === 'object'
+        ? remotePayload.deletedIds
+        : {};
 
-      // 3. 提交桌面后端执行无损合并并持久化 vault.enc.json
+      // 3. 提交桌面后端校验电脑端主密码并执行双向无损合并持久化
       const applyRes = await api('/api/lan-drop/sync/apply', {
         method: 'POST',
-        body: { entries: remoteEntries, groups: remoteGroups },
+        body: {
+          entries: remoteEntries,
+          groups: remoteGroups,
+          deletedIds: remoteDeletedIds,
+          password,
+        },
       });
 
       // 4. 在浏览器本地加密合并后的完整快照，回传给手机端
@@ -3198,16 +3235,27 @@
       if (Array.isArray(applyRes?.groups)) state.groups = applyRes.groups;
       renderAll();
 
+      if (pwInput) pwInput.value = '';
       lanDropState.pendingSync = null;
       renderLanSyncCard();
 
       const stats = applyRes?.stats || applyRes || {};
       const addedSites = Number(stats.addedSites ?? stats.addedEntries ?? stats.added ?? 0);
+      const updatedSites = Number(stats.updated ?? 0);
+      const deletedSites = Number(stats.deleted ?? 0);
       const mergedKeys = Number(stats.mergedKeys ?? stats.addedKeys ?? stats.updatedKeys ?? 0);
-      showToast(`双向加密同步完成（新增 ${addedSites} 站，合并 ${mergedKeys} 个 Key）`);
+      showToast(`双向加密同步完成（新增 ${addedSites} · 更新 ${updatedSites} · 删除 ${deletedSites} · 合并 ${mergedKeys} Key）`);
       refreshLanDropStatus();
     } catch (err) {
-      showToast(err.message || '双向加密同步失败', 'err');
+      const msg = err.message || '双向加密同步失败';
+      if (/主密码|密码错误/.test(msg) && pwErr) {
+        pwErr.textContent = msg;
+        pwErr.classList.remove('hidden');
+        pwInput?.focus();
+        pwInput?.select();
+      } else {
+        showToast(msg, 'err');
+      }
       refreshLanDropStatus();
     } finally {
       lanSyncBusy = false;
@@ -3216,6 +3264,14 @@
         approveBtn.textContent = origText;
       }
       if (rejectBtn) rejectBtn.disabled = false;
+    }
+  }
+
+  $('btn-lan-sync-approve')?.addEventListener('click', handleLanSyncApprove);
+  $('lan-sync-password')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleLanSyncApprove();
     }
   });
 

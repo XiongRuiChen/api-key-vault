@@ -381,8 +381,12 @@ textarea {
 
 .field-grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
+}
+
+.field-grid-2 > .field {
+  min-width: 0;
 }
 
 input[type="text"],
@@ -1808,12 +1812,16 @@ textarea:focus {
 .m-select-wrap {
   position: relative;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .m-select-trigger {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: 44px;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-radius: var(--r-md);
   border: 1px solid var(--border);
   background: var(--input-bg);
@@ -1823,8 +1831,9 @@ textarea:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   text-align: left;
+  overflow: hidden;
   cursor: pointer;
   transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.15s var(--spring);
 }

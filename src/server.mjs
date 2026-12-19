@@ -535,7 +535,11 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/lan-drop/sync/apply' && method === 'POST') {
       const body = await readJsonBody(req);
-      const result = vault.mergeRemoteSnapshot(body.entries, body.groups);
+      if (!body.password) {
+        return sendJson(res, 400, { ok: false, error: '手机同步写入电脑端保险库必须验证电脑端主密码' });
+      }
+      vault.verifyMasterPassword(String(body.password));
+      const result = vault.mergeRemoteSnapshot(body.entries, body.groups, body.deletedIds);
       return sendJson(res, 200, {
         ok: true,
         ...result,

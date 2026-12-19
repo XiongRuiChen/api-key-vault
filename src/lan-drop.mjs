@@ -613,16 +613,23 @@ export function createLanDropManager({ publicDir }) {
 
         const id = crypto.randomBytes(12).toString('hex');
         const deviceName = String(body.deviceName || '').trim().slice(0, 64) || '移动设备';
+        const summary = body.summary && typeof body.summary === 'object'
+          ? {
+              entryCount: Number(body.summary.entryCount) || 0,
+              groupCount: Number(body.summary.groupCount) || 0,
+            }
+          : null;
         const createdAt = Date.now();
 
         pendingSync = {
           id,
           deviceName,
+          summary,
           envelope: body.envelope,
           createdAt,
         };
 
-        broadcastSse('sync_request', { id, deviceName, createdAt });
+        broadcastSse('sync_request', { id, deviceName, summary, createdAt });
         return sendJson(res, 201, { ok: true, id, createdAt });
       }
 
@@ -710,6 +717,7 @@ export function createLanDropManager({ publicDir }) {
         ? {
             id: pendingSync.id,
             deviceName: pendingSync.deviceName,
+            summary: pendingSync.summary || null,
             createdAt: pendingSync.createdAt,
           }
         : null,

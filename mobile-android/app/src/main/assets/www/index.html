@@ -386,6 +386,14 @@
               <button type="button" class="seg-btn" data-clip-ttl="60">60 秒</button>
             </div>
           </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">保险库主密码</div>
+              <div class="setting-desc">验证当前密码并重新加密本地 vault.enc.json</div>
+            </div>
+            <button type="button" id="btn-change-password" class="btn btn-sm btn-secondary">更改密码</button>
+          </div>
         </div>
 
         <!-- 数据备份与锁定 -->
@@ -507,6 +515,63 @@
         <div class="sheet-actions">
           <button type="button" id="btn-cancel-entry" class="btn btn-ghost">取消</button>
           <button type="submit" id="btn-save-entry" class="btn btn-primary">保存站点</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       更改保险库主密码底部抽屉模态框
+       ========================================================= -->
+  <div id="change-password-modal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cp-modal-title">
+    <div class="sheet-dialog">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h3 id="cp-modal-title">更改保险库主密码</h3>
+        <button type="button" id="btn-close-cp-modal" class="icon-btn" aria-label="关闭">&times;</button>
+      </div>
+      <form id="change-password-form" class="sheet-body" autocomplete="off">
+        <div class="field">
+          <label for="cp-current">当前主密码 *</label>
+          <div class="input-with-action">
+            <input id="cp-current" type="password" placeholder="输入当前主密码以验证身份" autocomplete="current-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="cp-current" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cp-new">新主密码（至少 8 位）*</label>
+          <div class="input-with-action">
+            <input id="cp-new" type="password" minlength="8" placeholder="输入新的高强度主密码" autocomplete="new-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="cp-new" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="strength-wrap" aria-live="polite">
+            <div class="strength-bars" id="cp-strength-bars">
+              <span></span><span></span><span></span><span></span>
+            </div>
+            <span id="cp-strength-label" class="strength-label">请输入至少 8 位字符</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cp-confirm">确认新主密码 *</label>
+          <div class="input-with-action">
+            <input id="cp-confirm" type="password" minlength="8" placeholder="再次输入新主密码" autocomplete="new-password" required>
+            <button type="button" class="icon-btn-inline" data-toggle-pw="cp-confirm" aria-label="显示或隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="cp-error" class="form-error hidden" role="alert"></div>
+
+        <div class="sheet-actions">
+          <button type="button" id="btn-cp-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" id="btn-cp-submit" class="btn btn-primary">确认更改密码</button>
         </div>
       </form>
     </div>

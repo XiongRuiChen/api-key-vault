@@ -600,6 +600,18 @@
     biometricToggle: document.getElementById('biometric-toggle'),
     biometricSettingDesc: document.getElementById('biometric-setting-desc'),
     clipboardTtlGroup: document.getElementById('clipboard-ttl-group'),
+    btnChangePassword: document.getElementById('btn-change-password'),
+    changePasswordModal: document.getElementById('change-password-modal'),
+    btnCloseCpModal: document.getElementById('btn-close-cp-modal'),
+    btnCpCancel: document.getElementById('btn-cp-cancel'),
+    changePasswordForm: document.getElementById('change-password-form'),
+    cpCurrent: document.getElementById('cp-current'),
+    cpNew: document.getElementById('cp-new'),
+    cpConfirm: document.getElementById('cp-confirm'),
+    cpStrengthBars: document.getElementById('cp-strength-bars'),
+    cpStrengthLabel: document.getElementById('cp-strength-label'),
+    cpError: document.getElementById('cp-error'),
+    btnCpSubmit: document.getElementById('btn-cp-submit'),
     btnExportVault: document.getElementById('btn-export-vault'),
     btnImportVault: document.getElementById('btn-import-vault'),
     btnSettingsLock: document.getElementById('btn-settings-lock'),
@@ -767,7 +779,15 @@
       : DEFAULT_GROUPS.slice();
     var rawEntries = Array.isArray(obj.entries) ? obj.entries : [];
     var entries = rawEntries.map(normalizeEntry).filter(Boolean);
-    return { version: 1, groups: groups, entries: entries };
+    var deletedIds = {};
+    if (obj.deletedIds && typeof obj.deletedIds === 'object' && !Array.isArray(obj.deletedIds)) {
+      Object.keys(obj.deletedIds).forEach(function (k) {
+        if (k && typeof obj.deletedIds[k] === 'string') {
+          deletedIds[k] = obj.deletedIds[k];
+        }
+      });
+    }
+    return { version: 1, groups: groups, entries: entries, deletedIds: deletedIds };
   }
 
   function normalizeEntry(item) {
@@ -896,6 +916,7 @@
     state.expandedIds.clear();
     disconnectLan(true);
     closeEntryModal();
+    closeChangePasswordModal();
     closeConfirm();
     refreshAuthView();
     if (reason) showToast(reason, '');
@@ -1549,6 +1570,9 @@
     } else {
       state.vault.entries.unshift(nextEntry);
     }
+    if (state.vault.deletedIds && state.vault.deletedIds[nextEntry.id]) {
+      delete state.vault.deletedIds[nextEntry.id];
+    }
 
     var saved = await persistVault();
     if (saved) {
@@ -1774,6 +1798,7 @@
         version: 1,
         entries: state.vault.entries,
         groups: state.vault.groups,
+        deletedIds: state.vault.deletedIds || {},
         exportedAt: new Date().toISOString(),
         device: state.deviceInfo.model || 'Android'
       };
@@ -1811,7 +1836,7 @@
       if (!proposalId) throw new Error('桌面端未返回同步提案 ID');
 
       state.lan.syncProposalId = proposalId;
-      dom.syncProgressTitle.textContent = '等待桌面端点击「批准同步」...';
+      dom.syncProgressTitle.textContent = '等待桌面端验密并点击「批准同步」...';
       dom.syncProgressSub.textContent = '提案 ID: ' + String(proposalId).slice(0, 12);
 
       // 轮询等待桌面端审批（最长 120 秒）
@@ -1861,6 +1886,7 @@
 
       var mergedPlain = await window.LanCrypto.decryptPayload(mergedEnv, state.lan.pin, state.lan.sessionSalt);
       state.vault = normalizeVaultData(mergedPlain);
+      state.vault.deletedIds = {};
       await persistVault();
       renderAll();
 
@@ -2257,8 +2283,9 @@
     dom.infoStats.textContent = (state.vault.entries || []).length + ' / ' + totalKeys;
 
     // 生物识别开关状态
+    var bioEnrolled = Boolean(state.deviceInfo.hasBiometricKey || state.deviceInfo.biometricEnabled);
     dom.biometricToggle.disabled = !state.deviceInfo.biometricAvailable;
-    dom.biometricToggle.checked = Boolean(state.deviceInfo.biometricAvailable && state.deviceInfo.hasBiometricKey);
+    dom.biometricToggle.checked = Boolean(state.deviceInfo.biometricAvailable && bioEnrolled);
     dom.biometricSettingDesc.textContent = state.deviceInfo.biometricAvailable
       ? '使用 Android 硬件 Keystore 加密保护主密码'
       : '当前设备未检测到可用的指纹或面容硬件';
@@ -2267,6 +2294,114 @@
     var segs = dom.clipboardTtlGroup.querySelectorAll('[data-clip-ttl]');
     for (var i = 0; i < segs.length; i++) {
       segs[i].classList.toggle('is-active', Number(segs[i].getAttribute('data-clip-ttl')) === state.clipboardTtl);
+    }
+  }
+
+  function updateCpStrengthUI(pw) {
+    if (!dom.cpStrengthBars || !dom.cpStrengthLabel) return;
+    var info = evaluatePasswordStrength(pw);
+    var spans = dom.cpStrengthBars.querySelectorAll('span');
+    for (var i = 0; i < spans.length; i++) {
+      spans[i].className = i < info.level ? ('is-lv-' + info.level) : '';
+    }
+    dom.cpStrengthLabel.textContent = info.label;
+  }
+
+  function openChangePasswordModal() {
+    if (!dom.changePasswordModal) return;
+    dom.changePasswordForm.reset();
+    dom.cpError.classList.add('hidden');
+    dom.cpError.textContent = '';
+    updateCpStrengthUI('');
+    dom.changePasswordModal.classList.remove('hidden');
+  }
+
+  function closeChangePasswordModal() {
+    if (!dom.changePasswordModal) return;
+    dom.changePasswordModal.classList.add('hidden');
+    dom.changePasswordForm.reset();
+    dom.cpError.classList.add('hidden');
+  }
+
+  async function handleChangePasswordSubmit(e) {
+    e.preventDefault();
+    dom.cpError.classList.add('hidden');
+    var curPw = dom.cpCurrent.value;
+    var newPw = dom.cpNew.value;
+    var confirmPw = dom.cpConfirm.value;
+
+    if (!curPw) {
+      dom.cpError.textContent = '请输入当前主密码';
+      dom.cpError.classList.remove('hidden');
+      return;
+    }
+    if (newPw.length < 8) {
+      dom.cpError.textContent = '新主密码长度不能少于 8 位';
+      dom.cpError.classList.remove('hidden');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      dom.cpError.textContent = '两次输入的新主密码不一致';
+      dom.cpError.classList.remove('hidden');
+      return;
+    }
+    if (curPw === newPw) {
+      dom.cpError.textContent = '新主密码不能与当前主密码相同';
+      dom.cpError.classList.remove('hidden');
+      return;
+    }
+
+    dom.btnCpSubmit.disabled = true;
+    dom.btnCpSubmit.textContent = '正在验证并重加密...';
+    try {
+      // 双重校验当前主密码（内存比对 + 磁盘密文真实解密校验）
+      var encStr = bridge.loadVaultFile() || state.lastEnvelopeJson;
+      if (curPw !== state.masterPassword) {
+        throw new Error('当前主密码错误');
+      }
+      if (encStr) {
+        var decCheck = await bridge.decryptVault(encStr, curPw);
+        if (!decCheck || !decCheck.ok) {
+          throw new Error('当前主密码校验失败');
+        }
+      }
+
+      // 使用新主密码重新加密并原子落盘
+      var encRes = await bridge.encryptVault(JSON.stringify(state.vault), newPw);
+      if (!encRes || !encRes.ok) {
+        throw new Error((encRes && encRes.error) || '新密码加密失败');
+      }
+      if (!bridge.saveVaultFile(encRes.data)) {
+        throw new Error('写入新加密保险库文件失败');
+      }
+
+      state.masterPassword = newPw;
+      state.lastEnvelopeJson = encRes.data;
+
+      // 若已启用生物识别，清除旧凭据并引导更新硬件 Keystore 密文
+      var wasBiometric = Boolean(state.deviceInfo.hasBiometricKey || state.deviceInfo.biometricEnabled);
+      if (wasBiometric) {
+        bridge.clearBiometric();
+        var reEnroll = await bridge.enableBiometric(newPw);
+        state.deviceInfo = bridge.getDeviceInfo();
+        renderSettingsInfo();
+        closeChangePasswordModal();
+        if (reEnroll && reEnroll.ok) {
+          showToast('主密码已更新，生物识别已同步更新', 'ok');
+        } else {
+          showToast('主密码已更新（生物识别已重置，请按需重新开启）', 'ok');
+        }
+        return;
+      }
+
+      closeChangePasswordModal();
+      showToast('保险库主密码已更改并重新加密保存', 'ok');
+    } catch (err) {
+      dom.cpError.textContent = err.message || '更改密码失败';
+      dom.cpError.classList.remove('hidden');
+    } finally {
+      dom.btnCpSubmit.disabled = false;
+      dom.btnCpSubmit.textContent = '确认更改密码';
     }
   }
 
@@ -2412,6 +2547,10 @@
         if (!delEntry) return;
         openConfirm('删除站点', '确定删除「' + delEntry.name + '」及其全部 API Key？此操作不可撤销。', async function () {
           state.vault.entries = state.vault.entries.filter(function (item) { return item.id !== delId; });
+          if (!state.vault.deletedIds || typeof state.vault.deletedIds !== 'object') {
+            state.vault.deletedIds = {};
+          }
+          state.vault.deletedIds[delId] = new Date().toISOString();
           state.expandedIds.delete(delId);
           await persistVault();
           renderAll();
@@ -2585,6 +2724,26 @@
       if (exported) showToast('已导出加密备份 vault.enc.json', 'ok');
       else showToast('导出失败', 'err');
     });
+    if (dom.btnChangePassword) {
+      dom.btnChangePassword.addEventListener('click', openChangePasswordModal);
+    }
+    if (dom.btnCloseCpModal) {
+      dom.btnCloseCpModal.addEventListener('click', closeChangePasswordModal);
+    }
+    if (dom.btnCpCancel) {
+      dom.btnCpCancel.addEventListener('click', closeChangePasswordModal);
+    }
+    if (dom.changePasswordModal) {
+      dom.changePasswordModal.addEventListener('click', function (e) {
+        if (e.target === dom.changePasswordModal) closeChangePasswordModal();
+      });
+    }
+    if (dom.cpNew) {
+      dom.cpNew.addEventListener('input', function () { updateCpStrengthUI(dom.cpNew.value); });
+    }
+    if (dom.changePasswordForm) {
+      dom.changePasswordForm.addEventListener('submit', handleChangePasswordSubmit);
+    }
     dom.btnImportVault.addEventListener('click', function () { handleImportVaultFile(true); });
     dom.btnSettingsLock.addEventListener('click', function () { lockVault('已手动锁定保险库'); });
   }
