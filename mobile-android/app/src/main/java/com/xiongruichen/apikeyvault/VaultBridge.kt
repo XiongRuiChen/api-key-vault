@@ -5,7 +5,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -352,6 +354,28 @@ class VaultBridge(
     @JavascriptInterface
     fun clearBiometric(): Boolean {
         return biometricAuth.clearBiometric()
+    }
+
+    /**
+     * 使用系统外部浏览器打开中转站官网或控制台地址（仅允许 http/https 协议）
+     */
+    @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (!clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("http://", ignoreCase = true)) {
+            return false
+        }
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            mainHandler.post {
+                runCatching { activity.startActivity(intent) }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @JavascriptInterface

@@ -262,6 +262,24 @@
       return copied;
     },
 
+    openExternalUrl: function (url) {
+      var clean = String(url || '').trim();
+      if (!/^https?:\/\//i.test(clean)) return false;
+      if (this.isNative() && typeof window.VaultNative.openExternalUrl === 'function') {
+        try {
+          return Boolean(window.VaultNative.openExternalUrl(clean));
+        } catch (_) {
+          return false;
+        }
+      }
+      try {
+        window.open(clean, '_blank', 'noopener,noreferrer');
+        return true;
+      } catch (_) {
+        return false;
+      }
+    },
+
     saveToDownloads: function (filename, mimeType, base64Data) {
       var name = String(filename || 'attachment.bin');
       var mime = String(mimeType || 'application/octet-stream');
@@ -1190,6 +1208,19 @@
         ? '<div class="site-models-preview mono">已发现模型: ' + esc(entry.models.slice(0, 6).join(', ')) + (entry.models.length > 6 ? ' +' + (entry.models.length - 6) : '') + '</div>'
         : '';
 
+      var consoleUrl = entry.siteUrl || (function () {
+        try { return parseBaseUrl(entry.baseUrl).origin; } catch (_) { return ''; }
+      })();
+      var consoleBtnHtml = consoleUrl
+        ? '<span role="button" tabindex="0" class="site-ext-btn" data-open-console="' + esc(entry.id) + '" aria-label="打开中转站控制台" title="打开中转站控制台">' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
+              '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>' +
+              '<polyline points="15 3 21 3 21 9"/>' +
+              '<line x1="10" y1="14" x2="21" y2="3"/>' +
+            '</svg>' +
+          '</span>'
+        : '';
+
       return (
         '<article class="site-card' + (expanded ? ' is-expanded' : '') + '" data-entry-id="' + esc(entry.id) + '">' +
           '<button type="button" class="site-card-header" data-toggle-card="' + esc(entry.id) + '">' +
@@ -1198,7 +1229,10 @@
                 (entry.pinned ? '<span class="site-pin-dot" title="已置顶"></span>' : '') +
                 '<span class="site-name">' + esc(entry.name) + '</span>' +
               '</div>' +
-              '<span class="provider-badge mono">' + esc(entry.providerType) + '</span>' +
+              '<div class="site-top-right">' +
+                '<span class="provider-badge mono">' + esc(entry.providerType) + '</span>' +
+                consoleBtnHtml +
+              '</div>' +
             '</div>' +
             '<div class="site-url mono">' + esc(entry.baseUrl) + '</div>' +
             '<div class="site-badges-row">' +
@@ -2629,6 +2663,24 @@
 
     // Tab 1: 站点卡片委托事件
     dom.vaultList.addEventListener('click', function (e) {
+      var consoleBtn = e.target.closest('[data-open-console]');
+      if (consoleBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var cEntry = findEntry(consoleBtn.getAttribute('data-open-console'));
+        if (cEntry) {
+          var targetUrl = cEntry.siteUrl || (function () {
+            try { return parseBaseUrl(cEntry.baseUrl).origin; } catch (_) { return ''; }
+          })();
+          if (targetUrl && bridge.openExternalUrl(targetUrl)) {
+            showToast('正在外部浏览器打开控制台...', 'ok');
+          } else {
+            showToast('未配置有效的控制台或站点地址', 'err');
+          }
+        }
+        return;
+      }
+
       var toggleBtn = e.target.closest('[data-toggle-card]');
       if (toggleBtn) {
         var id = toggleBtn.getAttribute('data-toggle-card');

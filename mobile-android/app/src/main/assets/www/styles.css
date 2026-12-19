@@ -2002,3 +2002,38 @@ textarea:focus {
   color: var(--text);
   font-weight: 500;
 }
+
+/* 站点卡片右上角跳转中转站控制台按钮（与桌面端图标风格一致） */
+.site-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.site-ext-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s var(--spring);
+}
+
+.site-ext-btn:active {
+  transform: scale(0.92);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.site-ext-btn svg {
+  width: 15px;
+  height: 15px;
+}
