@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { MIN_PASSWORD_LENGTH, VaultManager, normalizeBalanceConfig } from './vault.mjs';
 import { executeChatProbe, queryBalance, queryCustomBalance, streamChatStudio, testConnectivityAndModels } from './probe.mjs';
 import { executeSandboxFs } from './sandbox-fs.mjs';
+import { createLanDropManager } from './lan-drop.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +17,7 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT) || 3842;
 
 const vault = new VaultManager(DATA_DIR);
+const lanDrop = createLanDropManager({ publicDir: PUBLIC_DIR });
 
 const THEME_META = {
   obsidian: { themeColor: '#140e0c', bgColor: '#140e0c' },
@@ -243,6 +245,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/lock' && method === 'POST') {
       vault.lock();
+      lanDrop.stop().catch(() => {});
       return sendJson(res, 200, { ok: true });
     }
 
@@ -386,6 +389,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const { probeEntry } = resolveTargetKey(entry, body.keyId);
 
+      // 长思考流式对话禁用 Node 默认请求超时，并定期发送 SSE 注释心跳保活
+      req.setTimeout(0);
+      res.setTimeout(0);
+
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -397,13 +404,23 @@ const server = http.createServer(async (req, res) => {
       const abortController = new AbortController();
       req.on('close', () => abortController.abort());
 
+      const keepAliveTimer = setInterval(() => {
+        if (!res.writableEnded) {
+          res.write(': keepalive\n\n');
+        }
+      }, 25000);
+
       const emit = (event, data) => {
         if (res.writableEnded) return;
         res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
-      await streamChatStudio(probeEntry, body, emit, abortController.signal);
-      if (!res.writableEnded) res.end();
+      try {
+        await streamChatStudio(probeEntry, body, emit, abortController.signal);
+      } finally {
+        clearInterval(keepAliveTimer);
+        if (!res.writableEnded) res.end();
+      }
       return;
     }
 
@@ -485,15 +502,73 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, summary, entries: vault.listEntries(), groups: vault.listGroups() });
     }
 
+    // 7. 局域网快传（Ephemeral LAN Drop）控制接口
+    if (pathname === '/api/lan-drop/status' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, ...lanDrop.getStatus() });
+    }
+
+    if (pathname === '/api/lan-drop/start' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const status = await lanDrop.start(body);
+      return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    if (pathname === '/api/lan-drop/stop' && method === 'POST') {
+      await lanDrop.stop();
+      return sendJson(res, 200, { ok: true, ...lanDrop.getStatus() });
+    }
+
+    if (pathname === '/api/lan-drop/rotate-pin' && method === 'POST') {
+      const status = lanDrop.rotatePin();
+      return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    if (pathname === '/api/lan-drop/clear' && method === 'POST') {
+      lanDrop.clearMessages();
+      return sendJson(res, 200, { ok: true, ...lanDrop.getStatus() });
+    }
+
+    // 7b. 局域网端到端加密双向同步控制接口
+    if (pathname === '/api/lan-drop/sync/pending' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, pendingSync: lanDrop.getPendingSync() });
+    }
+
+    if (pathname === '/api/lan-drop/sync/apply' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = vault.mergeRemoteSnapshot(body.entries, body.groups);
+      return sendJson(res, 200, {
+        ok: true,
+        ...result,
+        entriesList: vault.listEntries(),
+        groups: vault.listGroups(),
+      });
+    }
+
+    if (pathname === '/api/lan-drop/sync/publish' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const published = lanDrop.publishSyncResult(body.id, body.envelope);
+      return sendJson(res, 200, { ok: true, id: published.id });
+    }
+
+    if (pathname === '/api/lan-drop/sync/reject' && method === 'POST') {
+      const body = await readJsonBody(req);
+      lanDrop.rejectPendingSync(body.id);
+      return sendJson(res, 200, { ok: true });
+    }
+
     sendJson(res, 404, { ok: false, error: '接口不存在' });
   } catch (err) {
     sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || '服务器处理失败' });
   }
 });
 
+// 禁用全局 5 分钟请求硬超时，避免长思考 SSE 流被 Node 默认 requestTimeout 切断（由流式空闲超时控制）
+server.requestTimeout = 0;
+
 // 定时检查闲置超时，到期即清空内存密钥
 setInterval(() => {
   if (vault.checkIdle()) {
+    lanDrop.stop().catch(() => {});
     console.log('闲置超时，保险库已自动上锁');
   }
 }, 30 * 1000).unref();
@@ -526,6 +601,7 @@ if (process.env.VAULT_WATCH_STDIN === '1') {
     try {
       vault.lock();
     } catch {}
+    lanDrop.stop().catch(() => {});
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 500).unref();
   };

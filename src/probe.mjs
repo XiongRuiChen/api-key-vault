@@ -1286,7 +1286,9 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
   const protocol = options?.protocol || resolveProtocol(entry.providerType);
   const model = String(options?.model || '').trim();
   const stream = options?.stream !== false;
-  const maxTokens = Math.max(64, Math.min(65536, Number(options?.maxTokens) || 16384));
+  const maxTokens = Math.max(64, Math.min(131072, Number(options?.maxTokens) || 16384));
+  const reasoningEffortRaw = String(options?.reasoningEffort || '').trim().toLowerCase();
+  const reasoningEffort = ['low', 'medium', 'high'].includes(reasoningEffortRaw) ? reasoningEffortRaw : '';
   const systemPrompt = String(options?.systemPrompt || '').trim();
   const messages = Array.isArray(options?.messages) ? options.messages : [];
   const enableTools = Boolean(options?.enableTools);
@@ -1296,7 +1298,8 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     ...(enableTools ? SANDBOX_TOOL_DEFS : []),
   ];
   const hasTools = activeToolDefs.length > 0;
-  const timeoutMs = Number(options?.timeoutMs) || 180000;
+  // 采用流式空闲超时：只要上游持续吐字就自动续期，避免长思考被固定总时长误杀
+  const idleTimeoutMs = Math.max(15000, Number(options?.idleTimeoutMs || options?.timeoutMs) || 90000);
 
   if (!model) {
     emit('done', { ok: false, error: '请先选择或填写测试模型', hint: '请填写模型 ID' });
@@ -1332,6 +1335,10 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       contents: buildGeminiContents(messages),
       generationConfig: { maxOutputTokens: maxTokens },
     };
+    if (reasoningEffort) {
+      const budgetMap = { low: 1024, medium: 4096, high: 16384 };
+      payload.generationConfig.thinkingConfig = { thinkingBudget: budgetMap[reasoningEffort] };
+    }
     if (systemPrompt) {
       payload.systemInstruction = { parts: [{ text: systemPrompt }] };
     }
@@ -1350,6 +1357,9 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     if (stream) {
       payload.stream_options = { include_usage: true };
     }
+    if (reasoningEffort) {
+      payload.reasoning_effort = reasoningEffort;
+    }
     if (hasTools) {
       payload.tools = activeToolDefs.map((t) => ({
         type: 'function',
@@ -1363,16 +1373,33 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
+  let abortReason = '';
+  let timer = null;
+  const resetIdleTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      abortReason = 'timeout';
+      controller.abort();
+    }, idleTimeoutMs);
+  };
+  resetIdleTimer();
+  const onExternalAbort = () => {
+    abortReason = 'user';
+    controller.abort();
+  };
   if (externalSignal) {
-    if (externalSignal.aborted) controller.abort();
-    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    if (externalSignal.aborted) {
+      abortReason = 'user';
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
   }
 
   const start = performance.now();
   let ttftMs = null;
   let usage = null;
+  let finishReason = null;
   const markTtft = () => {
     if (ttftMs === null) {
       ttftMs = Math.round(performance.now() - start);
@@ -1430,6 +1457,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       if (data) {
         if (protocol === 'anthropic') {
           usage = data.usage || null;
+          if (data.stop_reason) finishReason = data.stop_reason;
           for (const block of data.content || []) {
             if (block.type === 'thinking' && block.thinking) {
               markTtft();
@@ -1448,6 +1476,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
           }
         } else if (protocol === 'gemini') {
           usage = data.usageMetadata || null;
+          if (data.candidates?.[0]?.finishReason) finishReason = data.candidates[0].finishReason;
           const parts = data.candidates?.[0]?.content?.parts || [];
           for (const part of parts) {
             if (part.thought && part.text) {
@@ -1467,6 +1496,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
           }
         } else {
           usage = data.usage || null;
+          if (data.choices?.[0]?.finish_reason) finishReason = data.choices[0].finish_reason;
           const msg = data.choices?.[0]?.message || {};
           if (msg.reasoning_content) {
             markTtft();
@@ -1500,6 +1530,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        resetIdleTimer();
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() || '';
@@ -1520,8 +1551,9 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
           if (protocol === 'anthropic') {
             if (evt.type === 'message_start' && evt.message?.usage) {
               usage = { ...(usage || {}), ...evt.message.usage };
-            } else if (evt.type === 'message_delta' && evt.usage) {
-              usage = { ...(usage || {}), ...evt.usage };
+            } else if (evt.type === 'message_delta') {
+              if (evt.usage) usage = { ...(usage || {}), ...evt.usage };
+              if (evt.delta?.stop_reason) finishReason = evt.delta.stop_reason;
             } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'tool_use') {
               anthropicBlockIdx = evt.index ?? toolCallsMap.size;
               markTtft();
@@ -1543,6 +1575,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
             }
           } else if (protocol === 'gemini') {
             if (evt.usageMetadata) usage = evt.usageMetadata;
+            if (evt.candidates?.[0]?.finishReason) finishReason = evt.candidates[0].finishReason;
             const parts = evt.candidates?.[0]?.content?.parts || [];
             for (const part of parts) {
               if (part.thought && part.text) {
@@ -1562,6 +1595,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
             }
           } else {
             if (evt.usage) usage = evt.usage;
+            if (evt.choices?.[0]?.finish_reason) finishReason = evt.choices[0].finish_reason;
             const delta = evt.choices?.[0]?.delta || {};
             if (delta.reasoning_content) {
               markTtft();
@@ -1592,26 +1626,38 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       emit('tool_calls', { calls });
     }
 
+    const truncated = ['length', 'max_tokens', 'MAX_TOKENS'].includes(String(finishReason || ''));
+
     emit('done', {
       ok: true,
       status: res.status,
       ttftMs,
       latencyMs: Math.round(performance.now() - start),
       usage,
+      finishReason,
+      truncated,
       headers: diagHeaders,
     });
   } catch (err) {
     const aborted = err?.name === 'AbortError';
+    const isIdleTimeout = aborted && abortReason === 'timeout';
+    const idleSec = Math.round(idleTimeoutMs / 1000);
     emit('done', {
       ok: false,
       aborted,
       latencyMs: Math.round(performance.now() - start),
       ttftMs,
-      error: aborted ? '已停止生成或请求超时' : (err?.message || '流式对话失败'),
-      hint: aborted ? '用户取消或上游响应超时' : '请检查 Base URL、网络或模型名称',
+      finishReason,
+      truncated: false,
+      error: isIdleTimeout
+        ? `上游连续 ${idleSec} 秒无响应，已自动断开`
+        : (aborted ? '已手动停止生成' : (err?.message || '流式对话失败')),
+      hint: isIdleTimeout
+        ? '上游长时间未吐出任何新内容，可能是中转站超时或断流'
+        : (aborted ? '用户取消生成' : '请检查 Base URL、网络或模型名称'),
     });
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }

@@ -1001,6 +1001,234 @@ export class VaultManager {
   }
 
   /**
+   * 无损合并来自远端设备（如局域网同步移动端）的快照数据
+   * @param {object[]} remoteEntries
+   * @param {string[]} remoteGroups
+   */
+  mergeRemoteSnapshot(remoteEntries = [], remoteGroups = []) {
+    if (!this.isUnlocked()) {
+      throw httpError('保险库未解锁', 401);
+    }
+
+    const incomingEntries = Array.isArray(remoteEntries) ? remoteEntries : [];
+    const incomingGroups = Array.isArray(remoteGroups) ? remoteGroups : [];
+
+    // 合并远端分组，去重并保留默认分组与现有分组
+    const baseGroups = Array.isArray(this.data.groups) ? this.data.groups : [...DEFAULT_GROUPS];
+    const cleanRemoteGroups = incomingGroups
+      .map((g) => String(g || '').trim())
+      .filter((g) => g && g !== '全部' && g !== '已置顶');
+    this.data.groups = [
+      ...new Set([
+        ...baseGroups.map((g) => String(g || '').trim()).filter((g) => g && g !== '全部' && g !== '已置顶'),
+        ...cleanRemoteGroups,
+      ]),
+    ];
+
+    let added = 0;
+    let updated = 0;
+    let mergedKeys = 0;
+
+    for (const rawRemote of incomingEntries) {
+      if (!rawRemote || typeof rawRemote !== 'object') continue;
+
+      // 规范化远端条目并保留其原始 updatedAt / createdAt 以便精确比较新旧
+      const normalizedRemote = normalizeEntry(rawRemote, null, false);
+      if (rawRemote.updatedAt) {
+        normalizedRemote.updatedAt = String(rawRemote.updatedAt);
+      }
+      if (rawRemote.createdAt) {
+        normalizedRemote.createdAt = String(rawRemote.createdAt);
+      }
+
+      if (!normalizedRemote.name && !normalizedRemote.baseUrl) continue;
+
+      // 优先按精确 id 匹配，其次按规范化后的 baseUrl 匹配
+      let matchIdx = -1;
+      if (normalizedRemote.id) {
+        matchIdx = this.data.entries.findIndex((item) => item.id === normalizedRemote.id);
+      }
+      if (matchIdx === -1) {
+        const remoteSiteKey = siteMergeKey(normalizedRemote.baseUrl);
+        if (remoteSiteKey) {
+          matchIdx = this.data.entries.findIndex((item) => siteMergeKey(item.baseUrl) === remoteSiteKey);
+        }
+      }
+
+      if (matchIdx === -1) {
+        this.#ensureGroupRegistered(normalizedRemote.group);
+        this.data.entries.push(normalizedRemote);
+        added += 1;
+        continue;
+      }
+
+      const local = this.data.entries[matchIdx];
+      const localTime = Date.parse(local.updatedAt || local.createdAt || '') || 0;
+      const remoteTime = Date.parse(normalizedRemote.updatedAt || normalizedRemote.createdAt || '') || 0;
+      const remoteIsNewer = remoteTime > localTime;
+
+      // 收集本地与远端的全部 Key，按密钥明文去重并保留双方所有唯一 Key
+      const localRawKeys = Array.isArray(local.keys) && local.keys.length > 0
+        ? local.keys
+        : local.apiKey
+          ? [{
+              id: generateId(),
+              label: '默认 Key',
+              key: String(local.apiKey).trim(),
+              note: '',
+              lastBalance: local.lastBalance ?? null,
+            }]
+          : [];
+
+      const seenKeySecrets = new Map();
+      const usedKeyIds = new Set();
+      const combinedKeys = [];
+
+      for (let i = 0; i < localRawKeys.length; i += 1) {
+        const k = localRawKeys[i];
+        const keyStr = String(k?.key ?? '').trim();
+        if (!keyStr || seenKeySecrets.has(keyStr)) continue;
+        let keyId = String(k?.id || '').trim() || generateId();
+        if (usedKeyIds.has(keyId)) {
+          keyId = generateId();
+        }
+        usedKeyIds.add(keyId);
+        const keyObj = {
+          id: keyId,
+          label: String(k?.label ?? '').trim() || (combinedKeys.length === 0 ? '默认 Key' : `Key ${combinedKeys.length + 1}`),
+          key: keyStr,
+          note: String(k?.note ?? '').trim(),
+          lastBalance: k?.lastBalance !== undefined ? k.lastBalance : null,
+        };
+        seenKeySecrets.set(keyStr, keyObj);
+        combinedKeys.push(keyObj);
+      }
+
+      let newlyMergedKeys = 0;
+      for (const rk of normalizedRemote.keys) {
+        const keyStr = String(rk?.key ?? '').trim();
+        if (!keyStr) continue;
+        const existingKeyObj = seenKeySecrets.get(keyStr);
+        if (existingKeyObj) {
+          if (!existingKeyObj.note && rk.note) {
+            existingKeyObj.note = rk.note;
+          }
+          if (existingKeyObj.lastBalance == null && rk.lastBalance != null) {
+            existingKeyObj.lastBalance = rk.lastBalance;
+          }
+          continue;
+        }
+        let keyId = String(rk?.id || '').trim() || generateId();
+        if (usedKeyIds.has(keyId)) {
+          keyId = generateId();
+        }
+        usedKeyIds.add(keyId);
+        const keyObj = {
+          id: keyId,
+          label: String(rk?.label ?? '').trim() || (combinedKeys.length === 0 ? '默认 Key' : `Key ${combinedKeys.length + 1}`),
+          key: keyStr,
+          note: String(rk?.note ?? '').trim(),
+          lastBalance: rk?.lastBalance !== undefined ? rk.lastBalance : null,
+        };
+        seenKeySecrets.set(keyStr, keyObj);
+        combinedKeys.push(keyObj);
+        newlyMergedKeys += 1;
+      }
+
+      mergedKeys += newlyMergedKeys;
+
+      // 标量字段合并：优先 updatedAt 更新的一侧，但绝不以空值覆盖非空值
+      const pickScalar = (localVal, remoteVal) => {
+        const l = String(localVal ?? '').trim();
+        const r = String(remoteVal ?? '').trim();
+        if (!l) return r;
+        if (!r) return l;
+        return remoteIsNewer ? r : l;
+      };
+
+      const mergedTags = [
+        ...new Set([
+          ...(Array.isArray(local.tags) ? local.tags : []),
+          ...(Array.isArray(normalizedRemote.tags) ? normalizedRemote.tags : []),
+        ].map((t) => String(t || '').trim()).filter(Boolean)),
+      ];
+
+      const localModels = Array.isArray(local.models) ? local.models.map((m) => String(m || '').trim()).filter(Boolean) : [];
+      const remoteModels = Array.isArray(normalizedRemote.models) ? normalizedRemote.models.map((m) => String(m || '').trim()).filter(Boolean) : [];
+      const mergedModels = localModels.length === 0
+        ? remoteModels
+        : remoteModels.length === 0
+          ? localModels
+          : remoteIsNewer
+            ? remoteModels
+            : localModels;
+
+      const localBalanceCfg = normalizeBalanceConfig(local.balanceConfig);
+      const remoteBalanceCfg = normalizeBalanceConfig(normalizedRemote.balanceConfig);
+      const mergedBalanceCfg = !localBalanceCfg
+        ? remoteBalanceCfg
+        : !remoteBalanceCfg
+          ? localBalanceCfg
+          : remoteIsNewer
+            ? remoteBalanceCfg
+            : localBalanceCfg;
+
+      const mergedPinned = remoteIsNewer ? Boolean(normalizedRemote.pinned) : Boolean(local.pinned);
+
+      const mergedGroup = pickScalar(local.group, normalizedRemote.group) || '默认';
+      this.#ensureGroupRegistered(mergedGroup);
+
+      const mergedEntry = {
+        ...local,
+        name: pickScalar(local.name, normalizedRemote.name),
+        baseUrl: pickScalar(local.baseUrl, normalizedRemote.baseUrl),
+        apiKey: combinedKeys[0]?.key || local.apiKey || normalizedRemote.apiKey || '',
+        keys: combinedKeys,
+        siteUrl: pickScalar(local.siteUrl, normalizedRemote.siteUrl),
+        providerType: pickScalar(local.providerType, normalizedRemote.providerType) || 'new-api',
+        group: mergedGroup,
+        tags: mergedTags,
+        priceNote: pickScalar(local.priceNote, normalizedRemote.priceNote),
+        expiresAt: pickScalar(local.expiresAt, normalizedRemote.expiresAt),
+        notes: pickScalar(local.notes, normalizedRemote.notes),
+        balanceConfig: mergedBalanceCfg,
+        models: mergedModels,
+        pinned: mergedPinned,
+        lastTest: local.lastTest && normalizedRemote.lastTest
+          ? (remoteIsNewer ? normalizedRemote.lastTest : local.lastTest)
+          : (local.lastTest ?? normalizedRemote.lastTest ?? null),
+        lastPing: local.lastPing && normalizedRemote.lastPing
+          ? (remoteIsNewer ? normalizedRemote.lastPing : local.lastPing)
+          : (local.lastPing ?? normalizedRemote.lastPing ?? null),
+        lastBalance: local.lastBalance && normalizedRemote.lastBalance
+          ? (remoteIsNewer ? normalizedRemote.lastBalance : local.lastBalance)
+          : (local.lastBalance ?? normalizedRemote.lastBalance ?? null),
+        createdAt: local.createdAt || normalizedRemote.createdAt || new Date().toISOString(),
+        updatedAt: newlyMergedKeys > 0
+          ? new Date(Math.max(localTime, remoteTime, Date.now())).toISOString()
+          : (remoteIsNewer ? normalizedRemote.updatedAt : (local.updatedAt || new Date().toISOString())),
+      };
+
+      if (newlyMergedKeys > 0 || JSON.stringify(mergedEntry) !== JSON.stringify(local)) {
+        this.data.entries[matchIdx] = mergedEntry;
+        updated += 1;
+      }
+    }
+
+    this.#persist();
+    return {
+      added,
+      updated,
+      mergedKeys,
+      totalEntries: this.data.entries.length,
+      snapshot: {
+        entries: this.data.entries,
+        groups: this.listGroups(),
+      },
+    };
+  }
+
+  /**
    * 导出备份（encrypted 返回当前磁盘密文；plain 必须校验当前主密码后才返回明文 JSON）
    * @param {'encrypted'|'plain'} mode
    * @param {string} [password]

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 静奢暗黑曜石与香槟金主题色板 -->
+    <color name="vault_obsidian">#0D0E12</color>
+    <color name="vault_obsidian_elevated">#15171F</color>
+    <color name="vault_gold_primary">#D4AF37</color>
+    <color name="vault_gold_light">#E8CA6B</color>
+    <color name="vault_gold_deep">#9E7D20</color>
+    <color name="vault_text_primary">#F4F1EA</color>
+    <color name="vault_text_muted">#8D909B</color>
+</resources>

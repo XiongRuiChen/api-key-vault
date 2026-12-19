@@ -292,6 +292,11 @@
       headers: { 'Content-Type': 'application/json', 'X-Vault-Client': '1' },
       body: JSON.stringify({ theme: target }),
     }).catch(() => {});
+    // 同步局域网密传内嵌面板主题
+    const lanFrame = $('lan-drop-iframe');
+    if (lanFrame && lanFrame.contentWindow) {
+      lanFrame.contentWindow.postMessage({ type: 'akv-theme', theme: target }, '*');
+    }
   }
 
   function applyTheme(theme, origin = null) {
@@ -1233,6 +1238,9 @@
   function closeModal(id) {
     closeAllSelects();
     $(id).classList.add('hidden');
+    if (id === 'lan-drop-modal') {
+      stopLanDropPolling();
+    }
   }
 
   let confirmResolver = null;
@@ -2761,6 +2769,7 @@
   function getPaletteCommands() {
     return [
       { id: 'cmd-probe-studio', section: '快捷命令', icon: 'external', title: '打开独立探针窗口 (Probe Studio)', sub: '多轮流式对话 · HTML/SVG 实时画布 · 沙箱文件工具', hint: '新窗口', run: () => openProbeStudioWindow(state.entries[0]?.id || '', '', '') },
+      { id: 'cmd-lan-drop', section: '快捷命令', icon: 'radio', title: '打开局域网密传 (LAN Drop)', sub: '手机/局域网电脑扫码端到端加密互传 API Key 与文件', hint: '安全', run: () => openLanDropModal() },
       { id: 'cmd-add', section: '快捷命令', icon: 'plus', title: '新增中转站', sub: '创建新的中转站与 API Key', hint: '命令', run: () => openEntryModal(null) },
       { id: 'cmd-test-all', section: '快捷命令', icon: 'zap', title: '全部测速（3 并发）', sub: '检测当前列表所有中转站延迟并拉取模型', hint: '命令', run: () => $('btn-test-all').click() },
       { id: 'cmd-bal-all', section: '快捷命令', icon: 'wallet', title: '全部查余额（3 并发）', sub: '刷新当前列表所有站点余额 / 账号钱包', hint: '命令', run: () => runBatchBalance() },
@@ -2964,6 +2973,373 @@
         document.body.classList.remove('sidebar-open');
       }
     }
+  });
+
+  // ---------------- 局域网密传 (LAN Drop) 控制台 ----------------
+  let lanDropState = {
+    running: false,
+    port: null,
+    ip: null,
+    ips: [],
+    pin: null,
+    sessionSalt: null,
+    url: null,
+    urlWithPin: null,
+    pendingSync: null,
+  };
+  let lanDropIframeKey = '';
+  let lanDropLastQrUrl = '';
+  let lanDropLastIpKey = '';
+  let lanDropPollTimer = null;
+  let lanSyncBusy = false;
+
+  // 判断局域网密传弹窗当前是否打开
+  function isLanDropModalOpen() {
+    const modal = $('lan-drop-modal');
+    return Boolean(modal && !modal.classList.contains('hidden'));
+  }
+
+  // 启动状态轮询（每 3 秒检查待审批同步与在线状态）
+  function startLanDropPolling() {
+    if (lanDropPollTimer) return;
+    lanDropPollTimer = setInterval(() => {
+      if (!isLanDropModalOpen() || !lanDropState.running) {
+        stopLanDropPolling();
+        return;
+      }
+      refreshLanDropStatus();
+    }, 3000);
+  }
+
+  // 停止状态轮询
+  function stopLanDropPolling() {
+    if (lanDropPollTimer) {
+      clearInterval(lanDropPollTimer);
+      lanDropPollTimer = null;
+    }
+  }
+
+  // 渲染手机端双向同步审批卡片
+  function renderLanSyncCard() {
+    const card = $('lan-sync-card');
+    const deviceEl = $('lan-sync-device');
+    if (!card) return;
+    const pending = lanDropState.running ? lanDropState.pendingSync : null;
+    const hasPending = Boolean(pending && (pending.id || pending.deviceName));
+    card.classList.toggle('hidden', !hasPending);
+    if (hasPending && deviceEl) {
+      deviceEl.textContent = pending.deviceName || '未知移动设备';
+    }
+  }
+
+  function renderLanDropQr() {
+    const qrBox = $('lan-qr-box');
+    const urlInput = $('lan-url-input');
+    if (!qrBox || !urlInput) return;
+    if (!lanDropState.running || !lanDropState.url) {
+      lanDropLastQrUrl = '';
+      qrBox.innerHTML = '';
+      urlInput.value = '';
+      return;
+    }
+    const withPin = Boolean($('lan-qr-with-pin')?.checked);
+    const targetUrl = withPin && lanDropState.urlWithPin ? lanDropState.urlWithPin : lanDropState.url;
+    urlInput.value = targetUrl;
+    if (targetUrl === lanDropLastQrUrl && qrBox.innerHTML) return;
+    lanDropLastQrUrl = targetUrl;
+    if (window.QrLite && typeof window.QrLite.toSvg === 'function') {
+      try {
+        qrBox.innerHTML = window.QrLite.toSvg(targetUrl, { size: 164, margin: 2, dark: '#140e0c', light: '#ffffff' });
+      } catch {
+        qrBox.innerHTML = '<span style="font-size:11px;color:#666">二维码生成失败</span>';
+      }
+    }
+  }
+
+  function renderLanDropUi(data) {
+    lanDropState = data || { running: false };
+    const running = Boolean(lanDropState.running);
+    const dot = $('lan-drop-dot');
+    const badge = $('lan-status-badge');
+    const toggleBtn = $('btn-lan-toggle');
+    const runCtrl = $('lan-running-controls');
+    const idleBox = $('lan-idle-placeholder');
+    const iframe = $('lan-drop-iframe');
+
+    dot?.classList.toggle('hidden', !running);
+    if (badge) {
+      badge.textContent = running ? `运行中 · 端口 ${lanDropState.port}` : '未开启';
+      badge.classList.toggle('is-live', running);
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = running ? '停止局域网密传并清零内存' : '开启局域网密传';
+      toggleBtn.classList.toggle('btn-danger', running);
+      toggleBtn.classList.toggle('btn-primary', !running);
+    }
+    runCtrl?.classList.toggle('hidden', !running);
+    idleBox?.classList.toggle('hidden', running);
+    iframe?.classList.toggle('hidden', !running);
+
+    if (running) {
+      const sel = $('lan-ip-select');
+      if (sel && Array.isArray(lanDropState.ips)) {
+        const nextIpKey = `${lanDropState.ip || ''}|${lanDropState.ips.map((i) => `${i.ip}:${i.name}`).join(',')}`;
+        if (nextIpKey !== lanDropLastIpKey) {
+          lanDropLastIpKey = nextIpKey;
+          sel.innerHTML = lanDropState.ips
+            .map((item) => `<option value="${esc(item.ip)}"${item.ip === lanDropState.ip ? ' selected' : ''}>${esc(item.ip)} (${esc(item.name)})</option>`)
+            .join('');
+        }
+      }
+      if ($('lan-pin-code')) $('lan-pin-code').textContent = lanDropState.pin || '------';
+      if ($('lan-client-stat')) $('lan-client-stat').textContent = `在线设备: ${lanDropState.connectedClients ?? 0} · 暂存: ${lanDropState.messageCount ?? 0}`;
+      renderLanDropQr();
+      renderLanSyncCard();
+
+      const nextIframeKey = `${lanDropState.port}:${lanDropState.pin}`;
+      if (iframe && nextIframeKey !== lanDropIframeKey) {
+        lanDropIframeKey = nextIframeKey;
+        const theme = document.documentElement.getAttribute('data-theme') || 'obsidian';
+        iframe.src = `http://127.0.0.1:${lanDropState.port}/?embed=1&theme=${encodeURIComponent(theme)}#pin=${encodeURIComponent(lanDropState.pin || '')}`;
+      }
+      if (isLanDropModalOpen()) {
+        startLanDropPolling();
+      }
+    } else {
+      lanDropIframeKey = '';
+      lanDropLastQrUrl = '';
+      lanDropLastIpKey = '';
+      stopLanDropPolling();
+      renderLanSyncCard();
+      if (iframe) iframe.src = 'about:blank';
+    }
+  }
+
+  async function refreshLanDropStatus() {
+    if (!state.token) return;
+    try {
+      const res = await api('/api/lan-drop/status');
+      renderLanDropUi(res);
+    } catch {
+      // 忽略未解锁或网络瞬断
+    }
+  }
+
+  async function openLanDropModal() {
+    document.body.classList.remove('sidebar-open');
+    openModal('lan-drop-modal');
+    await refreshLanDropStatus();
+  }
+
+  // 批准手机端双向加密同步请求
+  $('btn-lan-sync-approve')?.addEventListener('click', async () => {
+    if (lanSyncBusy) return;
+    const approveBtn = $('btn-lan-sync-approve');
+    const rejectBtn = $('btn-lan-sync-reject');
+    const origText = approveBtn?.textContent || '批准并双向合并';
+    lanSyncBusy = true;
+    if (approveBtn) {
+      approveBtn.disabled = true;
+      approveBtn.textContent = '合并加密中...';
+    }
+    if (rejectBtn) rejectBtn.disabled = true;
+
+    try {
+      if (!window.LanCrypto || typeof window.LanCrypto.decryptPayload !== 'function') {
+        throw new Error('端到端加密模块未加载，请刷新页面重试');
+      }
+      if (!lanDropState.pin || !lanDropState.sessionSalt) {
+        throw new Error('当前密传会话缺少配对码或盐值，请重新开启');
+      }
+
+      // 1. 拉取待审批密文信封
+      const pendingRes = await api('/api/lan-drop/sync/pending');
+      const pending = pendingRes?.envelope ? pendingRes : (pendingRes?.sync || pendingRes?.pending || pendingRes);
+      if (!pending || !pending.id || !pending.envelope) {
+        throw new Error('同步请求已过期或不存在');
+      }
+
+      // 2. 在浏览器本地使用 PIN 与 sessionSalt 解密手机端密文
+      const remotePayload = await window.LanCrypto.decryptPayload(
+        pending.envelope,
+        lanDropState.pin,
+        lanDropState.sessionSalt
+      );
+      const remoteEntries = Array.isArray(remotePayload?.entries) ? remotePayload.entries : [];
+      const remoteGroups = Array.isArray(remotePayload?.groups) ? remotePayload.groups : [];
+
+      // 3. 提交桌面后端执行无损合并并持久化 vault.enc.json
+      const applyRes = await api('/api/lan-drop/sync/apply', {
+        method: 'POST',
+        body: { entries: remoteEntries, groups: remoteGroups },
+      });
+
+      // 4. 在浏览器本地加密合并后的完整快照，回传给手机端
+      const snapSource = applyRes?.snapshot || {};
+      const mergedSnapshot = {
+        entries: Array.isArray(snapSource.entries) ? snapSource.entries : (Array.isArray(applyRes?.entries) ? applyRes.entries : []),
+        groups: Array.isArray(snapSource.groups) ? snapSource.groups : (Array.isArray(applyRes?.groups) ? applyRes.groups : state.groups),
+        syncedAt: Date.now(),
+      };
+      const mergedEnvelope = await window.LanCrypto.encryptPayload(
+        mergedSnapshot,
+        lanDropState.pin,
+        lanDropState.sessionSalt
+      );
+
+      // 5. 发布加密后的合并结果供手机端拉取
+      await api('/api/lan-drop/sync/publish', {
+        method: 'POST',
+        body: { id: pending.id, envelope: mergedEnvelope },
+      });
+
+      // 6. 刷新桌面端保险库列表并隐藏同步卡片
+      if (Array.isArray(applyRes?.entriesList)) state.entries = applyRes.entriesList;
+      if (Array.isArray(applyRes?.groups)) state.groups = applyRes.groups;
+      renderAll();
+
+      lanDropState.pendingSync = null;
+      renderLanSyncCard();
+
+      const stats = applyRes?.stats || applyRes || {};
+      const addedSites = Number(stats.addedSites ?? stats.addedEntries ?? stats.added ?? 0);
+      const mergedKeys = Number(stats.mergedKeys ?? stats.addedKeys ?? stats.updatedKeys ?? 0);
+      showToast(`双向加密同步完成（新增 ${addedSites} 站，合并 ${mergedKeys} 个 Key）`);
+      refreshLanDropStatus();
+    } catch (err) {
+      showToast(err.message || '双向加密同步失败', 'err');
+      refreshLanDropStatus();
+    } finally {
+      lanSyncBusy = false;
+      if (approveBtn) {
+        approveBtn.disabled = false;
+        approveBtn.textContent = origText;
+      }
+      if (rejectBtn) rejectBtn.disabled = false;
+    }
+  });
+
+  // 拒绝手机端同步请求
+  $('btn-lan-sync-reject')?.addEventListener('click', async () => {
+    if (lanSyncBusy) return;
+    const approveBtn = $('btn-lan-sync-approve');
+    const rejectBtn = $('btn-lan-sync-reject');
+    lanSyncBusy = true;
+    if (approveBtn) approveBtn.disabled = true;
+    if (rejectBtn) rejectBtn.disabled = true;
+
+    try {
+      const id = lanDropState.pendingSync?.id;
+      await api('/api/lan-drop/sync/reject', {
+        method: 'POST',
+        body: { id },
+      });
+      lanDropState.pendingSync = null;
+      renderLanSyncCard();
+      showToast('已拒绝手机端同步请求');
+      refreshLanDropStatus();
+    } catch (err) {
+      showToast(err.message || '拒绝同步请求失败', 'err');
+    } finally {
+      lanSyncBusy = false;
+      if (approveBtn) approveBtn.disabled = false;
+      if (rejectBtn) rejectBtn.disabled = false;
+    }
+  });
+
+  $('btn-lan-drop')?.addEventListener('click', () => openLanDropModal());
+
+  $('btn-lan-toggle')?.addEventListener('click', async () => {
+    const btn = $('btn-lan-toggle');
+    btn.disabled = true;
+    try {
+      if (lanDropState.running) {
+        const res = await api('/api/lan-drop/stop', { method: 'POST', body: {} });
+        renderLanDropUi(res);
+        showToast('已停止局域网密传并清零全部内存密文');
+      } else {
+        const res = await api('/api/lan-drop/start', { method: 'POST', body: {} });
+        renderLanDropUi(res);
+        showToast(`局域网密传已开启（配对码 ${res.pin}）`);
+      }
+    } catch (err) {
+      showToast(err.message || '操作失败', 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('lan-ip-select')?.addEventListener('change', async (e) => {
+    try {
+      const res = await api('/api/lan-drop/start', { method: 'POST', body: { ip: e.target.value } });
+      renderLanDropUi(res);
+    } catch (err) {
+      showToast(err.message || '切换网卡失败', 'err');
+    }
+  });
+
+  $('lan-qr-with-pin')?.addEventListener('change', () => renderLanDropQr());
+
+  $('btn-lan-copy-url')?.addEventListener('click', async () => {
+    const val = $('lan-url-input')?.value;
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast('已复制局域网密传链接');
+    } catch {
+      showToast('复制失败，请手动全选复制', 'err');
+    }
+  });
+
+  $('btn-lan-rotate')?.addEventListener('click', async () => {
+    try {
+      const res = await api('/api/lan-drop/rotate-pin', { method: 'POST', body: {} });
+      renderLanDropUi(res);
+      showToast(`已生成新配对码：${res.pin}`);
+    } catch (err) {
+      showToast(err.message || '刷新配对码失败', 'err');
+    }
+  });
+
+  $('btn-lan-clear')?.addEventListener('click', async () => {
+    try {
+      const res = await api('/api/lan-drop/clear', { method: 'POST', body: {} });
+      renderLanDropUi(res);
+      showToast('已清空所有暂存密文');
+    } catch (err) {
+      showToast(err.message || '清空失败', 'err');
+    }
+  });
+
+  // 接收来自局域网密传 iframe 的「一键存入保险库」请求
+  window.addEventListener('message', (event) => {
+    const data = event?.data;
+    if (!data || data.type !== 'akv-lan-import') return;
+    if (!lanDropState.running || event.origin !== `http://127.0.0.1:${lanDropState.port}`) return;
+    closeModal('lan-drop-modal');
+    openEntryModal(null, false);
+    const detectedUrl = String(data.detectedUrl || '').trim();
+    const detectedKey = String(data.detectedKey || '').trim();
+    const rawText = String(data.text || '').trim();
+    if (detectedUrl) {
+      $('entry-baseurl').value = detectedUrl;
+      try {
+        const host = new URL(detectedUrl).hostname.replace(/^api\./i, '');
+        if (host && !$('entry-name').value) $('entry-name').value = host;
+      } catch {}
+    }
+    const firstKeyInput = $('entry-keys-list')?.querySelector('.key-val-input');
+    if (firstKeyInput) {
+      firstKeyInput.value = detectedKey || (rawText.length <= 256 && !rawText.includes('\n') ? rawText : '');
+    }
+    if (rawText && (!detectedKey || rawText !== detectedKey)) {
+      const notesEl = $('entry-notes');
+      if (notesEl) notesEl.value = rawText;
+    }
+    if (detectedKey && !detectedUrl) {
+      switchEntryTab('keys');
+    }
+    showToast('已从局域网密传预填字段，核对后点击保存即可加密入库');
   });
 
   // 会话续期与锁定同步

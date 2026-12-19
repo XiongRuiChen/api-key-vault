@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#140e0c" />
+  <title>局域网加密快传 · API Key Vault</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="/app-icon.png" />
+  <script>
+    /* 首屏同步应用主题与嵌入模式，避免闪烁 */
+    (function () {
+      var themeColors = {
+        obsidian: '#140e0c',
+        porcelain: '#f5f1ea',
+        gpt: '#141414',
+        aurora: '#071318'
+      };
+      var params = new URLSearchParams(window.location.search);
+      var queryTheme = params.get('theme');
+      var storedTheme = '';
+      try {
+        storedTheme = localStorage.getItem('api_key_vault_theme') || '';
+      } catch (_) {}
+      var activeTheme = themeColors[queryTheme] ? queryTheme : (themeColors[storedTheme] ? storedTheme : 'obsidian');
+      document.documentElement.setAttribute('data-theme', activeTheme);
+      var metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute('content', themeColors[activeTheme]);
+      if (params.get('embed') === '1') {
+        document.documentElement.setAttribute('data-embed', '1');
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/lan-drop.css" />
+</head>
+<body>
+  <!-- 背景环境光与颗粒噪点层 -->
+  <div class="ambient-bg" aria-hidden="true">
+    <span class="orb orb-1"></span>
+    <span class="orb orb-2"></span>
+    <span class="orb orb-3"></span>
+    <span class="noise-layer"></span>
+  </div>
+
+  <!-- 内联 SVG 图标集 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-shield" viewBox="0 0 24 24">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        <path d="m9 12 2 2 4-4"/>
+      </symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <rect x="4" y="11" width="16" height="10" rx="2"/>
+        <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </symbol>
+      <symbol id="i-unlock" viewBox="0 0 24 24">
+        <rect x="4" y="11" width="16" height="10" rx="2"/>
+        <path d="M8 11V7a4 4 0 0 1 7.6-1.6"/>
+      </symbol>
+      <symbol id="i-send" viewBox="0 0 24 24">
+        <path d="M22 2 11 13"/>
+        <path d="m22 2-7 20-4-9-9-4 20-7z"/>
+      </symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24">
+        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+      </symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="13" height="13" rx="2"/>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24">
+        <path d="M12 3v12m0 0-4-4m4 4 4-4"/>
+        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+      </symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24">
+        <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+      </symbol>
+      <symbol id="i-flame" viewBox="0 0 24 24">
+        <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>
+      </symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M12 7v5l3 2"/>
+      </symbol>
+      <symbol id="i-key" viewBox="0 0 24 24">
+        <circle cx="7.5" cy="15.5" r="5.5"/>
+        <path d="m21 2-9.6 9.6"/>
+        <path d="m15.5 7.5 3 3L22 7l-3-3"/>
+      </symbol>
+      <symbol id="i-file" viewBox="0 0 24 24">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+        <path d="M14 2v6h6"/>
+      </symbol>
+      <symbol id="i-image" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="2"/>
+        <circle cx="8.5" cy="8.5" r="1.5"/>
+        <path d="m21 15-5-5L5 21"/>
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24">
+        <path d="M18 6 6 18M6 6l12 12"/>
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="M20 6 9 17l-5-5"/>
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+        <path d="M21 3v6h-6"/>
+      </symbol>
+      <symbol id="i-vault" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="16" rx="2"/>
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M12 9V7m0 10v-2m3-3h2M7 12h2"/>
+      </symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24">
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+        <polyline points="16 17 21 12 16 7"/>
+        <line x1="21" y1="12" x2="9" y2="12"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="app-shell">
+    <!-- 顶部品牌栏（嵌入模式下自动精简隐藏） -->
+    <header class="top-bar" id="top-bar">
+      <div class="brand-group">
+        <div class="brand-mark">
+          <svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-title">API Key Vault · 局域网快传</div>
+          <div class="brand-sub">端到端零知识加密通道</div>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <div class="theme-dots" id="theme-dots" role="group" aria-label="切换主题">
+          <button type="button" class="theme-dot" data-set-theme="obsidian" title="曜石金"></button>
+          <button type="button" class="theme-dot" data-set-theme="porcelain" title="象牙瓷"></button>
+          <button type="button" class="theme-dot" data-set-theme="gpt" title="石墨灰"></button>
+          <button type="button" class="theme-dot" data-set-theme="aurora" title="极光渊"></button>
+        </div>
+        <button type="button" id="btn-disconnect" class="btn btn-ghost btn-sm hidden" title="断开并锁定会话">
+          <svg class="ic" aria-hidden="true"><use href="#i-logout"/></svg>
+          <span>锁定</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 视图 1：PIN 配对解锁界面 -->
+    <main id="unlock-view" class="unlock-stage">
+      <section class="glass-panel unlock-card">
+        <div class="eyebrow">LAN DROP · END-TO-END ENCRYPTED</div>
+        <h1 class="unlock-title">输入配对码接入快传</h1>
+        <p class="unlock-desc">所有文本与附件均在浏览器本地以 AES-256-GCM 加密，服务端仅中转密文，不落盘、不留痕。</p>
+
+        <div id="info-banner" class="info-banner hidden" role="status">
+          <span id="info-banner-text">正在连接局域网服务…</span>
+          <button type="button" id="btn-retry-info" class="btn btn-ghost btn-xs hidden">
+            <svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>
+            <span>重试</span>
+          </button>
+        </div>
+
+        <form id="unlock-form" class="unlock-form" autocomplete="off" novalidate>
+          <div class="field-group">
+            <label class="field-label" for="pin-input">6 位动态配对码</label>
+            <input
+              id="pin-input"
+              class="input pin-input mono"
+              type="text"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              maxlength="6"
+              placeholder="000000"
+              autocomplete="one-time-code"
+              spellcheck="false"
+              required
+            />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="sender-input">本机昵称</label>
+            <input
+              id="sender-input"
+              class="input"
+              type="text"
+              maxlength="24"
+              placeholder="例如：我的手机 / 工作电脑"
+            />
+          </div>
+
+          <div id="unlock-error" class="form-error hidden" role="alert"></div>
+
+          <button type="submit" id="btn-unlock" class="btn btn-primary btn-block">
+            <svg class="ic" aria-hidden="true"><use href="#i-unlock"/></svg>
+            <span>验证并建立加密连接</span>
+          </button>
+        </form>
+
+        <div class="unlock-foot">
+          <span>支持扫码自动配对，配对码仅保存在当前页面内存中</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- 视图 2：加密快传主工作台 -->
+    <main id="workspace-view" class="workspace hidden">
+      <!-- 实时连接状态条 -->
+      <section class="status-strip glass-bar">
+        <div class="status-left">
+          <span id="conn-dot" class="status-dot is-connecting" aria-hidden="true"></span>
+          <span id="conn-label" class="status-label">正在建立加密连接…</span>
+        </div>
+        <div class="status-right">
+          <label class="inline-sender" title="修改发送者昵称">
+            <span class="inline-sender-prefix">设备</span>
+            <input id="workspace-sender" class="inline-sender-input" type="text" maxlength="24" />
+          </label>
+          <button type="button" id="btn-lock-inline" class="btn btn-ghost btn-xs embed-only-lock" title="断开并锁定会话">
+            <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
+            <span>锁定</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 服务停止横幅 -->
+      <div id="shutdown-banner" class="shutdown-banner hidden" role="alert">
+        <span>主机端已关闭局域网快传服务，当前通道已停止接收与发送新消息。</span>
+      </div>
+
+      <!-- 主双栏/单栏响应式内容区 -->
+      <div class="workspace-grid">
+        <!-- 发送面板 -->
+        <section class="glass-panel composer-card">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 class="panel-title">加密发送</h2>
+              <span class="panel-hint">支持密钥、接口地址、备注或文件</span>
+            </div>
+            <span class="badge badge-subtle mono" id="max-size-badge">最大 5 MB</span>
+          </div>
+
+          <form id="composer-form" class="composer-form" novalidate>
+            <div id="drop-zone" class="drop-zone">
+              <textarea
+                id="msg-input"
+                class="composer-textarea"
+                rows="4"
+                placeholder="粘贴 API Key、Base URL、账号密码或临时笔记…&#10;也可直接拖拽文件 / 粘贴截图至此区域"
+              ></textarea>
+
+              <!-- 附件预览条 -->
+              <div id="attachment-preview" class="attachment-chip hidden">
+                <div id="attachment-thumb-wrap" class="attachment-thumb-wrap hidden">
+                  <img id="attachment-thumb" class="attachment-thumb" alt="附件预览" />
+                </div>
+                <div class="attachment-meta">
+                  <div id="attachment-name" class="attachment-name"></div>
+                  <div id="attachment-size" class="attachment-size mono"></div>
+                </div>
+                <button type="button" id="btn-remove-attachment" class="icon-btn" title="移除附件" aria-label="移除附件">
+                  <svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>
+                </button>
+              </div>
+
+              <div class="drop-overlay" aria-hidden="true">
+                <span>松开鼠标添加加密附件</span>
+              </div>
+            </div>
+
+            <div class="composer-controls">
+              <div class="controls-left">
+                <input id="file-input" type="file" class="hidden" />
+                <button type="button" id="btn-pick-file" class="btn btn-secondary btn-sm">
+                  <svg class="ic" aria-hidden="true"><use href="#i-paperclip"/></svg>
+                  <span>附件</span>
+                </button>
+
+                <label class="toggle-check" title="解密查看一次后服务端立即销毁">
+                  <input id="burn-check" type="checkbox" checked />
+                  <span class="toggle-box" aria-hidden="true"></span>
+                  <span class="toggle-text">阅后即焚（解密一次即销毁）</span>
+                </label>
+              </div>
+
+              <div class="controls-right">
+                <label class="ttl-select-wrap">
+                  <span class="ttl-label">有效期</span>
+                  <select id="ttl-select" class="select-input">
+                    <option value="180">3 分钟</option>
+                    <option value="600" selected>10 分钟</option>
+                    <option value="1800">30 分钟</option>
+                    <option value="3600">60 分钟</option>
+                  </select>
+                </label>
+
+                <button type="submit" id="btn-send" class="btn btn-primary btn-send">
+                  <svg class="ic" aria-hidden="true"><use href="#i-send"/></svg>
+                  <span>加密发送</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <!-- 实时收件箱 -->
+        <section class="glass-panel inbox-card">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 class="panel-title">实时收件箱</h2>
+              <span class="count-pill mono" id="inbox-count">0</span>
+            </div>
+            <div class="inbox-head-actions">
+              <button type="button" id="btn-clear-local" class="btn btn-ghost btn-xs hidden" title="清除本页已解密的本地缓存">
+                <svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg>
+                <span>清屏</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="inbox-list" class="inbox-list">
+            <div class="empty-state" id="empty-state">
+              <div class="empty-icon">
+                <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
+              </div>
+              <div class="empty-title">暂无加密消息</div>
+              <div class="empty-desc">在手机或电脑端发送内容后，这里将实时同步密文卡片。</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 轻提示容器 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/lan-crypto.js"></script>
+  <script src="/lan-drop.js"></script>
+</body>
+</html>

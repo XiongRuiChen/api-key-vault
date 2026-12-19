@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">API Key Vault</string>
+    <string name="qr_scan_prompt">将桌面端同步二维码置于取景框内</string>
+    <string name="biometric_enable_title">启用生物识别解锁</string>
+    <string name="biometric_enable_subtitle">验证身份以通过硬件密钥库安全封装主密码</string>
+    <string name="biometric_unlock_title">解锁 API Key Vault</string>
+    <string name="biometric_unlock_subtitle">验证生物识别信息以解密本地密钥库</string>
+    <string name="biometric_cancel">取消</string>
+</resources>
