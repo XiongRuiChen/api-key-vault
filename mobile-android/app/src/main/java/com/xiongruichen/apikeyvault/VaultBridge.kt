@@ -83,8 +83,10 @@ class VaultBridge(
             put("release", Build.VERSION.RELEASE ?: "")
             put("manufacturer", Build.MANUFACTURER ?: "")
             put("model", Build.MODEL ?: "")
+            val enrolled = biometricAuth.isBiometricEnrolled()
             put("biometricAvailable", biometricAuth.canAuthenticate())
-            put("biometricEnabled", biometricAuth.isBiometricEnrolled())
+            put("biometricEnabled", enrolled)
+            put("hasBiometricKey", enrolled)
         }
         return info.toString()
     }

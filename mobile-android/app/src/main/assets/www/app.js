@@ -132,14 +132,19 @@
         try {
           var raw = window.VaultNative.getDeviceInfo();
           var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-          return Object.assign({
+          var info = Object.assign({
             platform: 'android',
             model: 'Android',
             sdkInt: 0,
             appVersion: '1.0.0',
             biometricAvailable: false,
+            biometricEnabled: false,
             hasBiometricKey: false
           }, parsed || {});
+          var enrolled = Boolean(info.hasBiometricKey || info.biometricEnabled);
+          info.hasBiometricKey = enrolled;
+          info.biometricEnabled = enrolled;
+          return info;
         } catch (_) {}
       }
       return {
@@ -900,7 +905,7 @@
       dom.setupForm.classList.add('hidden');
       dom.unlockForm.classList.remove('hidden');
       dom.authSubtitle.textContent = '输入主密码或使用生物识别解锁保险库';
-      var canBio = Boolean(state.deviceInfo.biometricAvailable && state.deviceInfo.hasBiometricKey);
+      var canBio = Boolean(state.deviceInfo.biometricAvailable && (state.deviceInfo.hasBiometricKey || state.deviceInfo.biometricEnabled));
       dom.btnBiometricUnlock.classList.toggle('hidden', !canBio);
       dom.unlockPassword.value = '';
     } else {
