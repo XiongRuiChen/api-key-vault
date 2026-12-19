@@ -257,6 +257,39 @@
       return copied;
     },
 
+    saveToDownloads: function (filename, mimeType, base64Data) {
+      var name = String(filename || 'attachment.bin');
+      var mime = String(mimeType || 'application/octet-stream');
+      var b64 = String(base64Data || '');
+      if (this.isNative() && typeof window.VaultNative.saveToDownloads === 'function') {
+        try {
+          var raw = window.VaultNative.saveToDownloads(name, mime, b64);
+          return JSON.parse(raw);
+        } catch (err) {
+          return { ok: false, error: err.message || '保存失败' };
+        }
+      }
+      // 浏览器降级下载
+      try {
+        var pure = b64.indexOf('base64,') >= 0 ? b64.split('base64,')[1] : b64;
+        var bin = atob(pure);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var blob = new Blob([bytes], { type: mime });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        return { ok: true, savedPath: 'Download/APIKEYVAULT/' + name, size: bytes.length };
+      } catch (err) {
+        return { ok: false, error: err.message || '浏览器保存失败' };
+      }
+    },
+
     httpRequest: function (opts) {
       var url = String(opts.url || '');
       var method = String(opts.method || 'GET').toUpperCase();
@@ -1795,11 +1828,14 @@
           headers: { 'X-Lan-Auth': state.lan.pinAuth },
           timeoutMs: 8000
         });
+        if (pollRes.status === 404) {
+          throw new Error('桌面端已拒绝本次同步请求或会话已过期');
+        }
         if (!pollRes.ok || !pollRes.body) continue;
 
         var pollJson = JSON.parse(pollRes.body);
         var st = pollJson.status || (pollJson.proposal && pollJson.proposal.status) || '';
-        if (st === 'approved' || st === 'completed') {
+        if (pollJson.envelope || pollJson.mergedEnvelope || st === 'approved' || st === 'completed') {
           finalData = pollJson;
           break;
         }
@@ -1842,13 +1878,53 @@
     }
   }
 
-  // 发送局域网加密消息
+  // 手机端待发附件暂存 { name, type, size, dataBase64 } | null
+  var pendingLanAttachment = null;
+
+  function formatFileSize(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function renderPendingLanAttachment() {
+    var box = document.getElementById('lan-attach-preview');
+    if (!box) return;
+    if (!pendingLanAttachment) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML =
+      '<span class="lan-attach-name">' + esc(pendingLanAttachment.name) + ' (' + formatFileSize(pendingLanAttachment.size) + ')</span>' +
+      '<button type="button" class="btn btn-sm btn-ghost" id="btn-lan-attach-clear">移除</button>';
+    var clr = document.getElementById('btn-lan-attach-clear');
+    if (clr) {
+      clr.addEventListener('click', function () {
+        pendingLanAttachment = null;
+        var fi = document.getElementById('lan-file-input');
+        if (fi) fi.value = '';
+        renderPendingLanAttachment();
+      });
+    }
+  }
+
+  function utf8ToBase64(str) {
+    var bytes = new TextEncoder().encode(String(str || ''));
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  // 发送局域网加密消息（支持文本 + 可选 5 MB 以内附件）
   async function handleLanSend(e) {
     e.preventDefault();
     if (!state.lan.paired) return;
     var text = dom.lanMsgInput.value.trim();
-    if (!text) {
-      showToast('请输入要发送的内容', 'err');
+    if (!text && !pendingLanAttachment) {
+      showToast('请输入要发送的内容或选择附件', 'err');
       return;
     }
 
@@ -1856,7 +1932,11 @@
     dom.btnLanSend.textContent = '加密中...';
     try {
       var envelope = await window.LanCrypto.encryptPayload(
-        { type: 'text', text: text, createdAt: Date.now() },
+        {
+          text: text,
+          attachment: pendingLanAttachment || null,
+          sentAt: Date.now()
+        },
         state.lan.pin,
         state.lan.sessionSalt
       );
@@ -1871,13 +1951,17 @@
           sender: state.deviceInfo.model || 'Android',
           ttlSeconds: Number(dom.lanTtlSelect.value) || 600,
           burnAfterRead: dom.lanBurnToggle.checked,
-          hasAttachment: false,
+          hasAttachment: Boolean(pendingLanAttachment),
           envelope: envelope
         }),
-        timeoutMs: 12000
+        timeoutMs: 20000
       });
       if (!res.ok) throw new Error(res.error || ('HTTP ' + res.status));
       dom.lanMsgInput.value = '';
+      pendingLanAttachment = null;
+      var fi = document.getElementById('lan-file-input');
+      if (fi) fi.value = '';
+      renderPendingLanAttachment();
       showToast('已端到端加密发送', 'ok');
       await refreshLanMessages(true);
     } catch (err) {
@@ -1895,16 +1979,25 @@
         url: state.lan.baseUrl + '/api/lan/messages/' + encodeURIComponent(msgId) + '/consume',
         method: 'POST',
         headers: { 'X-Lan-Auth': state.lan.pinAuth },
-        timeoutMs: 10000
+        timeoutMs: 20000
       });
       if (!res.ok || !res.body) throw new Error(res.error || '消息已过期或被销毁');
       var data = JSON.parse(res.body);
       var plain = await window.LanCrypto.decryptPayload(data.envelope, state.lan.pin, state.lan.sessionSalt);
-      var text = (plain && typeof plain.text === 'string') ? plain.text : JSON.stringify(plain);
+      var text = (plain && typeof plain.text === 'string') ? plain.text : '';
+      var attachment = (plain && plain.attachment && typeof plain.attachment === 'object' && plain.attachment.dataBase64)
+        ? {
+            name: String(plain.attachment.name || 'attachment.bin'),
+            type: String(plain.attachment.type || 'application/octet-stream'),
+            size: Number(plain.attachment.size) || 0,
+            dataBase64: String(plain.attachment.dataBase64)
+          }
+        : null;
       var keyMatch = text.match(KEY_REGEX);
       var urlMatch = text.match(URL_REGEX);
       state.lan.decryptedMap.set(msgId, {
         text: text,
+        attachment: attachment,
         detectedKey: keyMatch ? keyMatch[0] : '',
         detectedUrl: urlMatch ? urlMatch[0].replace(/[),.;]+$/, '') : '',
         sender: (data.message && data.message.sender) || '桌面端',
@@ -1932,7 +2025,7 @@
     state.lan.decryptedMap.forEach(function (dec, id) {
       if (!seen.has(id)) {
         combined.unshift({
-          meta: { id: id, sender: dec.sender, createdAt: dec.createdAt, burnAfterRead: dec.burned },
+          meta: { id: id, sender: dec.sender, createdAt: dec.createdAt, burnAfterRead: dec.burned, hasAttachment: Boolean(dec.attachment) },
           decrypted: dec
         });
       }
@@ -1950,18 +2043,43 @@
       var d = new Date(m.createdAt || Date.now());
       var timeStr = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
       var burnTag = m.burnAfterRead ? '<span class="badge-pill is-warn">阅后即焚</span>' : '';
+      var attachTag = m.hasAttachment ? '<span class="badge-pill">含附件</span>' : '';
 
       if (dec) {
         var saveKeyBtn = dec.detectedKey
           ? '<button type="button" class="btn btn-sm btn-accent-soft" data-lan-save-key="' + esc(m.id) + '">一键存入保险库</button>'
           : '';
+        var copyBtn = dec.text
+          ? '<button type="button" class="btn btn-sm btn-primary" data-lan-copy="' + esc(m.id) + '">复制内容</button>'
+          : '';
+        var saveTextBtn = dec.text
+          ? '<button type="button" class="btn btn-sm btn-ghost" data-lan-save-text="' + esc(m.id) + '">存为文件</button>'
+          : '';
+        var attachHtml = '';
+        if (dec.attachment) {
+          var isImg = /^image\//i.test(dec.attachment.type || '');
+          var pureB64 = dec.attachment.dataBase64.indexOf('base64,') >= 0
+            ? dec.attachment.dataBase64
+            : ('data:' + dec.attachment.type + ';base64,' + dec.attachment.dataBase64);
+          attachHtml =
+            '<div class="lan-attach-card">' +
+              (isImg ? '<img class="lan-attach-img" src="' + esc(pureB64) + '" alt="' + esc(dec.attachment.name) + '">' : '') +
+              '<div class="lan-attach-row">' +
+                '<span class="lan-attach-name mono">' + esc(dec.attachment.name) + '</span>' +
+                '<span class="mono">' + formatFileSize(dec.attachment.size) + '</span>' +
+              '</div>' +
+              '<button type="button" class="btn btn-sm btn-primary btn-block" data-lan-save-file="' + esc(m.id) + '">保存到 Download/APIKEYVAULT</button>' +
+            '</div>';
+        }
         return (
           '<div class="lan-msg-card">' +
-            '<div class="lan-msg-meta"><span>' + esc(m.sender) + ' · ' + timeStr + '</span>' + burnTag + '</div>' +
-            '<div class="lan-msg-body mono">' + esc(dec.text) + '</div>' +
+            '<div class="lan-msg-meta"><span>' + esc(m.sender) + ' · ' + timeStr + '</span><span>' + attachTag + ' ' + burnTag + '</span></div>' +
+            (dec.text ? '<div class="lan-msg-body mono">' + esc(dec.text) + '</div>' : '') +
+            attachHtml +
             '<div class="lan-msg-actions">' +
-              '<button type="button" class="btn btn-sm btn-primary" data-lan-copy="' + esc(m.id) + '">复制内容</button>' +
+              copyBtn +
               saveKeyBtn +
+              saveTextBtn +
             '</div>' +
           '</div>'
         );
@@ -1969,7 +2087,7 @@
 
       return (
         '<div class="lan-msg-card">' +
-          '<div class="lan-msg-meta"><span>' + esc(m.sender) + ' · ' + timeStr + '</span>' + burnTag + '</div>' +
+          '<div class="lan-msg-meta"><span>' + esc(m.sender) + ' · ' + timeStr + '</span><span>' + attachTag + ' ' + burnTag + '</span></div>' +
           '<div class="lan-msg-body" style="color:var(--text-3);">[AES-256-GCM 端到端加密密文]</div>' +
           '<div class="lan-msg-actions">' +
             '<button type="button" class="btn btn-sm btn-secondary" data-lan-decrypt="' + esc(m.id) + '">解密读取</button>' +
@@ -2365,8 +2483,68 @@
             notes: '来自局域网密传'
           });
         }
+        return;
+      }
+      var saveFileBtn = e.target.closest('[data-lan-save-file]');
+      if (saveFileBtn) {
+        var fRec = state.lan.decryptedMap.get(saveFileBtn.getAttribute('data-lan-save-file'));
+        if (fRec && fRec.attachment) {
+          var saved = bridge.saveToDownloads(fRec.attachment.name, fRec.attachment.type, fRec.attachment.dataBase64);
+          if (saved && saved.ok) {
+            showToast('已保存至 ' + saved.savedPath, 'ok');
+          } else {
+            showToast('保存失败：' + ((saved && saved.error) || '未知错误'), 'err');
+          }
+        }
+        return;
+      }
+      var saveTextBtn = e.target.closest('[data-lan-save-text]');
+      if (saveTextBtn) {
+        var tRec = state.lan.decryptedMap.get(saveTextBtn.getAttribute('data-lan-save-text'));
+        if (tRec && tRec.text) {
+          var trimmedTxt = tRec.text.trim();
+          var isJson = (trimmedTxt.startsWith('{') && trimmedTxt.endsWith('}')) || (trimmedTxt.startsWith('[') && trimmedTxt.endsWith(']'));
+          var ext = isJson ? 'json' : 'txt';
+          var mime = isJson ? 'application/json' : 'text/plain';
+          var fname = 'lan-drop-' + Date.now() + '.' + ext;
+          var savedT = bridge.saveToDownloads(fname, mime, utf8ToBase64(tRec.text));
+          if (savedT && savedT.ok) {
+            showToast('已保存至 ' + savedT.savedPath, 'ok');
+          } else {
+            showToast('保存失败：' + ((savedT && savedT.error) || '未知错误'), 'err');
+          }
+        }
       }
     });
+
+    // 手机端密传附件选择（限制 5 MB）
+    var attachBtn = document.getElementById('btn-lan-attach');
+    var attachInput = document.getElementById('lan-file-input');
+    if (attachBtn && attachInput) {
+      attachBtn.addEventListener('click', function () { attachInput.click(); });
+      attachInput.addEventListener('change', function () {
+        var file = attachInput.files && attachInput.files[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) {
+          showToast('附件超过 5 MB 限制', 'err');
+          attachInput.value = '';
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var result = String(reader.result || '');
+          var b64 = result.indexOf('base64,') >= 0 ? result.split('base64,')[1] : result;
+          pendingLanAttachment = {
+            name: file.name || 'file.bin',
+            type: file.type || 'application/octet-stream',
+            size: file.size || 0,
+            dataBase64: b64
+          };
+          renderPendingLanAttachment();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
 
     // Tab 3: 迷你探针
     dom.probeSiteSelect.addEventListener('change', function () {
@@ -2451,7 +2629,7 @@
     listEl.innerHTML = opts.map(function (opt, idx) {
       var selected = idx === selectEl.selectedIndex;
       return '<button type="button" class="picker-opt' + (selected ? ' is-selected' : '') + '" data-opt-idx="' + idx + '" role="option" aria-selected="' + (selected ? 'true' : 'false') + '">' +
-        '<span>' + escapeHtml(opt.textContent || '') + '</span>' +
+        '<span>' + esc(opt.textContent || '') + '</span>' +
         '<svg class="picker-opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
         '</button>';
     }).join('');

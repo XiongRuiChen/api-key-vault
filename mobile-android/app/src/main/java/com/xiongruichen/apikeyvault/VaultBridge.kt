@@ -3,12 +3,16 @@ package com.xiongruichen.apikeyvault
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.view.WindowInsetsControllerCompat
@@ -394,6 +398,79 @@ class VaultBridge(
                 }.toString()
                 dispatchJsCallback("window.__onNativeFileImport", payload)
             }
+        }
+    }
+
+    /**
+     * 将局域网接收的附件直接保存到系统 Download/APIKEYVAULT 目录（Android 10+ 零权限 MediaStore 写入）
+     */
+    @JavascriptInterface
+    fun saveToDownloads(filename: String, mimeType: String, base64Data: String): String {
+        return try {
+            val cleanName = filename
+                .replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_")
+                .trim()
+                .ifBlank { "attachment_${System.currentTimeMillis()}.bin" }
+            val safeMime = mimeType.trim().ifBlank { "application/octet-stream" }
+            val pureB64 = base64Data.substringAfter("base64,", base64Data)
+            val bytes = Base64.decode(pureB64, Base64.DEFAULT)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = activity.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
+                    put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/APIKEYVAULT")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("无法在 Download/APIKEYVAULT 创建文件")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: throw IllegalStateException("无法打开下载目录输出流")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+                JSONObject().apply {
+                    put("ok", true)
+                    put("savedPath", "Download/APIKEYVAULT/$cleanName")
+                    put("size", bytes.size)
+                }.toString()
+            } else {
+                @Suppress("DEPRECATION")
+                val pubDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "APIKEYVAULT"
+                )
+                val targetDir = if ((pubDir.exists() || pubDir.mkdirs()) && pubDir.canWrite()) {
+                    pubDir
+                } else {
+                    File(activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "APIKEYVAULT").apply {
+                        mkdirs()
+                    }
+                }
+                val targetFile = File(targetDir, cleanName)
+                FileOutputStream(targetFile).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                JSONObject().apply {
+                    put("ok", true)
+                    put("savedPath", "Download/APIKEYVAULT/$cleanName")
+                    put("size", bytes.size)
+                }.toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "保存文件失败")
+            }.toString()
         }
     }
 

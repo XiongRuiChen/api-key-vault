@@ -240,8 +240,11 @@
             </div>
 
             <form id="lan-send-form" class="lan-composer" autocomplete="off">
-              <textarea id="lan-msg-input" rows="3" placeholder="粘贴 API Key、中转站网址或文本，发送前将在本机加密..."></textarea>
+              <textarea id="lan-msg-input" rows="3" placeholder="粘贴 API Key、中转站网址或文本，也可附加 JSON/图片/小文件..."></textarea>
+              <div id="lan-attach-preview" class="lan-attach-preview hidden"></div>
               <div class="composer-options">
+                <button type="button" id="btn-lan-attach" class="btn btn-sm btn-ghost">附件</button>
+                <input id="lan-file-input" type="file" class="hidden">
                 <label class="toggle-chip">
                   <input id="lan-burn-toggle" type="checkbox" checked>
                   <span>阅后即焚</span>
