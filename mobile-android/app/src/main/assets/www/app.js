@@ -571,6 +571,9 @@
     lanConnectedUrl: document.getElementById('lan-connected-url'),
     btnLanDisconnect: document.getElementById('btn-lan-disconnect'),
     syncStatusBadge: document.getElementById('sync-status-badge'),
+    desktopPushBox: document.getElementById('desktop-push-box'),
+    desktopPushSub: document.getElementById('desktop-push-sub'),
+    btnAcceptDesktopPush: document.getElementById('btn-accept-desktop-push'),
     syncProgressBox: document.getElementById('sync-progress-box'),
     syncProgressTitle: document.getElementById('sync-progress-title'),
     syncProgressSub: document.getElementById('sync-progress-sub'),
@@ -1780,9 +1783,78 @@
     try {
       var data = JSON.parse(res.body);
       state.lan.messages = Array.isArray(data.messages) ? data.messages : [];
+      if (dom.desktopPushBox) {
+        if (data.desktopPush && data.desktopPush.id) {
+          dom.desktopPushBox.classList.remove('hidden');
+          if (dom.desktopPushSub) {
+            dom.desktopPushSub.textContent = '共 ' + (data.desktopPush.entryCount || 0) + ' 个站点 · 阅后即焚';
+          }
+        } else {
+          dom.desktopPushBox.classList.add('hidden');
+        }
+      }
       renderLanInbox();
       if (!silent) showToast('已刷新密传收件箱', 'ok');
     } catch (_) {}
+  }
+
+  // 接收电脑端主动推送的加密同步快照并与本地无损合并
+  async function acceptDesktopPushSync() {
+    if (!state.lan.paired) return;
+    var btn = dom.btnAcceptDesktopPush;
+    if (btn) { btn.disabled = true; btn.textContent = '合并中...'; }
+    try {
+      var res = await bridge.httpRequest({
+        url: state.lan.baseUrl + '/api/lan/sync/desktop-pull',
+        method: 'POST',
+        headers: { 'X-Lan-Auth': state.lan.pinAuth },
+        timeoutMs: 15000
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(res.error || '推送已过期或已被接收');
+      }
+      var data = JSON.parse(res.body);
+      if (!data.envelope) throw new Error('电脑端未返回有效密文信封');
+      var remotePlain = await window.LanCrypto.decryptPayload(data.envelope, state.lan.pin, state.lan.sessionSalt);
+      var remoteNorm = normalizeVaultData(remotePlain);
+
+      // 无损合并电脑端推送与手机本地条目（按 id 优先匹配，保留双方唯一 Key 与新增站点）
+      var mergedMap = new Map();
+      (remoteNorm.entries || []).forEach(function (e) { mergedMap.set(e.id, e); });
+      (state.vault.entries || []).forEach(function (local) {
+        var existing = mergedMap.get(local.id);
+        if (!existing) {
+          mergedMap.set(local.id, local);
+        } else {
+          var keySeen = new Set((existing.keys || []).map(function (k) { return k.key; }));
+          (local.keys || []).forEach(function (lk) {
+            if (lk && lk.key && !keySeen.has(lk.key)) {
+              existing.keys.push(lk);
+              keySeen.add(lk.key);
+            }
+          });
+          if (existing.keys.length && !existing.apiKey) existing.apiKey = existing.keys[0].key;
+        }
+      });
+
+      var mergedGroups = Array.from(new Set([].concat(remoteNorm.groups || [], state.vault.groups || [])));
+      state.vault = normalizeVaultData({
+        version: 1,
+        groups: mergedGroups,
+        entries: Array.from(mergedMap.values()),
+        deletedIds: {}
+      });
+      await persistVault();
+      renderAll();
+      if (dom.desktopPushBox) dom.desktopPushBox.classList.add('hidden');
+      dom.syncStatusBadge.textContent = '已同步';
+      dom.syncStatusBadge.className = 'status-badge is-ok';
+      showToast('已接收电脑端同步并合并 · 共 ' + state.vault.entries.length + ' 个站点', 'ok');
+    } catch (err) {
+      showToast('接收同步失败：' + (err.message || '未知错误'), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '接收合并'; }
+    }
   }
 
   // 一键双向加密同步
@@ -2171,7 +2243,7 @@
         : (proto === 'gemini' ? ['gemini-2.5-flash', 'gemini-2.5-pro'] : ['gpt-4o-mini', 'gpt-4o', 'deepseek-chat'])
     );
     currentProbeModels = models.slice();
-    if (!dom.probeModelInput.value.trim() || preselectEntryId) {
+    if (!dom.probeModelInput.value.trim() || models.indexOf(dom.probeModelInput.value.trim()) === -1) {
       dom.probeModelInput.value = models[0] || '';
     }
   }
@@ -2657,6 +2729,9 @@
     });
     dom.btnLanDisconnect.addEventListener('click', function () { disconnectLan(false); });
     dom.btnStartSync.addEventListener('click', startBidirectionalSync);
+    if (dom.btnAcceptDesktopPush) {
+      dom.btnAcceptDesktopPush.addEventListener('click', acceptDesktopPushSync);
+    }
     dom.btnSyncCancel.addEventListener('click', function () { state.lan.syncCancelled = true; });
     dom.btnLanRefresh.addEventListener('click', function () { refreshLanMessages(false); });
     dom.lanSendForm.addEventListener('submit', handleLanSend);

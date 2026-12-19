@@ -214,6 +214,14 @@
             </div>
             <p class="card-desc">将手机端站点与分组经 AES-256-GCM 加密提交至桌面端，桌面端点击批准后自动合并并回写手机保险库。</p>
 
+            <div id="desktop-push-box" class="sync-progress hidden">
+              <div class="sync-progress-text">
+                <div id="desktop-push-title">收到电脑端加密同步推送</div>
+                <div id="desktop-push-sub" class="mono">共 0 个站点</div>
+              </div>
+              <button type="button" id="btn-accept-desktop-push" class="btn btn-sm btn-primary">接收合并</button>
+            </div>
+
             <div id="sync-progress-box" class="sync-progress hidden">
               <div class="spinner"></div>
               <div class="sync-progress-text">

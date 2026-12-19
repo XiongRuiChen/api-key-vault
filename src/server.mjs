@@ -554,6 +554,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, id: published.id });
     }
 
+    if (pathname === '/api/lan-drop/sync/push' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const pushed = lanDrop.publishDesktopPush({
+        envelope: body.envelope,
+        entryCount: body.entryCount,
+      });
+      return sendJson(res, 200, pushed);
+    }
+
     if (pathname === '/api/lan-drop/sync/reject' && method === 'POST') {
       const body = await readJsonBody(req);
       lanDrop.rejectPendingSync(body.id);

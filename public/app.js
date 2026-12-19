@@ -3275,6 +3275,47 @@
     }
   });
 
+  // 桌面端主动加密推送保险库快照至手机端
+  $('btn-lan-sync-push')?.addEventListener('click', async () => {
+    const btn = $('btn-lan-sync-push');
+    if (!lanDropState.running || !lanDropState.pin || !lanDropState.sessionSalt) {
+      return showToast('请先开启局域网密传服务', 'err');
+    }
+    if (!window.LanCrypto || typeof window.LanCrypto.encryptPayload !== 'function') {
+      return showToast('端到端加密模块未加载，请刷新页面重试', 'err');
+    }
+    const origText = btn?.textContent || '向手机推送加密同步快照';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '加密推送中...';
+    }
+    try {
+      const snapshot = {
+        version: 1,
+        entries: state.entries || [],
+        groups: state.groups || [],
+        syncedAt: Date.now(),
+      };
+      const envelope = await window.LanCrypto.encryptPayload(
+        snapshot,
+        lanDropState.pin,
+        lanDropState.sessionSalt
+      );
+      await api('/api/lan-drop/sync/push', {
+        method: 'POST',
+        body: { envelope, entryCount: snapshot.entries.length },
+      });
+      showToast(`已加密推送 ${snapshot.entries.length} 个站点，请在手机「同步密传」页点击接收合并`);
+    } catch (err) {
+      showToast(err.message || '推送同步快照失败', 'err');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  });
+
   // 拒绝手机端同步请求
   $('btn-lan-sync-reject')?.addEventListener('click', async () => {
     if (lanSyncBusy) return;

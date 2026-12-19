@@ -240,8 +240,10 @@ export function createLanDropManager({ publicDir }) {
   const sseClients = new Set();
   // 按来源 IP 统计的认证失败限流表 Map<ip, { fails: number[], blockedUntil: number }>
   const authRateLimits = new Map();
-  // 待桌面端确认的双向同步提案 { id, deviceName, envelope, createdAt } | null
+  // 待桌面端确认的双向同步提案 { id, deviceName, summary, envelope, createdAt } | null
   let pendingSync = null;
+  // 桌面端主动推送的加密同步快照 { id, envelope, entryCount, createdAt, expiresAt } | null
+  let desktopPush = null;
   // 已发布待移动端一次性拉取的同步结果 Map<id, { id, envelope, createdAt, expiresAt }>
   const syncResults = new Map();
 
@@ -307,6 +309,9 @@ export function createLanDropManager({ publicDir }) {
       if (record.expiresAt <= now) {
         syncResults.delete(id);
       }
+    }
+    if (desktopPush && desktopPush.expiresAt <= now) {
+      desktopPush = null;
     }
     for (const [ipKey, entry] of authRateLimits.entries()) {
       if (entry.blockedUntil <= now) {
@@ -508,9 +513,13 @@ export function createLanDropManager({ publicDir }) {
       // 4. 以下接口均要求携带 X-Lan-Auth 请求头
       if (pathname === '/api/lan/messages' && method === 'GET') {
         if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
+        const msgs = listMessageMetas();
         return sendJson(res, 200, {
           ok: true,
-          messages: listMessageMetas(),
+          messages: msgs,
+          desktopPush: desktopPush
+            ? { id: desktopPush.id, entryCount: desktopPush.entryCount, createdAt: desktopPush.createdAt }
+            : null,
         });
       }
 
@@ -658,6 +667,23 @@ export function createLanDropManager({ publicDir }) {
         return sendJson(res, 404, { ok: false, error: '同步结果不存在、已取走或已被拒绝' });
       }
 
+      // 9. 移动端拉取电脑端主动发起的加密同步推送（阅后即焚）
+      if (pathname === '/api/lan/sync/desktop-pull' && method === 'POST') {
+        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
+        purgeExpired();
+        if (!desktopPush) {
+          return sendJson(res, 404, { ok: false, error: '暂无电脑端同步推送或已过期' });
+        }
+        const pulled = desktopPush;
+        desktopPush = null;
+        return sendJson(res, 200, {
+          ok: true,
+          id: pulled.id,
+          entryCount: pulled.entryCount,
+          envelope: pulled.envelope,
+        });
+      }
+
       return sendJson(res, 404, { ok: false, error: '接口不存在' });
     } catch (err) {
       return sendJson(res, err?.statusCode || 400, {
@@ -793,6 +819,7 @@ export function createLanDropManager({ publicDir }) {
     messages.clear();
     authRateLimits.clear();
     pendingSync = null;
+    desktopPush = null;
     syncResults.clear();
 
     pin = generatePin();
@@ -808,6 +835,7 @@ export function createLanDropManager({ publicDir }) {
   function clearMessages() {
     messages.clear();
     pendingSync = null;
+    desktopPush = null;
     syncResults.clear();
     broadcastSse('cleared', { clearedAt: Date.now() });
     return { ok: true };
@@ -859,6 +887,32 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
+   * 桌面端主动发布加密同步推送（内存保留 5 分钟，移动端取走即焚）
+   */
+  function publishDesktopPush({ envelope, entryCount = 0 } = {}) {
+    if (!running) {
+      throw httpError('局域网密传服务未启动', 400);
+    }
+    if (!validateEnvelope(envelope)) {
+      throw httpError('无效的加密信封（必须包含非空字符串字段 ct、iv、tag、salt）', 400);
+    }
+    const now = Date.now();
+    desktopPush = {
+      id: crypto.randomBytes(12).toString('hex'),
+      envelope,
+      entryCount: Number(entryCount) || 0,
+      createdAt: now,
+      expiresAt: now + SYNC_RESULT_TTL_MS,
+    };
+    broadcastSse('desktop_sync_push', {
+      id: desktopPush.id,
+      entryCount: desktopPush.entryCount,
+      createdAt: desktopPush.createdAt,
+    });
+    return { ok: true, id: desktopPush.id, entryCount: desktopPush.entryCount, createdAt: desktopPush.createdAt };
+  }
+
+  /**
    * 停止服务并彻底擦除内存中的消息与密钥材料
    */
   async function stop() {
@@ -871,6 +925,7 @@ export function createLanDropManager({ publicDir }) {
     messages.clear();
     authRateLimits.clear();
     pendingSync = null;
+    desktopPush = null;
     syncResults.clear();
 
     pin = null;
@@ -907,6 +962,7 @@ export function createLanDropManager({ publicDir }) {
     clearMessages,
     getPendingSync,
     publishSyncResult,
+    publishDesktopPush,
     rejectPendingSync,
     stop,
   };
