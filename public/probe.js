@@ -982,7 +982,7 @@
     const enableDeliverFile = Boolean($('st-deliver-file')?.checked);
     const userSys = $('st-system-prompt').value.trim();
     const deliverHint = enableDeliverFile
-      ? '当用户要求生成文件、网页、SVG 矢量图或完整代码文件时，你可以直接调用 deliver_file 工具（或使用 <vault-file name="文件名.后缀">完整内容</vault-file>）把完整文件发送给用户，避免只输出片段。'
+      ? '当用户要求生成独立文件供下载时，可调用 deliver_file 工具（或使用 <vault-file name="文件名.后缀">完整内容</vault-file>）发送完整文件；但如果用户明确要求将代码直接放在 Markdown 代码块（如 ```html 或 ```svg）中，请直接输出完整代码块即可，无需纠结或额外调用 deliver_file。'
       : '';
     const systemPrompt = [userSys, deliverHint].filter(Boolean).join('\n\n');
     const apiMessages = state.messages

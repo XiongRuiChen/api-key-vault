@@ -1288,7 +1288,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
   const stream = options?.stream !== false;
   const maxTokens = Math.max(64, Math.min(131072, Number(options?.maxTokens) || 16384));
   const reasoningEffortRaw = String(options?.reasoningEffort || '').trim().toLowerCase();
-  const reasoningEffort = ['low', 'medium', 'high'].includes(reasoningEffortRaw) ? reasoningEffortRaw : '';
+  const reasoningEffort = ['off', 'low', 'medium', 'high'].includes(reasoningEffortRaw) ? reasoningEffortRaw : '';
   const systemPrompt = String(options?.systemPrompt || '').trim();
   const messages = Array.isArray(options?.messages) ? options.messages : [];
   const enableTools = Boolean(options?.enableTools);
@@ -1321,7 +1321,9 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       messages: buildAnthropicMessages(messages),
     };
     if (systemPrompt) payload.system = systemPrompt;
-    if (reasoningEffort) {
+    if (reasoningEffort === 'off') {
+      payload.thinking = { type: 'disabled' };
+    } else if (reasoningEffort) {
       const budgetMap = { low: 2048, medium: 8192, high: 24576 };
       const budget = Math.min(budgetMap[reasoningEffort], Math.max(1024, maxTokens - 1024));
       if (maxTokens <= budget) payload.max_tokens = budget + 4096;
@@ -1341,7 +1343,9 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       contents: buildGeminiContents(messages),
       generationConfig: { maxOutputTokens: maxTokens },
     };
-    if (reasoningEffort) {
+    if (reasoningEffort === 'off') {
+      payload.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (reasoningEffort) {
       const budgetMap = { low: 1024, medium: 4096, high: 16384 };
       payload.generationConfig.thinkingConfig = { thinkingBudget: budgetMap[reasoningEffort] };
     }
@@ -1363,7 +1367,11 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     if (stream) {
       payload.stream_options = { include_usage: true };
     }
-    if (reasoningEffort) {
+    if (reasoningEffort === 'off') {
+      // 兼顾智谱 GLM (thinking.type=disabled) 与 Qwen3/vLLM/SiliconFlow (enable_thinking=false)，遇不兼容中转由下方 400 自适应降级
+      payload.thinking = { type: 'disabled' };
+      payload.enable_thinking = false;
+    } else if (reasoningEffort) {
       payload.reasoning_effort = reasoningEffort;
     }
     if (hasTools) {
@@ -1451,8 +1459,17 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
         delete retryPayload.reasoning_effort;
         patched = true;
       }
-      if (retryPayload.thinking && lower.includes('thinking')) {
+      const hasThinkingErr = /(?:^|[^a-z0-9_])thinking(?:[^a-z0-9_]|$)/.test(lower);
+      if (retryPayload.thinking && (hasThinkingErr || lower.includes('extra_forbidden') || lower.includes('unrecognized') || lower.includes('unknown field'))) {
         delete retryPayload.thinking;
+        patched = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(retryPayload, 'enable_thinking') && (lower.includes('enable_thinking') || lower.includes('extra_forbidden') || lower.includes('unrecognized') || lower.includes('unknown field'))) {
+        delete retryPayload.enable_thinking;
+        patched = true;
+      }
+      if (retryPayload.generationConfig?.thinkingConfig && (lower.includes('thinkingconfig') || lower.includes('thinking_config') || lower.includes('thinkingbudget'))) {
+        delete retryPayload.generationConfig.thinkingConfig;
         patched = true;
       }
       if (retryPayload.max_tokens && lower.includes('max_completion_tokens')) {

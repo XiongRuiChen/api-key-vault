@@ -125,3 +125,46 @@ test('streamChatStudio：Anthropic 协议设置 reasoningEffort 时自动透传 
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('streamChatStudio：reasoningEffort=off 透传关闭思考参数，且遇严格中转返回 400 时自动降级剥离不兼容字段重试成功', async () => {
+  const seenPayloads = [];
+  const { srv, baseUrl } = await startMockUpstream((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      seenPayloads.push(body);
+      if (Object.prototype.hasOwnProperty.call(body, 'enable_thinking')) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: enable_thinking' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write('data: {"choices":[{"delta":{"content":"直出成功"},"finish_reason":"stop"}]}\n\n');
+      res.end('data: [DONE]\n\n');
+    });
+  });
+
+  try {
+    let content = '';
+    let donePayload = null;
+    await streamChatStudio(
+      { baseUrl, apiKey: 'sk-mock', protocol: 'openai' },
+      { protocol: 'openai', model: 'glm-5.3-flash', reasoningEffort: 'off', messages: [{ role: 'user', content: 'hi' }], stream: true },
+      (evt, data) => {
+        if (evt === 'content') content += data.delta;
+        if (evt === 'done') donePayload = data;
+      },
+    );
+
+    assert.equal(seenPayloads.length, 2);
+    assert.deepEqual(seenPayloads[0].thinking, { type: 'disabled' });
+    assert.equal(seenPayloads[0].enable_thinking, false);
+    assert.equal(Object.prototype.hasOwnProperty.call(seenPayloads[1], 'enable_thinking'), false);
+    assert.deepEqual(seenPayloads[1].thinking, { type: 'disabled' });
+    assert.equal(content, '直出成功');
+    assert.equal(donePayload.ok, true);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});

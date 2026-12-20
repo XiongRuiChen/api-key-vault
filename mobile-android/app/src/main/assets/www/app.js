@@ -2702,12 +2702,19 @@
       if (protocol === 'openai') {
         if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
         bodyObj = { model: model, messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens, stream: false };
-        if (reasoningEffort) bodyObj.reasoning_effort = reasoningEffort;
+        if (reasoningEffort === 'off') {
+          bodyObj.thinking = { type: 'disabled' };
+          bodyObj.enable_thinking = false;
+        } else if (reasoningEffort) {
+          bodyObj.reasoning_effort = reasoningEffort;
+        }
       } else if (protocol === 'anthropic') {
         if (apiKey) headers['x-api-key'] = apiKey;
         headers['anthropic-version'] = '2023-06-01';
         bodyObj = { model: model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }], stream: false };
-        if (reasoningEffort) {
+        if (reasoningEffort === 'off') {
+          bodyObj.thinking = { type: 'disabled' };
+        } else if (reasoningEffort) {
           var antBudgetMap = { low: 2048, medium: 8192, high: 24576 };
           var antBudget = Math.min(antBudgetMap[reasoningEffort] || 8192, Math.max(1024, maxTokens - 1024));
           if (maxTokens <= antBudget) bodyObj.max_tokens = antBudget + 4096;
@@ -2716,7 +2723,9 @@
       } else {
         if (apiKey) headers['x-goog-api-key'] = apiKey;
         bodyObj = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: maxTokens } };
-        if (reasoningEffort) {
+        if (reasoningEffort === 'off') {
+          bodyObj.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        } else if (reasoningEffort) {
           var gemBudgetMap = { low: 1024, medium: 4096, high: 16384 };
           bodyObj.generationConfig.thinkingConfig = { thinkingBudget: gemBudgetMap[reasoningEffort] || 4096 };
         }
