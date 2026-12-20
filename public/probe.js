@@ -610,7 +610,7 @@
         <p>支持流式 TTFT 测速、思考过程折叠、拖拽上传代码或图片附件、自动捕获并运行 HTML / SVG，以及可选开启本地沙箱目录让模型直接读写文件。</p>
         <div class="welcome-prompts">
           <button type="button" class="welcome-chip" data-quick-prompt='请只回复 "OK" 两个字母，不要输出其他内容。'>⚡ 极速连通性测试 (OK)</button>
-          <button type="button" class="welcome-chip" data-quick-prompt="使用 Three.js 创建一个精致、可交互的 3D 网页场景：一只鹈鹕正在骑自行车。&#10;&#10;鹈鹕、自行车、环境、动画、灯光、摄像机和交互均通过程序实现。鹈鹕需要真实地骑自行车，并具有协调的腿部、脚踏、车轮和身体运动。&#10;&#10;不要使用 SVG、2D Canvas、外部 3D 模型或预渲染动画。&#10;&#10;最终输出一个可以直接在现代浏览器中运行的完整 HTML 文件。">🚲 3D 鹈鹕骑自行车</button>
+          <button type="button" class="welcome-chip" data-quick-prompt="请用单个轻量完整的 HTML 文件（纯内联 SVG + CSS，无需外部库）画一只正在骑自行车的鹈鹕，带车轮滚动和踩踏板动画，直接放在 \`\`\`html 代码块里。">🚲 鹈鹕骑自行车 (2D)</button>
           <button type="button" class="welcome-chip" data-quick-prompt="请画一个 320x200 的极简矢量 SVG 星空猫徽章，直接放在 \`\`\`svg 代码块里。">✨ 生成矢量 SVG 预览</button>
         </div>
       </div>`;
