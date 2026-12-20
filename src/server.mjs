@@ -509,8 +509,46 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/lan-drop/start' && method === 'POST') {
       const body = await readJsonBody(req);
-      const status = await lanDrop.start(body);
+      const targetIp = body.ip || body.bindIp;
+      const status = await lanDrop.start({
+        ...body,
+        ...(targetIp ? { ip: targetIp, bindIp: targetIp } : {}),
+      });
       return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    if (pathname === '/api/lan-drop/rebind' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const targetIp = body.ip || body.bindIp;
+      if (!targetIp) {
+        return sendJson(res, 400, { ok: false, error: '请提供要切换绑定的局域网 IP 地址' });
+      }
+      if (typeof lanDrop.rebind !== 'function') {
+        return sendJson(res, 501, { ok: false, error: '当前局域网服务不支持动态切换网卡' });
+      }
+      await lanDrop.rebind(targetIp);
+      return sendJson(res, 200, { ok: true, ...lanDrop.getStatus() });
+    }
+
+    if (pathname === '/api/lan-drop/devices' && method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        devices: typeof lanDrop.listDevices === 'function' ? lanDrop.listDevices() : [],
+      });
+    }
+
+    if (pathname === '/api/lan-drop/devices/revoke' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const sessionId = String(body.sessionId || '').trim();
+      if (!sessionId) {
+        return sendJson(res, 400, { ok: false, error: '缺少设备会话 ID' });
+      }
+      if (typeof lanDrop.revokeDevice !== 'function') {
+        return sendJson(res, 501, { ok: false, error: '当前局域网服务不支持撤销设备会话' });
+      }
+      const revoked = Boolean(lanDrop.revokeDevice(sessionId));
+      const devices = typeof lanDrop.listDevices === 'function' ? lanDrop.listDevices() : [];
+      return sendJson(res, 200, { ok: true, revoked, devices });
     }
 
     if (pathname === '/api/lan-drop/stop' && method === 'POST') {
@@ -539,12 +577,36 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: '手机同步写入电脑端保险库必须验证电脑端主密码' });
       }
       vault.verifyMasterPassword(String(body.password));
-      const result = vault.mergeRemoteSnapshot(body.entries, body.groups, body.deletedIds);
+      const pending = lanDrop.getPendingSync();
+      const source = pending?.deviceName || body.deviceName || 'LAN 手机端';
+      const result = vault.mergeRemoteSnapshot(body.entries, body.groups, body.deletedIds, { source });
       return sendJson(res, 200, {
         ok: true,
         ...result,
+        snapshotId: result.snapshotId,
         entriesList: vault.listEntries(),
         groups: vault.listGroups(),
+        history: vault.listSyncHistory(),
+      });
+    }
+
+    if (pathname === '/api/lan-drop/sync/history' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, history: vault.listSyncHistory() });
+    }
+
+    if (pathname === '/api/lan-drop/sync/rollback' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.password) {
+        return sendJson(res, 400, { ok: false, error: '回滚同步快照必须验证电脑端主密码' });
+      }
+      vault.verifyMasterPassword(String(body.password));
+      const result = vault.rollbackSyncSnapshot(body.snapshotId);
+      return sendJson(res, 200, {
+        ok: true,
+        ...result,
+        entries: vault.listEntries(),
+        groups: vault.listGroups(),
+        history: vault.listSyncHistory(),
       });
     }
 

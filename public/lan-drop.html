@@ -7,30 +7,6 @@
   <title>局域网加密快传 · API Key Vault</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="/app-icon.png" />
-  <script>
-    /* 首屏同步应用主题与嵌入模式，避免闪烁 */
-    (function () {
-      var themeColors = {
-        obsidian: '#140e0c',
-        porcelain: '#f5f1ea',
-        gpt: '#141414',
-        aurora: '#071318'
-      };
-      var params = new URLSearchParams(window.location.search);
-      var queryTheme = params.get('theme');
-      var storedTheme = '';
-      try {
-        storedTheme = localStorage.getItem('api_key_vault_theme') || '';
-      } catch (_) {}
-      var activeTheme = themeColors[queryTheme] ? queryTheme : (themeColors[storedTheme] ? storedTheme : 'obsidian');
-      document.documentElement.setAttribute('data-theme', activeTheme);
-      var metaTheme = document.querySelector('meta[name="theme-color"]');
-      if (metaTheme) metaTheme.setAttribute('content', themeColors[activeTheme]);
-      if (params.get('embed') === '1') {
-        document.documentElement.setAttribute('data-embed', '1');
-      }
-    })();
-  </script>
   <link rel="stylesheet" href="/lan-drop.css" />
 </head>
 <body>
@@ -146,12 +122,23 @@
       </div>
     </header>
 
+    <!-- 协议与代码分发安全边界提示 -->
+    <section class="security-notice glass-bar" aria-label="安全协议与信任边界说明">
+      <div class="security-notice-head">
+        <span class="security-protocol-badge mono">
+          <svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>
+          <span>SPAKE2 (P-256) · HMAC 防重放 · 256-bit 房间密钥 · SRI 校验</span>
+        </span>
+      </div>
+      <p class="security-boundary-note">浏览器端脚本通过局域网 HTTP 加载（可防被动监听；传输高敏主密钥建议优先使用内置离线资源的 Android 原生客户端）。</p>
+    </section>
+
     <!-- 视图 1：PIN 配对解锁界面 -->
     <main id="unlock-view" class="unlock-stage">
       <section class="glass-panel unlock-card">
-        <div class="eyebrow">LAN DROP · END-TO-END ENCRYPTED</div>
+        <div class="eyebrow">LAN DROP v2 · SPAKE2 ZERO-KNOWLEDGE</div>
         <h1 class="unlock-title">输入配对码接入快传</h1>
-        <p class="unlock-desc">所有文本与附件均在浏览器本地以 AES-256-GCM 加密，服务端仅中转密文，不落盘、不留痕。</p>
+        <p class="unlock-desc">通过 SPAKE2 (P-256) 零知识配对协商会话密钥，所有文本与附件均在本地以 256-bit 房间密钥执行 AES-256-GCM 加密，服务端仅中转密文。</p>
 
         <div id="info-banner" class="info-banner hidden" role="status">
           <span id="info-banner-text">正在连接局域网服务…</span>

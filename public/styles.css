@@ -5179,3 +5179,222 @@ select {
   color: var(--err);
   line-height: 1.4;
 }
+
+.lan-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lan-proto-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  background: var(--accent-soft);
+  border: 1px solid var(--border-strong);
+  color: var(--accent-2);
+  white-space: nowrap;
+}
+
+[data-theme="porcelain"] .lan-proto-badge {
+  color: var(--accent);
+}
+
+.lan-bind-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border-strong);
+  color: var(--accent-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme="porcelain"] .lan-bind-badge {
+  color: var(--accent);
+}
+
+.lan-subcard {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lan-subcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lan-subcard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.lan-count-pill {
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+}
+
+.lan-subcard-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.lan-subcard-empty {
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: center;
+  padding: 8px 4px;
+}
+
+.lan-device-item,
+.lan-history-item {
+  padding: 8px 9px;
+  border-radius: var(--r-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.lan-device-item:hover,
+.lan-history-item:hover {
+  border-color: var(--border-strong);
+}
+
+.lan-device-item.is-revoked {
+  opacity: 0.65;
+}
+
+.lan-device-row,
+.lan-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lan-device-name,
+.lan-history-source {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.lan-device-meta,
+.lan-history-meta {
+  font-size: 10.5px;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lan-device-status {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.lan-device-status.is-online {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 38%, transparent);
+  color: var(--ok);
+}
+
+.lan-device-status.is-revoked {
+  background: var(--err-soft);
+  border-color: color-mix(in srgb, var(--err) 38%, transparent);
+  color: var(--err);
+}
+
+.lan-device-revoke-btn {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
+  background: var(--err-soft);
+}
+
+.lan-device-revoke-btn:hover:not(:disabled) {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 22%, transparent);
+}
+
+.lan-history-diff {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lan-diff-add {
+  color: var(--ok);
+}
+
+.lan-diff-upd {
+  color: var(--warn);
+}
+
+.lan-diff-del {
+  color: var(--err);
+}
+
+.lan-rollback-bar {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lan-rollback-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lan-rollback-actions .btn-danger {
+  flex: 1;
+  justify-content: center;
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    网络安全策略配置：
+    1. 仅信任系统预置根证书（system CA），不信任用户安装证书，防止 Release 环境下遭到中间人劫持。
+    2. 由于 RFC 1918 局域网同步目标 IP（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16）为动态地址，
+       Android network_security_config 无法按 CIDR/IP 段粒度声明 cleartextTrafficPermitted，
+       因此 base-config 允许底层传输，并由 OkHttp 策略层（NetworkPolicy.kt）严格拦截所有非局域网明文 HTTP 请求。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

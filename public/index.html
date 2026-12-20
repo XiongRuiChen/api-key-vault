@@ -75,7 +75,7 @@
   <section id="auth-screen" class="auth-screen">
     <div class="auth-watermark" aria-hidden="true">V A U L T</div>
     <div class="auth-topbar">
-      <div class="auth-brand-mark">API KEY VAULT · v0.1.5</div>
+      <div class="auth-brand-mark">API KEY VAULT · v0.1.6</div>
       <div id="auth-theme-switcher" class="theme-switcher" aria-label="切换主题">
         <button type="button" class="theme-swatch sw-obsidian" data-theme-val="obsidian" title="静奢暗金 · Atelier"></button>
         <button type="button" class="theme-swatch sw-porcelain" data-theme-val="porcelain" title="暖象牙 · Ivory"></button>
@@ -762,10 +762,14 @@
     <div class="modal modal-xl lan-drop-modal" role="dialog" aria-modal="true" aria-label="局域网隐私密传">
       <div class="modal-header">
         <div class="modal-title-group">
-          <h2>局域网密传 · LAN Drop</h2>
-          <p class="modal-sub">浏览器端 AES-256-GCM 端到端加密 · 阅后即焚 · 纯内存不落盘 · 保险库上锁自动停服</p>
+          <div class="lan-title-row">
+            <h2>局域网密传 · LAN Drop</h2>
+            <span class="lan-proto-badge">SPAKE2 (P-256) · 防重放</span>
+          </div>
+          <p class="modal-sub">浏览器端 AES-256-GCM 端到端加密 · 单网卡隔离 · 阅后即焚 · 纯内存不落盘</p>
         </div>
         <div class="lan-header-acts">
+          <span id="lan-bind-badge" class="lan-bind-badge hidden" title="当前严格单网卡监听地址">单网卡绑定: -</span>
           <span id="lan-status-badge" class="lan-badge">未开启</span>
           <button type="button" class="icon-btn" data-close-modal="lan-drop-modal" title="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
         </div>
@@ -775,6 +779,11 @@
         <aside class="lan-side-panel">
           <div class="lan-ctrl-group">
             <button type="button" id="btn-lan-toggle" class="btn btn-primary btn-block">开启局域网密传</button>
+          </div>
+
+          <div class="lan-field">
+            <label for="lan-ip-select">局域网单网卡 IP（运行中切换自动热重绑）</label>
+            <select id="lan-ip-select" class="lan-native-select"></select>
           </div>
 
           <div id="lan-running-controls" class="lan-running-controls hidden">
@@ -797,11 +806,6 @@
             <button type="button" id="btn-lan-sync-push" class="btn btn-glass btn-block" title="将当前电脑端保险库加密推送到已连接的手机端">
               向手机推送加密同步快照
             </button>
-
-            <div class="lan-field">
-              <label for="lan-ip-select">局域网网卡 IP</label>
-              <select id="lan-ip-select" class="lan-native-select"></select>
-            </div>
 
             <div class="lan-pin-card">
               <div class="lan-pin-head">
@@ -827,12 +831,38 @@
               <span id="lan-client-stat">在线设备: 0</span>
               <button type="button" id="btn-lan-clear" class="btn btn-xs btn-glass">清空暂存</button>
             </div>
+
+            <div id="lan-devices-card" class="lan-subcard">
+              <div class="lan-subcard-head">
+                <div class="lan-subcard-title">
+                  <span>已配对设备</span>
+                  <span id="lan-devices-count" class="lan-count-pill mono">0</span>
+                </div>
+                <button type="button" id="btn-lan-devices-refresh" class="btn btn-xs btn-glass">刷新</button>
+              </div>
+              <div id="lan-devices-list" class="lan-subcard-list">
+                <div class="lan-subcard-empty">暂无已配对设备</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="lan-history-card" class="lan-subcard">
+            <div class="lan-subcard-head">
+              <div class="lan-subcard-title">
+                <span>同步历史与回滚</span>
+                <span id="lan-history-count" class="lan-count-pill mono">0</span>
+              </div>
+              <button type="button" id="btn-lan-history-refresh" class="btn btn-xs btn-glass">刷新</button>
+            </div>
+            <div id="lan-history-list" class="lan-subcard-list">
+              <div class="lan-subcard-empty">暂无同步快照（仅保留最近 5 次变更）</div>
+            </div>
           </div>
 
           <div class="lan-security-note">
             <strong>安全边界说明</strong>
             <ul>
-              <li>独立临时端口，仅暴露密传页，绝不访问主保险库接口。</li>
+              <li>严格单网卡监听独立临时端口，仅暴露密传页，绝不访问主保险库接口。</li>
               <li>所有文本与附件均在浏览器本地 AES-256-GCM 加密后传输。</li>
               <li>收到的 API Key 可在右侧直接点击「一键存入保险库」。</li>
             </ul>

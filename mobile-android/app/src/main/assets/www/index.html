@@ -158,11 +158,20 @@
 
       <!-- ==================== Tab 2: 同步与密传 ==================== -->
       <section id="tab-sync" class="tab-panel" role="tabpanel">
+        <!-- 离线引擎与 SPAKE2 安全信任徽章 -->
+        <div class="lan-trust-banner" role="status">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <polyline points="9 12 11 14 15 10"/>
+          </svg>
+          <span>Android 原生离线引擎 · SPAKE2 (P-256) 防重放</span>
+        </div>
+
         <!-- 未配对视图 -->
         <div id="lan-pair-card" class="glass-panel section-card">
           <div class="card-header-row">
             <div>
-              <div class="card-eyebrow">LAN E2E · AES-256-GCM</div>
+              <div class="card-eyebrow">LAN E2E · SPAKE2 (P-256) + AES-256-GCM</div>
               <h3 class="card-title">配对桌面端保险库</h3>
             </div>
             <span class="status-badge is-idle">未连接</span>
@@ -235,6 +244,18 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
               一键双向加密同步
             </button>
+
+            <!-- 同步历史与一键撤销 -->
+            <div id="sync-undo-box" class="sync-undo-box hidden">
+              <div class="sync-undo-info">
+                <div class="sync-undo-title">同步历史 / 撤销上次同步</div>
+                <div id="sync-undo-meta" class="sync-undo-meta mono">暂无同步前快照</div>
+              </div>
+              <div class="sync-undo-actions">
+                <button type="button" id="btn-sync-history" class="btn btn-sm btn-ghost hidden">历史</button>
+                <button type="button" id="btn-undo-last-sync" class="btn btn-sm btn-secondary">撤销上次同步</button>
+              </div>
+            </div>
           </div>
 
           <!-- 局域网密传（LAN Drop） -->
@@ -283,7 +304,10 @@
 
           <form id="probe-form" autocomplete="off">
             <div class="field">
-              <label for="probe-site-select">选择站点</label>
+              <div class="field-label-row">
+                <label for="probe-site-select">选择站点</label>
+                <span id="probe-http-risk-badge" class="badge-pill is-warn hidden">明文 HTTP</span>
+              </div>
               <select id="probe-site-select"></select>
             </div>
 
@@ -381,7 +405,10 @@
 
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-label">指纹 / 面容生物识别解锁</div>
+              <div class="setting-label-row">
+                <span class="setting-label">指纹 / 面容生物识别解锁</span>
+                <span id="biometric-mode-badge" class="status-badge hidden"></span>
+              </div>
               <div id="biometric-setting-desc" class="setting-desc">使用 Android 硬件 Keystore 加密保护主密码</div>
             </div>
             <label class="switch">

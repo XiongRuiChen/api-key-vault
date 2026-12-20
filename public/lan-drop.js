@@ -1,6 +1,6 @@
 /* =========================================================
-   API Key Vault · 局域网加密快传前端逻辑
-   依赖全局 window.LanCrypto（AES-256-GCM 端到端加解密）
+   API Key Vault · 局域网加密快传前端逻辑（v2）
+   依赖全局 window.LanCrypto（SPAKE2 P-256 + HMAC 防重放 + AES-256-GCM）
    ========================================================= */
 (function () {
   'use strict';
@@ -15,6 +15,24 @@
   var STORAGE_THEME_KEY = 'api_key_vault_theme';
   var STORAGE_SENDER_KEY = 'akv_lan_sender';
   var DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+  /* 立即同步应用主题与嵌入模式（无内联脚本，兼容严格 CSP） */
+  (function initThemeAndEmbed() {
+    var params = new URLSearchParams(window.location.search);
+    var queryTheme = params.get('theme');
+    var storedTheme = '';
+    try {
+      storedTheme = localStorage.getItem(STORAGE_THEME_KEY) || '';
+    } catch (_) {}
+    var activeTheme = THEME_COLORS[queryTheme] ? queryTheme : (THEME_COLORS[storedTheme] ? storedTheme : 'obsidian');
+    document.documentElement.setAttribute('data-theme', activeTheme);
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', THEME_COLORS[activeTheme]);
+    if (params.get('embed') === '1') {
+      document.documentElement.setAttribute('data-embed', '1');
+    }
+  })();
+
   var KEY_REGEX = /(?:sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ak-[a-zA-Z0-9_-]{12,}|ghp_[a-zA-Z0-9]{20,})/;
   var URL_REGEX = /https?:\/\/[^\s"'<>]+/i;
   var SAFE_IMAGE_TYPES = {
@@ -32,16 +50,20 @@
   /* 立即从 URL Hash 提取扫码带来的 PIN 并擦除历史记录 */
   var autoPinFromHash = extractAndStripPinHash();
 
-  /* 运行时内存态（PIN 与会话密钥绝不写入持久化存储） */
+  /* 运行时内存态（会话密钥与 256-bit 房间密钥绝不写入持久化存储） */
   var state = {
     sessionSalt: '',
+    hostDeviceName: '',
     maxFileBytes: DEFAULT_MAX_FILE_BYTES,
-    pin: '',
-    pinHash: '',
+    defaultTtlSeconds: 600,
+    sessionId: '',
+    authKeyHex: '',
+    roomKeyBytes: null,
     sender: loadInitialSender(),
     authenticated: false,
     isShutdown: false,
     eventSource: null,
+    sseReconnectTimer: null,
     countdownTimer: null,
     pendingAttachment: null,
     /* 服务端未解密密文列表：id -> messageMeta */
@@ -334,8 +356,56 @@
   }
 
   /* =========================================================
-     API 通信层
+     API 通信层（v2 SPAKE2 + HMAC/Nonce 防重放）
      ========================================================= */
+
+  function clearSessionKeys() {
+    if (state.roomKeyBytes instanceof Uint8Array) {
+      state.roomKeyBytes.fill(0);
+    }
+    state.roomKeyBytes = null;
+    state.authKeyHex = '';
+    state.sessionId = '';
+  }
+
+  async function signedFetch(pathWithQuery, options) {
+    if (!state.sessionId || !state.authKeyHex) {
+      throw new Error('尚未建立有效配对会话');
+    }
+    var opts = options || {};
+    var method = String(opts.method || 'GET').toUpperCase();
+    var bodyStr = opts.body != null ? String(opts.body) : '';
+    var ts = String(Date.now());
+    var nonce = window.LanCrypto.bytesToHex(window.LanCrypto.randomBytes(16));
+    var sig = window.LanCrypto.signLanRequest(state.authKeyHex, method, pathWithQuery, ts, nonce, bodyStr);
+
+    var headers = {};
+    if (opts.headers && typeof opts.headers === 'object') {
+      var keys = Object.keys(opts.headers);
+      for (var i = 0; i < keys.length; i++) {
+        headers[keys[i]] = opts.headers[keys[i]];
+      }
+    }
+    headers['X-Lan-Session'] = state.sessionId;
+    headers['X-Lan-Ts'] = ts;
+    headers['X-Lan-Nonce'] = nonce;
+    headers['X-Lan-Sig'] = sig;
+
+    var fetchOpts = {
+      method: method,
+      headers: headers,
+      cache: opts.cache || 'no-store'
+    };
+    if (method !== 'GET' && method !== 'HEAD' && opts.body !== undefined) {
+      fetchOpts.body = bodyStr;
+    }
+
+    var res = await fetch(pathWithQuery, fetchOpts);
+    if (res.status === 401) {
+      lockSession('会话已失效或已被桌面端吊销，请重新配对', true);
+    }
+    return res;
+  }
 
   async function fetchLanInfo() {
     setInfoBanner('正在连接局域网服务…', false, false);
@@ -350,12 +420,14 @@
         throw new Error('未获取到有效的局域网会话参数');
       }
       state.sessionSalt = String(data.sessionSalt);
+      state.hostDeviceName = String(data.deviceName || '');
       state.maxFileBytes = Number(data.maxFileBytes) || DEFAULT_MAX_FILE_BYTES;
+      state.defaultTtlSeconds = Number(data.ttlSeconds) || 600;
       dom.maxSizeBadge.textContent = '最大 ' + formatBytes(state.maxFileBytes);
       setInfoBanner('', false, false);
       dom.btnUnlock.disabled = false;
 
-      /* 若扫码链接携带 PIN，拉取盐值后立即自动验证 */
+      /* 若扫码链接携带 PIN，拉取盐值后立即自动执行 SPAKE2 配对 */
       if (autoPinFromHash) {
         var pinToUse = autoPinFromHash;
         autoPinFromHash = '';
@@ -380,7 +452,14 @@
       showUnlockError('会话盐值尚未就绪，请点击重试连接');
       return;
     }
-    if (!window.LanCrypto || typeof window.LanCrypto.derivePinAuth !== 'function') {
+    if (
+      !window.LanCrypto ||
+      typeof window.LanCrypto.spake2ClientInit !== 'function' ||
+      typeof window.LanCrypto.spake2ClientFinish !== 'function' ||
+      typeof window.LanCrypto.encryptWithRawKey !== 'function' ||
+      typeof window.LanCrypto.decryptWithRawKey !== 'function' ||
+      typeof window.LanCrypto.signLanRequest !== 'function'
+    ) {
       showUnlockError('加密模块未加载完成，请刷新页面重试');
       return;
     }
@@ -390,38 +469,102 @@
     dom.btnUnlock.disabled = true;
 
     try {
-      var pinHash = await Promise.resolve(window.LanCrypto.derivePinAuth(state.sessionSalt, pin));
-      var res = await fetch('/api/lan/messages', {
-        method: 'GET',
-        headers: { 'X-Lan-Auth': pinHash },
+      /* 1. SPAKE2 客户端初始化，生成盲化公钥 pA */
+      var clientState = window.LanCrypto.spake2ClientInit(pin, state.sessionSalt);
+
+      /* 2. 发送 pA 至服务端开启握手 */
+      var startRes = await fetch('/api/lan/pair/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceName: state.sender,
+          pA: clientState.pAHex
+        }),
         cache: 'no-store'
       });
 
-      if (res.status === 401) {
+      var startData = await startRes.json().catch(function () { return null; });
+      if (startRes.status === 429) {
+        showUnlockError((startData && startData.error) || '配对失败次数过多，已临时限流，请稍后再试');
+        return;
+      }
+      if (!startRes.ok || !startData || !startData.ok || !startData.pairId || !startData.pB || !startData.cB) {
+        throw new Error((startData && startData.error) || 'SPAKE2 握手初始化失败（HTTP ' + startRes.status + '）');
+      }
+
+      var activeSalt = String(startData.sessionSalt || state.sessionSalt);
+      state.sessionSalt = activeSalt;
+
+      /* 3. 本地校验服务端确认标签 cB，若 PIN 错误立即拦截 */
+      var finished;
+      try {
+        finished = window.LanCrypto.spake2ClientFinish(clientState, activeSalt, startData.pB, startData.cB);
+      } catch (_) {
         showUnlockError('配对码错误，请核对主机端显示的 6 位数字');
         dom.pinInput.focus();
         dom.pinInput.select();
         return;
       }
-      if (res.status === 429) {
-        showUnlockError('验证失败次数过多，已临时限流，请稍后再试');
+
+      /* 4. 提交客户端确认标签 cA 完成配对并获取包裹后的 256-bit 房间密钥 */
+      var finishRes = await fetch('/api/lan/pair/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pairId: startData.pairId,
+          cA: finished.cAHex
+        }),
+        cache: 'no-store'
+      });
+
+      var finishData = await finishRes.json().catch(function () { return null; });
+      if (finishRes.status === 401) {
+        showUnlockError('配对码错误或握手已超时，请重新输入');
+        dom.pinInput.focus();
+        dom.pinInput.select();
         return;
       }
-      if (!res.ok) {
-        throw new Error('验证失败（HTTP ' + res.status + '）');
+      if (finishRes.status === 429) {
+        showUnlockError((finishData && finishData.error) || '配对失败次数过多，已临时限流，请稍后再试');
+        return;
+      }
+      if (!finishRes.ok || !finishData || !finishData.ok || !finishData.sessionId || !finishData.wrappedRoomKey) {
+        throw new Error((finishData && finishData.error) || '配对确认失败（HTTP ' + finishRes.status + '）');
       }
 
-      var data = await res.json();
-      if (!data || !data.ok) {
-        throw new Error((data && data.error) || '配对验证未通过');
+      /* 5. 使用一次性 wrapKey 解包 256-bit 房间密钥并立即擦除临时 wrapKey */
+      var wrapKeyBytes = window.LanCrypto.hexToBytes(finished.wrapKeyHex);
+      var unwrapped;
+      try {
+        unwrapped = window.LanCrypto.decryptWithRawKey(wrapKeyBytes, finishData.wrappedRoomKey);
+      } finally {
+        wrapKeyBytes.fill(0);
       }
+      if (!unwrapped || typeof unwrapped.roomKeyHex !== 'string' || unwrapped.roomKeyHex.length !== 64) {
+        throw new Error('房间加密密钥解包失败，请重试配对');
+      }
+      var roomKeyBytes = window.LanCrypto.hexToBytes(unwrapped.roomKeyHex);
 
-      state.pin = pin;
-      state.pinHash = pinHash;
+      /* 6. 写入纯内存会话态（PIN 绝不留存） */
+      clearSessionKeys();
+      state.sessionId = String(finishData.sessionId);
+      state.authKeyHex = String(finished.authKeyHex);
+      state.roomKeyBytes = roomKeyBytes;
       state.authenticated = true;
       state.isShutdown = false;
 
-      replaceServerMessages(Array.isArray(data.messages) ? data.messages : []);
+      /* 7. 拉取初始消息元数据列表并建立 SSE 通道 */
+      var msgRes = await signedFetch('/api/lan/messages', { method: 'GET' });
+      if (msgRes.status === 401) {
+        return;
+      }
+      var msgData = await msgRes.json().catch(function () { return null; });
+      if (msgRes.ok && msgData && msgData.ok && Array.isArray(msgData.messages)) {
+        replaceServerMessages(msgData.messages);
+      } else {
+        replaceServerMessages([]);
+      }
+
       enterWorkspace();
       connectEventStream();
     } catch (err) {
@@ -442,12 +585,11 @@
     startCountdownTicker();
   }
 
-  function lockSession(noticeText) {
+  function lockSession(noticeText, showAsError) {
     closeEventStream();
     stopCountdownTicker();
     revokeAllObjectUrls();
-    state.pin = '';
-    state.pinHash = '';
+    clearSessionKeys();
     state.authenticated = false;
     state.isShutdown = false;
     state.serverMessages.clear();
@@ -460,8 +602,13 @@
     dom.workspaceView.classList.add('hidden');
     dom.btnDisconnect.classList.add('hidden');
     dom.unlockView.classList.remove('hidden');
-    showUnlockError('');
-    if (noticeText) showToast(noticeText);
+    if (showAsError && noticeText) {
+      showUnlockError(noticeText);
+      showToast(noticeText, 'err');
+    } else {
+      showUnlockError('');
+      if (noticeText) showToast(noticeText);
+    }
     dom.pinInput.focus();
   }
 
@@ -474,10 +621,18 @@
   }
 
   /* =========================================================
-     SSE 实时事件流
+     SSE 实时事件流（一次性票据鉴权）
      ========================================================= */
 
+  function clearSseReconnectTimer() {
+    if (state.sseReconnectTimer) {
+      window.clearTimeout(state.sseReconnectTimer);
+      state.sseReconnectTimer = null;
+    }
+  }
+
   function closeEventStream() {
+    clearSseReconnectTimer();
     if (state.eventSource) {
       try {
         state.eventSource.close();
@@ -486,24 +641,62 @@
     }
   }
 
-  function connectEventStream() {
+  function scheduleSseReconnect() {
+    clearSseReconnectTimer();
+    if (state.isShutdown || !state.authenticated || !state.sessionId || !state.authKeyHex) return;
+    state.sseReconnectTimer = window.setTimeout(function () {
+      state.sseReconnectTimer = null;
+      connectEventStream();
+    }, 2500);
+  }
+
+  async function connectEventStream() {
     closeEventStream();
-    if (!state.authenticated || !state.pinHash) return;
+    if (!state.authenticated || !state.sessionId || !state.authKeyHex || state.isShutdown) return;
 
     setConnectionStatus('connecting', '正在建立实时加密通道…');
-    var url = '/api/lan/events?auth=' + encodeURIComponent(state.pinHash);
+
+    var ticket = '';
+    try {
+      var ticketRes = await signedFetch('/api/lan/sse-ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (ticketRes.status === 401 || !state.authenticated) return;
+      var ticketData = await ticketRes.json().catch(function () { return null; });
+      if (!ticketRes.ok || !ticketData || !ticketData.ok || !ticketData.ticket) {
+        throw new Error((ticketData && ticketData.error) || '获取实时通道票据失败');
+      }
+      ticket = String(ticketData.ticket);
+    } catch (_) {
+      if (state.isShutdown || !state.authenticated) return;
+      setConnectionStatus('connecting', '连接波动，正在重新获取通道票据…');
+      scheduleSseReconnect();
+      return;
+    }
+
+    if (!state.authenticated || state.isShutdown) return;
+
+    var url = '/api/lan/events?ticket=' + encodeURIComponent(ticket);
     var es = new EventSource(url);
     state.eventSource = es;
 
     es.onopen = function () {
       if (!state.isShutdown) {
-        setConnectionStatus('connected', '已加密连接 · AES-256-GCM');
+        setConnectionStatus('connected', '已加密连接 · SPAKE2 + AES-256-GCM');
       }
     };
 
     es.onerror = function () {
+      if (state.eventSource !== es) return;
+      try {
+        es.close();
+      } catch (_) {}
+      state.eventSource = null;
       if (state.isShutdown || !state.authenticated) return;
       setConnectionStatus('connecting', '连接波动，正在自动重连…');
+      scheduleSseReconnect();
     };
 
     es.addEventListener('snapshot', function (ev) {
@@ -512,7 +705,7 @@
         replaceServerMessages(payload.messages);
         renderInbox();
       }
-      setConnectionStatus('connected', '已加密连接 · AES-256-GCM');
+      setConnectionStatus('connected', '已加密连接 · SPAKE2 + AES-256-GCM');
     });
 
     es.addEventListener('new_message', function (ev) {
@@ -544,7 +737,16 @@
       renderInbox();
     });
 
-    es.addEventListener('shutdown', function () {
+    es.addEventListener('revoked', function () {
+      lockSession('会话已失效或已被桌面端吊销，请重新配对', true);
+    });
+
+    es.addEventListener('shutdown', function (ev) {
+      var payload = safeJsonParse(ev.data);
+      if (payload && payload.reason === 'pin_rotated') {
+        lockSession('主机端已刷新配对码，请重新配对', true);
+        return;
+      }
       state.isShutdown = true;
       closeEventStream();
       setConnectionStatus('offline', '主机已关闭快传服务');
@@ -651,12 +853,11 @@
         sentAt: Date.now()
       };
 
-      var envelope = await window.LanCrypto.encryptPayload(payload, state.pin, state.sessionSalt);
-      var res = await fetch('/api/lan/messages', {
+      var envelope = window.LanCrypto.encryptWithRawKey(state.roomKeyBytes, payload);
+      var res = await signedFetch('/api/lan/messages', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'X-Lan-Auth': state.pinHash
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           envelope: envelope,
@@ -668,7 +869,6 @@
       });
 
       if (res.status === 401) {
-        lockSession('会话已失效，请重新输入配对码');
         return;
       }
       var data = await res.json().catch(function () { return null; });
@@ -701,13 +901,13 @@
     renderInbox();
 
     try {
-      var res = await fetch('/api/lan/messages/' + encodeURIComponent(id) + '/consume', {
+      var res = await signedFetch('/api/lan/messages/' + encodeURIComponent(id) + '/consume', {
         method: 'POST',
-        headers: { 'X-Lan-Auth': state.pinHash }
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
       });
 
       if (res.status === 401) {
-        lockSession('会话已失效，请重新输入配对码');
         return;
       }
       var data = await res.json().catch(function () { return null; });
@@ -720,7 +920,7 @@
         throw new Error((data && data.error) || '获取密文失败');
       }
 
-      var decrypted = await window.LanCrypto.decryptPayload(data.envelope, state.pin, state.sessionSalt);
+      var decrypted = window.LanCrypto.decryptWithRawKey(state.roomKeyBytes, data.envelope);
       var meta = data.message || state.serverMessages.get(id) || { id: id };
       var plainText = typeof decrypted.text === 'string' ? decrypted.text : '';
       var detected = detectCredentials(plainText);
@@ -767,12 +967,10 @@
   async function deleteServerMessage(id) {
     if (!state.authenticated) return;
     try {
-      var res = await fetch('/api/lan/messages/' + encodeURIComponent(id), {
-        method: 'DELETE',
-        headers: { 'X-Lan-Auth': state.pinHash }
+      var res = await signedFetch('/api/lan/messages/' + encodeURIComponent(id), {
+        method: 'DELETE'
       });
       if (res.status === 401) {
-        lockSession('会话已失效，请重新输入配对码');
         return;
       }
       state.serverMessages.delete(id);
@@ -1233,6 +1431,7 @@
 
     window.addEventListener('beforeunload', function () {
       closeEventStream();
+      clearSessionKeys();
       revokeAllObjectUrls();
     });
   }

@@ -16,7 +16,83 @@ const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 const LanCrypto = globalThis.LanCrypto;
 const QrLite = globalThis.QrLite;
 
-test('LanCrypto 纯 JS PBKDF2-SHA256 + AES-256-GCM 与 Node 原生 crypto 逐比特双向互通', async () => {
+/**
+ * 辅助：通过 SPAKE2 完成设备配对并解包 256-bit roomKey
+ */
+async function pairDevice(base, pin, deviceName = '测试手机') {
+  const infoRes = await fetch(`${base}/api/lan/info`);
+  assert.equal(infoRes.status, 200);
+  const info = await infoRes.json();
+
+  const clientState = LanCrypto.spake2ClientInit(pin, info.sessionSalt);
+  const startRes = await fetch(`${base}/api/lan/pair/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceName, pA: clientState.pAHex }),
+  });
+  assert.equal(startRes.status, 200);
+  const startJson = await startRes.json();
+  assert.equal(startJson.ok, true);
+
+  const clientFinish = LanCrypto.spake2ClientFinish(
+    clientState,
+    startJson.sessionSalt,
+    startJson.pB,
+    startJson.cB,
+  );
+
+  const finishRes = await fetch(`${base}/api/lan/pair/finish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pairId: startJson.pairId, cA: clientFinish.cAHex }),
+  });
+  assert.equal(finishRes.status, 200);
+  const finishJson = await finishRes.json();
+  assert.equal(finishJson.ok, true);
+
+  const unwrapped = LanCrypto.decryptWithRawKey(clientFinish.wrapKeyHex, finishJson.wrappedRoomKey);
+  assert.match(unwrapped.roomKeyHex, /^[0-9a-f]{64}$/);
+
+  return {
+    sessionId: finishJson.sessionId,
+    deviceName: finishJson.deviceName,
+    authKeyHex: clientFinish.authKeyHex,
+    wrapKeyHex: clientFinish.wrapKeyHex,
+    roomKeyHex: unwrapped.roomKeyHex,
+    sessionSalt: startJson.sessionSalt,
+  };
+}
+
+/**
+ * 辅助：构造带逐请求防重放 HMAC 签名的请求头并发送请求
+ */
+async function signedFetch(base, session, method, pathWithQuery, bodyObj = undefined, overrides = {}) {
+  const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : '';
+  const ts = String(overrides.ts !== undefined ? overrides.ts : Date.now());
+  const nonce = overrides.nonce !== undefined ? overrides.nonce : crypto.randomBytes(16).toString('hex');
+  const sig = overrides.sig !== undefined
+    ? overrides.sig
+    : LanCrypto.signLanRequest(session.authKeyHex, method, pathWithQuery, ts, nonce, bodyStr);
+
+  const headers = {
+    'X-Lan-Session': overrides.sessionId !== undefined ? overrides.sessionId : session.sessionId,
+    'X-Lan-Ts': ts,
+    'X-Lan-Nonce': nonce,
+    'X-Lan-Sig': sig,
+  };
+  if (bodyObj !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const init = { method, headers };
+  if (bodyObj !== undefined) {
+    init.body = bodyStr;
+  }
+  const res = await fetch(`${base}${pathWithQuery}`, init);
+  return { res, headers, bodyStr };
+}
+
+test('LanCrypto 纯 JS PBKDF2-SHA256 + AES-256-GCM 与 v2 RAW-256 逐比特双向互通', async () => {
   const pin = '849201';
   const sessionSalt = 'a1b2c3d4e5f60708a1b2c3d4e5f60708';
   const payload = {
@@ -24,7 +100,7 @@ test('LanCrypto 纯 JS PBKDF2-SHA256 + AES-256-GCM 与 Node 原生 crypto 逐比
     attachment: { name: 'key.txt', type: 'text/plain', size: 12, dataBase64: 'aGVsbG8gd29ybGQ=' },
   };
 
-  // 1. 纯 JS 加密 -> 纯 JS 解密 & Node 原生解密
+  // 1. v1 PBKDF2 纯 JS 加密 -> 纯 JS 解密 & Node 原生解密
   const env = await LanCrypto.encryptPayload(payload, pin, sessionSalt);
   assert.equal(env.v, 1);
   assert.equal(env.alg, 'AES-256-GCM');
@@ -32,7 +108,6 @@ test('LanCrypto 纯 JS PBKDF2-SHA256 + AES-256-GCM 与 Node 原生 crypto 逐比
   const decJs = await LanCrypto.decryptPayload(env, pin, sessionSalt);
   assert.deepEqual(decJs, payload);
 
-  // Node 原生 PBKDF2 + AES-256-GCM 验证
   const saltBytes = Buffer.concat([
     Buffer.from(`${sessionSalt}:`, 'utf8'),
     Buffer.from(env.salt, 'base64'),
@@ -48,6 +123,53 @@ test('LanCrypto 纯 JS PBKDF2-SHA256 + AES-256-GCM 与 Node 原生 crypto 逐比
   await assert.rejects(() => LanCrypto.decryptPayload(env, '000000', sessionSalt));
   const tampered = { ...env, ct: Buffer.from(env.ct, 'base64').map((b, i) => (i === 0 ? b ^ 1 : b)).toString('base64') };
   await assert.rejects(() => LanCrypto.decryptPayload(tampered, pin, sessionSalt));
+
+  // 3. v2 256-bit RAW-KEY 加密与 Node 原生 AES-256-GCM (AAD='akv-lan-drop-v2') 互通
+  const rawKeyHex = crypto.randomBytes(32).toString('hex');
+  const envV2 = LanCrypto.encryptWithRawKey(rawKeyHex, payload);
+  assert.equal(envV2.v, 2);
+  assert.equal(envV2.alg, 'AES-256-GCM');
+  assert.deepEqual(LanCrypto.decryptWithRawKey(rawKeyHex, envV2), payload);
+
+  const decipherV2 = crypto.createDecipheriv('aes-256-gcm', Buffer.from(rawKeyHex, 'hex'), Buffer.from(envV2.iv, 'base64'));
+  decipherV2.setAAD(Buffer.from('akv-lan-drop-v2', 'utf8'));
+  decipherV2.setAuthTag(Buffer.from(envV2.tag, 'base64'));
+  const rawV2 = Buffer.concat([decipherV2.update(Buffer.from(envV2.ct, 'base64')), decipherV2.final()]);
+  assert.deepEqual(JSON.parse(rawV2.toString('utf8')), payload);
+
+  // 错误密钥必须解密失败
+  assert.throws(() => LanCrypto.decryptWithRawKey(crypto.randomBytes(32).toString('hex'), envV2));
+});
+
+test('LanCrypto RFC 9382 SPAKE2 P-256 曲线点自检、握手一致性与错误 PIN 拒绝', () => {
+  // 验证 RFC 9382 官方常量点 G、M、N 均满足 P-256 曲线方程
+  assert.equal(LanCrypto._p256.isPointOnCurve(LanCrypto._p256.G), true);
+  assert.equal(LanCrypto._p256.isPointOnCurve(LanCrypto._p256.M), true);
+  assert.equal(LanCrypto._p256.isPointOnCurve(LanCrypto._p256.N_POINT), true);
+
+  const pin = '394827';
+  const salt = '0123456789abcdef0123456789abcdef';
+
+  // 正确 PIN 双方派生完全一致的确认标签与密钥
+  const clientState = LanCrypto.spake2ClientInit(pin, salt);
+  const serverReply = LanCrypto.spake2ServerReply(pin, salt, clientState.pAHex);
+  const clientFinish = LanCrypto.spake2ClientFinish(clientState, salt, serverReply.pBHex, serverReply.cBHex);
+
+  assert.equal(clientFinish.cAHex, serverReply.expectedCAHex);
+  assert.equal(clientFinish.authKeyHex, serverReply.authKeyHex);
+  assert.equal(clientFinish.wrapKeyHex, serverReply.wrapKeyHex);
+
+  // 错误 PIN 必须在客户端校验 cB 时抛出异常
+  const wrongClient = LanCrypto.spake2ClientInit('999999', salt);
+  const srvForWrong = LanCrypto.spake2ServerReply(pin, salt, wrongClient.pAHex);
+  assert.throws(
+    () => LanCrypto.spake2ClientFinish(wrongClient, salt, srvForWrong.pBHex, srvForWrong.cBHex),
+    /PIN 码错误|确认失败/,
+  );
+
+  // 不在曲线上的非法公钥点必须被拒绝
+  const fakeOffCurve = '04' + '00'.repeat(31) + '01' + '00'.repeat(31) + '02';
+  assert.throws(() => LanCrypto.spake2ServerReply(pin, salt, fakeOffCurve));
 });
 
 test('QrLite 零依赖二维码生成器输出标准矩阵与合法 SVG', () => {
@@ -61,87 +183,188 @@ test('QrLite 零依赖二维码生成器输出标准矩阵与合法 SVG', () => 
   assert.match(svg, /<\/svg>$/);
 });
 
-test('LAN Drop 临时服务：白名单隔离、端到端密文投递、阅后即焚、刷新配对码与停服清零', async () => {
+test('LAN Drop v2：单网卡绑定、SRI/CSP、SPAKE2 配对、防重放、设备吊销、阅后即焚与限流锁定', async () => {
   const manager = createLanDropManager({ publicDir: PUBLIC_DIR });
   try {
     assert.equal(manager.getStatus().running, false);
 
-    const status = await manager.start();
+    // 1. 单网卡绑定校验：绑定 127.0.0.1 而非 0.0.0.0
+    const status = await manager.start({ bindIp: '127.0.0.1' });
     assert.equal(status.running, true);
+    assert.equal(status.bindIp, '127.0.0.1');
+    assert.equal(status.protocolVersion, 2);
+    assert.equal(status.authScheme, 'spake2-p256');
     assert.ok(status.port > 0);
     assert.match(status.pin, /^\d{6}$/);
+    assert.match(status.roomKeyHex, /^[0-9a-f]{64}$/);
+
+    const addr = manager.getServerAddress();
+    assert.equal(addr.address, '127.0.0.1');
+    assert.notEqual(addr.address, '0.0.0.0');
 
     const base = `http://127.0.0.1:${status.port}`;
 
-    // 1. 静态文件白名单：允许 lan-drop.html，严格禁止访问主保险库 index.html / app.js
+    // 2. 静态白名单 + SHA-384 SRI 注入 + 严格 CSP 响应头
     const okHtml = await fetch(`${base}/`);
     assert.equal(okHtml.status, 200);
+    const csp = okHtml.headers.get('content-security-policy') || '';
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /base-uri 'none'/);
+    assert.match(csp, /form-action 'none'/);
+    const htmlText = await okHtml.text();
+    assert.match(htmlText, /<script src="\/lan-crypto\.js" integrity="sha384-[A-Za-z0-9+/=]+"><\/script>/);
+    assert.match(htmlText, /<script src="\/lan-drop\.js" integrity="sha384-[A-Za-z0-9+/=]+"><\/script>/);
+
     const blockedVault = await fetch(`${base}/index.html`);
     assert.equal(blockedVault.status, 404);
     const blockedApp = await fetch(`${base}/app.js`);
     assert.equal(blockedApp.status, 404);
 
-    // 2. 公开 info 接口不得泄露 PIN
+    // 3. 公开 info 接口返回 v2 元数据且绝不泄露 PIN 或 roomKey
     const infoRes = await fetch(`${base}/api/lan/info`);
     const info = await infoRes.json();
     assert.equal(info.ok, true);
+    assert.equal(info.protocolVersion, 2);
+    assert.equal(info.authScheme, 'spake2-p256');
     assert.equal(info.sessionSalt, status.sessionSalt);
     assert.equal(info.pin, undefined);
+    assert.equal(info.roomKeyHex, undefined);
 
-    // 3. 未授权请求拦截 401
+    // 4. 未授权请求（含旧版 X-Lan-Auth）一律 401
     const unauth = await fetch(`${base}/api/lan/messages`);
     assert.equal(unauth.status, 401);
+    const legacyHeader = await fetch(`${base}/api/lan/messages`, {
+      headers: { 'X-Lan-Auth': LanCrypto.derivePinAuth(status.sessionSalt, status.pin) },
+    });
+    assert.equal(legacyHeader.status, 401);
 
-    // 4. 正确认证投递加密密文（阅后即焚）
-    const authHash = LanCrypto.derivePinAuth(status.sessionSalt, status.pin);
-    const envelope = await LanCrypto.encryptPayload({ text: 'sk-burn-after-read-secret' }, status.pin, status.sessionSalt);
-    const postRes = await fetch(`${base}/api/lan/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Lan-Auth': authHash },
-      body: JSON.stringify({ envelope, sender: '测试手机', burnAfterRead: true, ttlSeconds: 300, hasAttachment: false }),
+    // 5. SPAKE2 配对成功并解包出与服务端一致的 256-bit roomKey
+    const deviceA = await pairDevice(base, status.pin, 'iPhone 16 Pro');
+    assert.equal(deviceA.roomKeyHex, status.roomKeyHex);
+    const deviceB = await pairDevice(base, status.pin, 'Pixel 9');
+    assert.equal(manager.listDevices().length, 2);
+    assert.equal(manager.getStatus().devices.length, 2);
+
+    // 6. 逐请求 HMAC+TS+Nonce 鉴权、重放拦截（401）、过期时间戳拦截（401）
+    const { res: okList, headers: capturedHeaders } = await signedFetch(base, deviceA, 'GET', '/api/lan/messages');
+    assert.equal(okList.status, 200);
+
+    // 原样重放刚才的签名请求 -> 必须返回 401 重放拦截
+    const replayRes = await fetch(`${base}/api/lan/messages`, { headers: capturedHeaders });
+    assert.equal(replayRes.status, 401);
+    const replayJson = await replayRes.json();
+    assert.match(replayJson.error, /重放/);
+
+    // 过期时间戳（超过 60 秒）-> 401
+    const { res: expiredRes } = await signedFetch(base, deviceA, 'GET', '/api/lan/messages', undefined, {
+      ts: Date.now() - 120_000,
+    });
+    assert.equal(expiredRes.status, 401);
+
+    // 7. 一次性 SSE 票据机制：获取票据 -> 首次连接成功 -> 二次复用 401
+    const { res: ticketRes } = await signedFetch(base, deviceA, 'POST', '/api/lan/sse-ticket');
+    assert.equal(ticketRes.status, 200);
+    const ticketJson = await ticketRes.json();
+    assert.ok(ticketJson.ticket);
+
+    const sseAbort = new AbortController();
+    const sse1 = await fetch(`${base}/api/lan/events?ticket=${encodeURIComponent(ticketJson.ticket)}`, {
+      signal: sseAbort.signal,
+    });
+    assert.equal(sse1.status, 200);
+    sseAbort.abort();
+
+    const sseReuse = await fetch(`${base}/api/lan/events?ticket=${encodeURIComponent(ticketJson.ticket)}`);
+    assert.equal(sseReuse.status, 401);
+
+    // 8. 使用 256-bit roomKey 投递加密消息与阅后即焚
+    const envelope = LanCrypto.encryptWithRawKey(deviceA.roomKeyHex, { text: 'sk-burn-after-read-v2-secret' });
+    const { res: postRes } = await signedFetch(base, deviceA, 'POST', '/api/lan/messages', {
+      envelope,
+      sender: 'iPhone 16 Pro',
+      burnAfterRead: true,
+      ttlSeconds: 300,
+      hasAttachment: false,
     });
     assert.equal(postRes.status, 201);
     const created = await postRes.json();
     assert.equal(created.ok, true);
 
-    // 5. 列表仅返回元数据，不含密文
-    const listRes = await fetch(`${base}/api/lan/messages`, { headers: { 'X-Lan-Auth': authHash } });
+    const { res: listRes } = await signedFetch(base, deviceB, 'GET', '/api/lan/messages');
     const listJson = await listRes.json();
     assert.equal(listJson.messages.length, 1);
     assert.equal(listJson.messages[0].envelope, undefined);
 
-    // 6. 首次消费可解密，二次消费 404（阅后即焚生效）
-    const consume1 = await fetch(`${base}/api/lan/messages/${created.message.id}/consume`, {
-      method: 'POST',
-      headers: { 'X-Lan-Auth': authHash },
-    });
+    const { res: consume1 } = await signedFetch(base, deviceB, 'POST', `/api/lan/messages/${created.message.id}/consume`);
     assert.equal(consume1.status, 200);
     const c1 = await consume1.json();
-    const plain = await LanCrypto.decryptPayload(c1.envelope, status.pin, status.sessionSalt);
-    assert.equal(plain.text, 'sk-burn-after-read-secret');
+    const plain = LanCrypto.decryptWithRawKey(deviceB.roomKeyHex, c1.envelope);
+    assert.equal(plain.text, 'sk-burn-after-read-v2-secret');
+    // 桌面端同样可用 manager.decryptWithRoomKey 解密
+    assert.deepEqual(manager.decryptWithRoomKey(c1.envelope), { text: 'sk-burn-after-read-v2-secret' });
 
-    const consume2 = await fetch(`${base}/api/lan/messages/${created.message.id}/consume`, {
-      method: 'POST',
-      headers: { 'X-Lan-Auth': authHash },
-    });
+    const { res: consume2 } = await signedFetch(base, deviceB, 'POST', `/api/lan/messages/${created.message.id}/consume`);
     assert.equal(consume2.status, 404);
 
-    // 7. 刷新配对码后旧凭据失效
+    // 9. 设备吊销：revokeDevice(deviceB) 后立即拦截 deviceB，不影响 deviceA
+    assert.equal(manager.revokeDevice(deviceB.sessionId), true);
+    assert.equal(manager.revokeDevice('non-existent-id'), false);
+    const { res: revokedCall } = await signedFetch(base, deviceB, 'GET', '/api/lan/messages');
+    assert.equal(revokedCall.status, 401);
+    const { res: deviceAStillOk } = await signedFetch(base, deviceA, 'GET', '/api/lan/messages');
+    assert.equal(deviceAStillOk.status, 200);
+
+    // 10. 轮换 PIN 后 roomKey 变化且旧会话失效
     const rotated = manager.rotatePin();
     assert.notEqual(rotated.sessionSalt, status.sessionSalt);
-    const staleRes = await fetch(`${base}/api/lan/messages`, { headers: { 'X-Lan-Auth': authHash } });
+    assert.notEqual(rotated.roomKeyHex, status.roomKeyHex);
+    const { res: staleRes } = await signedFetch(base, deviceA, 'GET', '/api/lan/messages');
     assert.equal(staleRes.status, 401);
 
-    // 8. 停服后状态清零
+    // 11. 错误 PIN 拒绝与 5 次失败触发 HTTP 429 限流锁定
+    for (let i = 0; i < 5; i++) {
+      const badInit = LanCrypto.spake2ClientInit('000000', rotated.sessionSalt);
+      const badStart = await fetch(`${base}/api/lan/pair/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceName: 'Attacker', pA: badInit.pAHex }),
+      });
+      assert.equal(badStart.status, 200);
+      const badStartJson = await badStart.json();
+      const badFinish = await fetch(`${base}/api/lan/pair/finish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairId: badStartJson.pairId, cA: '00'.repeat(32) }),
+      });
+      if (i < 4) {
+        assert.equal(badFinish.status, 401);
+      } else {
+        assert.equal(badFinish.status, 429);
+        assert.ok(Number(badFinish.headers.get('retry-after')) > 0);
+      }
+    }
+
+    // 锁定期间即使新发起 pair/start 也直接 429
+    const lockedStart = await fetch(`${base}/api/lan/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Attacker', pA: LanCrypto.spake2ClientInit(rotated.pin, rotated.sessionSalt).pAHex }),
+    });
+    assert.equal(lockedStart.status, 429);
+
+    // 12. 停服后状态与密钥彻底清零
     await manager.stop();
     assert.equal(manager.getStatus().running, false);
     assert.equal(manager.getStatus().pin, null);
+    assert.equal(manager.getStatus().roomKeyHex, null);
+    assert.equal(manager.getStatus().bindIp, null);
   } finally {
     await manager.stop();
   }
 });
 
-test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 -> 加密发布 -> 移动端阅后即焚取回', async () => {
+test('LAN v2 双向加密同步：SPAKE2 配对 + roomKey 加密提案 -> 桌面端合并发布 -> 移动端阅后即焚取回与桌面推送', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-lan-sync-'));
   const vault = new VaultManager(tmpDir);
   const manager = createLanDropManager({ publicDir: PUBLIC_DIR });
@@ -162,7 +385,6 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
       models: ['gpt-4o'],
       pinned: true,
     });
-    // 模拟桌面记录时间较早
     desktopShared.updatedAt = '2026-01-01T10:00:00.000Z';
 
     vault.createEntry({
@@ -172,18 +394,17 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
       group: '备用',
     });
 
-    // 2. 启动局域网快传服务
-    const status = await manager.start();
+    // 2. 启动单网卡绑定的局域网快传服务并完成 SPAKE2 配对
+    const status = await manager.start({ bindIp: '127.0.0.1' });
     const base = `http://127.0.0.1:${status.port}`;
-    const authHash = LanCrypto.derivePinAuth(status.sessionSalt, status.pin);
+    const mobile = await pairDevice(base, status.pin, 'Pixel 9 Pro');
 
-    // 3. 移动端构造本地快照并端到端加密后发起同步提案
+    // 3. 移动端使用 256-bit roomKey 加密本地快照并发起同步提案
     const mobileSnapshot = {
       groups: ['主力', '移动端分组'],
       entries: [
         {
           id: 'mobile-different-id',
-          // 末尾带 /v1/chat/completions，验证按规范化 baseUrl 命中同一站点
           name: '共享中转站（移动新版）',
           baseUrl: 'https://relay.example.com/v1/chat/completions',
           keys: [
@@ -192,7 +413,7 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
           ],
           group: '移动端分组',
           tags: ['移动标签', '高速'],
-          notes: '', // 空字符串不得覆盖桌面端的非空 notes
+          notes: '',
           models: ['gpt-4o', 'claude-3-7-sonnet'],
           pinned: false,
           updatedAt: '2026-06-01T12:00:00.000Z',
@@ -209,26 +430,21 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
       ],
     };
 
-    const proposeEnvelope = await LanCrypto.encryptPayload(mobileSnapshot, status.pin, status.sessionSalt);
-    const proposeRes = await fetch(`${base}/api/lan/sync/propose`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Lan-Auth': authHash },
-      body: JSON.stringify({ deviceName: 'Pixel 9 Pro', envelope: proposeEnvelope }),
+    const proposeEnvelope = LanCrypto.encryptWithRawKey(mobile.roomKeyHex, mobileSnapshot);
+    const { res: proposeRes } = await signedFetch(base, mobile, 'POST', '/api/lan/sync/propose', {
+      deviceName: 'Pixel 9 Pro',
+      envelope: proposeEnvelope,
     });
     assert.equal(proposeRes.status, 201);
     const proposed = await proposeRes.json();
     assert.equal(proposed.ok, true);
     assert.ok(proposed.id);
 
-    // 4. 在桌面端尚未发布结果前，移动端轮询应返回 202 pending
-    const pollPending = await fetch(`${base}/api/lan/sync/result/${proposed.id}`, {
-      headers: { 'X-Lan-Auth': authHash },
-    });
+    // 4. 在桌面端尚未发布结果前，移动端轮询返回 202 pending
+    const { res: pollPending } = await signedFetch(base, mobile, 'GET', `/api/lan/sync/result/${proposed.id}`);
     assert.equal(pollPending.status, 202);
-    const pollPendingJson = await pollPending.json();
-    assert.equal(pollPendingJson.pending, true);
+    assert.equal((await pollPending.json()).pending, true);
 
-    // getStatus() 仅暴露摘要，不泄露密文；getPendingSync() 返回完整密文信封
     const statusWithPending = manager.getStatus();
     assert.equal(statusWithPending.pendingSync.id, proposed.id);
     assert.equal(statusWithPending.pendingSync.deviceName, 'Pixel 9 Pro');
@@ -237,8 +453,8 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
     const pending = manager.getPendingSync();
     assert.equal(pending.id, proposed.id);
 
-    // 5. 桌面端解密提案并执行无损合并
-    const decryptedRemote = await LanCrypto.decryptPayload(pending.envelope, status.pin, status.sessionSalt);
+    // 5. 桌面端使用 roomKey 解密提案并执行无损合并
+    const decryptedRemote = manager.decryptWithRoomKey(pending.envelope);
     const mergeResult = vault.mergeRemoteSnapshot(decryptedRemote.entries, decryptedRemote.groups);
 
     assert.equal(mergeResult.added, 1);
@@ -250,62 +466,64 @@ test('LAN 双向加密同步：移动端提案 -> 桌面端解密无损合并 ->
 
     const mergedShared = mergeResult.snapshot.entries.find((e) => e.id === desktopShared.id);
     assert.ok(mergedShared);
-    // 移动端 updatedAt 更新 -> 采纳新版名称、分组、模型列表
     assert.equal(mergedShared.name, '共享中转站（移动新版）');
     assert.equal(mergedShared.group, '移动端分组');
     assert.deepEqual(mergedShared.models, ['gpt-4o', 'claude-3-7-sonnet']);
-    // 空值不覆盖非空值 -> 保留桌面原有说明
     assert.equal(mergedShared.notes, '桌面原有说明');
-    // 标签取并集
     assert.deepEqual(new Set(mergedShared.tags), new Set(['桌面标签', '高速', '移动标签']));
-    // 双方所有唯一 Key 无损保留并去重
     assert.deepEqual(
       mergedShared.keys.map((k) => k.key),
       ['sk-common-key-001', 'sk-desktop-only-002', 'sk-mobile-only-003'],
     );
 
-    // 6. 桌面端加密合并后的全量快照并发布结果
-    const mergedEnvelope = await LanCrypto.encryptPayload(mergeResult.snapshot, status.pin, status.sessionSalt);
+    // 6. 桌面端使用 roomKey 加密合并后的全量快照并发布结果
+    const mergedEnvelope = manager.encryptWithRoomKey(mergeResult.snapshot);
     const pub = manager.publishSyncResult(proposed.id, mergedEnvelope);
     assert.equal(pub.ok, true);
     assert.equal(manager.getPendingSync(), null);
 
-    // 7. 移动端首次拉取成功并可解密出完整合并快照
-    const res1 = await fetch(`${base}/api/lan/sync/result/${proposed.id}`, {
-      headers: { 'X-Lan-Auth': authHash },
-    });
+    // 7. 移动端首次拉取成功并用 roomKey 解密
+    const { res: res1 } = await signedFetch(base, mobile, 'GET', `/api/lan/sync/result/${proposed.id}`);
     assert.equal(res1.status, 200);
     const res1Json = await res1.json();
-    assert.equal(res1Json.ok, true);
-    assert.equal(res1Json.id, proposed.id);
-
-    const decryptedMerged = await LanCrypto.decryptPayload(res1Json.envelope, status.pin, status.sessionSalt);
+    const decryptedMerged = LanCrypto.decryptWithRawKey(mobile.roomKeyHex, res1Json.envelope);
     assert.equal(decryptedMerged.entries.length, 3);
     assert.ok(decryptedMerged.entries.some((e) => e.name === '桌面独有站点'));
     assert.ok(decryptedMerged.entries.some((e) => e.name === '移动独有站点'));
 
-    // 8. 二次拉取返回 404（阅后即焚生效）
-    const res2 = await fetch(`${base}/api/lan/sync/result/${proposed.id}`, {
-      headers: { 'X-Lan-Auth': authHash },
-    });
+    // 8. 二次拉取返回 404（阅后即焚）
+    const { res: res2 } = await signedFetch(base, mobile, 'GET', `/api/lan/sync/result/${proposed.id}`);
     assert.equal(res2.status, 404);
 
-    // 9. 验证拒绝同步提案后返回 404
-    const rejectProposeRes = await fetch(`${base}/api/lan/sync/propose`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Lan-Auth': authHash },
-      body: JSON.stringify({ deviceName: 'Test Phone', envelope: proposeEnvelope }),
+    // 9. 桌面端主动推送同步快照 -> 移动端拉取并解密
+    const pushEnv = manager.encryptWithRoomKey({ entries: mergeResult.snapshot.entries, pushed: true });
+    const pushed = manager.publishDesktopPush({ envelope: pushEnv, entryCount: 3 });
+    assert.equal(pushed.ok, true);
+
+    const { res: pullRes } = await signedFetch(base, mobile, 'POST', '/api/lan/sync/desktop-pull');
+    assert.equal(pullRes.status, 200);
+    const pulled = await pullRes.json();
+    const decryptedPush = LanCrypto.decryptWithRawKey(mobile.roomKeyHex, pulled.envelope);
+    assert.equal(decryptedPush.pushed, true);
+    assert.equal(decryptedPush.entries.length, 3);
+
+    // 二次拉取返回 404
+    const { res: pullRes2 } = await signedFetch(base, mobile, 'POST', '/api/lan/sync/desktop-pull');
+    assert.equal(pullRes2.status, 404);
+
+    // 10. 拒绝同步提案返回 404
+    const { res: rejectProposeRes } = await signedFetch(base, mobile, 'POST', '/api/lan/sync/propose', {
+      deviceName: 'Test Phone',
+      envelope: proposeEnvelope,
     });
     const rejectProposed = await rejectProposeRes.json();
     manager.rejectPendingSync(rejectProposed.id);
     assert.equal(manager.getPendingSync(), null);
 
-    const afterReject = await fetch(`${base}/api/lan/sync/result/${rejectProposed.id}`, {
-      headers: { 'X-Lan-Auth': authHash },
-    });
+    const { res: afterReject } = await signedFetch(base, mobile, 'GET', `/api/lan/sync/result/${rejectProposed.id}`);
     assert.equal(afterReject.status, 404);
 
-    // 10. 验证手机删除墓碑（deletedIds）同步到电脑端，以及电脑端主密码二次校验
+    // 11. 验证手机删除墓碑同步与电脑端主密码二次校验
     assert.throws(() => vault.verifyMasterPassword('WrongPassword!'), /当前主密码错误/);
     vault.verifyMasterPassword('StrongPass1234');
 

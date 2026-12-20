@@ -139,11 +139,19 @@
             appVersion: '1.0.0',
             biometricAvailable: false,
             biometricEnabled: false,
-            hasBiometricKey: false
+            hasBiometricKey: false,
+            supportsStrongKeystore: false,
+            biometricMode: 'none'
           }, parsed || {});
           var enrolled = Boolean(info.hasBiometricKey || info.biometricEnabled);
           info.hasBiometricKey = enrolled;
           info.biometricEnabled = enrolled;
+          info.supportsStrongKeystore = Boolean(info.supportsStrongKeystore);
+          if (!info.biometricMode) {
+            info.biometricMode = info.biometricAvailable
+              ? (info.supportsStrongKeystore ? 'strong_keystore' : 'app_fallback')
+              : 'none';
+          }
           return info;
         } catch (_) {}
       }
@@ -153,7 +161,10 @@
         sdkInt: 0,
         appVersion: '1.0.0-web',
         biometricAvailable: false,
-        hasBiometricKey: false
+        biometricEnabled: false,
+        hasBiometricKey: false,
+        supportsStrongKeystore: false,
+        biometricMode: 'none'
       };
     },
 
@@ -318,14 +329,34 @@
       }
     },
 
-    httpRequest: function (opts) {
+    _execHttpRequest: function (opts, transport) {
       var url = String(opts.url || '');
       var method = String(opts.method || 'GET').toUpperCase();
       var headers = opts.headers || {};
       var body = opts.body != null ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : '';
       var timeoutMs = Number(opts.timeoutMs) || 20000;
+      var allowInsecureHttp = Boolean(opts.allowInsecureHttp);
 
-      if (this.isNative() && typeof window.VaultNative.httpRequest === 'function') {
+      var nativeFn = null;
+      if (this.isNative()) {
+        if (transport === 'lan') {
+          if (typeof window.VaultNative.lanHttpRequest === 'function') {
+            nativeFn = function (p) { return window.VaultNative.lanHttpRequest(p); };
+          } else if (typeof window.VaultNative.nativeHttpRequest === 'function') {
+            nativeFn = function (p) { return window.VaultNative.nativeHttpRequest(p); };
+          } else if (typeof window.VaultNative.httpRequest === 'function') {
+            nativeFn = function (p) { return window.VaultNative.httpRequest(p); };
+          }
+        } else {
+          if (typeof window.VaultNative.httpRequest === 'function') {
+            nativeFn = function (p) { return window.VaultNative.httpRequest(p); };
+          } else if (typeof window.VaultNative.nativeHttpRequest === 'function') {
+            nativeFn = function (p) { return window.VaultNative.nativeHttpRequest(p); };
+          }
+        }
+      }
+
+      if (nativeFn) {
         var requestId = 'req_' + (++httpReqSeq) + '_' + Date.now();
         return new Promise(function (resolve) {
           var timer = setTimeout(function () {
@@ -337,15 +368,19 @@
           pendingHttpMap.set(requestId, record);
 
           try {
-            var payload = JSON.stringify({
+            var payloadObj = {
               requestId: requestId,
               url: url,
               method: method,
               headers: headers,
               body: body,
               timeoutMs: timeoutMs
-            });
-            var returnedId = window.VaultNative.httpRequest(payload);
+            };
+            if (allowInsecureHttp) {
+              payloadObj.allowInsecureHttp = true;
+            }
+            var payload = JSON.stringify(payloadObj);
+            var returnedId = nativeFn(payload);
             if (typeof returnedId === 'string' && returnedId && returnedId !== requestId) {
               pendingHttpMap.delete(requestId);
               pendingHttpMap.set(returnedId, record);
@@ -396,6 +431,14 @@
         });
     },
 
+    httpRequest: function (opts) {
+      return this._execHttpRequest(opts, 'default');
+    },
+
+    lanHttpRequest: function (opts) {
+      return this._execHttpRequest(opts, 'lan');
+    },
+
     startQrScan: function () {
       if (this.isNative() && typeof window.VaultNative.startQrScan === 'function') {
         return new Promise(function (resolve) {
@@ -412,12 +455,17 @@
       return Promise.resolve('');
     },
 
-    enableBiometric: function (masterPassword) {
+    enableBiometric: function (masterPassword, allowFallback) {
       if (this.isNative() && typeof window.VaultNative.enableBiometric === 'function') {
         return new Promise(function (resolve) {
           pendingBiometricResolver = resolve;
           try {
-            var ret = window.VaultNative.enableBiometric(String(masterPassword));
+            var ret;
+            try {
+              ret = window.VaultNative.enableBiometric(String(masterPassword), Boolean(allowFallback));
+            } catch (_) {
+              ret = window.VaultNative.enableBiometric(String(masterPassword));
+            }
             if (typeof ret === 'string' && ret.trim().startsWith('{')) {
               pendingBiometricResolver = null;
               resolve(JSON.parse(ret));
@@ -535,12 +583,15 @@
     clipboardTimer: null,
     clipboardRemaining: 0,
     confirmCallback: null,
+    confirmCancelCallback: null,
+    syncSnapshots: [],
     lan: {
       paired: false,
       baseUrl: '',
-      pin: '',
       sessionSalt: '',
-      pinAuth: '',
+      sessionId: '',
+      authKeyHex: '',
+      roomKeyBytes: null,
       messages: [],
       decryptedMap: new Map(),
       pollTimer: null,
@@ -602,6 +653,10 @@
     syncProgressSub: document.getElementById('sync-progress-sub'),
     btnSyncCancel: document.getElementById('btn-sync-cancel'),
     btnStartSync: document.getElementById('btn-start-sync'),
+    syncUndoBox: document.getElementById('sync-undo-box'),
+    syncUndoMeta: document.getElementById('sync-undo-meta'),
+    btnSyncHistory: document.getElementById('btn-sync-history'),
+    btnUndoLastSync: document.getElementById('btn-undo-last-sync'),
     btnLanRefresh: document.getElementById('btn-lan-refresh'),
     lanSendForm: document.getElementById('lan-send-form'),
     lanMsgInput: document.getElementById('lan-msg-input'),
@@ -613,6 +668,7 @@
 
     probeForm: document.getElementById('probe-form'),
     probeSiteSelect: document.getElementById('probe-site-select'),
+    probeHttpRiskBadge: document.getElementById('probe-http-risk-badge'),
     probeKeySelect: document.getElementById('probe-key-select'),
     probeProtocolSelect: document.getElementById('probe-protocol-select'),
     probeModelInput: document.getElementById('probe-model-input'),
@@ -630,6 +686,7 @@
 
     themeSwatchGrid: document.getElementById('theme-swatch-grid'),
     biometricToggle: document.getElementById('biometric-toggle'),
+    biometricModeBadge: document.getElementById('biometric-mode-badge'),
     biometricSettingDesc: document.getElementById('biometric-setting-desc'),
     clipboardTtlGroup: document.getElementById('clipboard-ttl-group'),
     btnChangePassword: document.getElementById('btn-change-password'),
@@ -778,16 +835,77 @@
     }, 1000);
   }
 
-  function openConfirm(title, message, onConfirm) {
+  function openConfirm(title, message, onConfirm, options) {
+    var opts = options && typeof options === 'object' ? options : {};
     dom.confirmTitle.textContent = title;
     dom.confirmMessage.textContent = message;
+    dom.btnConfirmOk.textContent = opts.okText || '确认';
+    dom.btnConfirmCancel.textContent = opts.cancelText || '取消';
+    dom.btnConfirmOk.className = opts.okClass || 'btn btn-danger';
     state.confirmCallback = onConfirm;
+    state.confirmCancelCallback = typeof opts.onCancel === 'function' ? opts.onCancel : null;
     dom.confirmModal.classList.remove('hidden');
   }
 
-  function closeConfirm() {
+  function closeConfirm(invokeCancel) {
+    var cancelCb = invokeCancel ? state.confirmCancelCallback : null;
     dom.confirmModal.classList.add('hidden');
     state.confirmCallback = null;
+    state.confirmCancelCallback = null;
+    if (typeof cancelCb === 'function') cancelCb();
+  }
+
+  function confirmAsync(title, message, options) {
+    return new Promise(function (resolve) {
+      var opts = Object.assign({}, options || {}, {
+        onCancel: function () { resolve(false); }
+      });
+      openConfirm(title, message, function () { resolve(true); }, opts);
+    });
+  }
+
+  // 判断主机是否属于本地回环或私有局域网网段
+  function isLanOrLocalHost(hostname) {
+    var h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h) return false;
+    if (h === 'localhost' || h === '::1') return true;
+    if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    return false;
+  }
+
+  // 判断 URL 是否为非局域网的明文 HTTP 请求
+  function isPublicCleartextHttp(rawUrl) {
+    var clean = String(rawUrl || '').trim();
+    if (!/^http:\/\//i.test(clean)) return false;
+    try {
+      var u = new URL(clean);
+      if (u.protocol !== 'http:') return false;
+      return !isLanOrLocalHost(u.hostname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // 带非局域网明文 HTTP 策略弹窗二次确认的通用请求封装
+  async function httpRequestWithPolicyConfirm(opts) {
+    var res = await bridge.httpRequest(opts);
+    if (res && res.policyBlocked && !opts.allowInsecureHttp) {
+      var allowed = await confirmAsync(
+        '明文 HTTP 传输风险',
+        '检测到非局域网明文 HTTP 请求，传输内容未加密，是否仅本次允许发送？',
+        { okText: '仅本次允许', cancelText: '取消', okClass: 'btn btn-warn' }
+      );
+      if (!allowed) {
+        return Object.assign({}, res, { error: '已取消非局域网明文 HTTP 请求' });
+      }
+      var retryRes = await bridge.httpRequest(Object.assign({}, opts, { allowInsecureHttp: true }));
+      if (retryRes && typeof retryRes === 'object') {
+        retryRes._approvedInsecureHttp = true;
+      }
+      return retryRes;
+    }
+    return res;
   }
 
   function evaluatePasswordStrength(pw) {
@@ -945,11 +1063,13 @@
     state.unlocked = false;
     state.masterPassword = '';
     state.vault = { version: 1, groups: DEFAULT_GROUPS.slice(), entries: [] };
+    state.syncSnapshots = [];
     state.expandedIds.clear();
+    renderSyncUndoControl();
     disconnectLan(true);
     closeEntryModal();
     closeChangePasswordModal();
-    closeConfirm();
+    closeConfirm(true);
     refreshAuthView();
     if (reason) showToast(reason, '');
   }
@@ -1101,8 +1221,11 @@
       populateProbeSelectors();
     } else if (tabId === 'settings') {
       renderSettingsInfo();
-    } else if (tabId === 'sync' && state.lan.paired) {
-      refreshLanMessages(true);
+    } else if (tabId === 'sync') {
+      renderSyncUndoControl();
+      if (state.lan.paired) {
+        refreshLanMessages(true);
+      }
     }
   }
 
@@ -1110,6 +1233,7 @@
     renderVaultTab();
     populateProbeSelectors();
     renderSettingsInfo();
+    renderSyncUndoControl();
   }
 
   // ==================== Tab 1: 保险库渲染与操作 ====================
@@ -1192,6 +1316,9 @@
       var modelCountHtml = entry.models && entry.models.length
         ? '<span class="badge-pill mono">' + entry.models.length + ' 模型</span>'
         : '';
+      var httpRiskHtml = isPublicCleartextHttp(entry.baseUrl)
+        ? '<span class="badge-pill is-warn">明文 HTTP</span>'
+        : '';
 
       var keysHtml = (entry.keys || []).map(function (k) {
         var kBal = formatBalanceBadge(k.lastBalance);
@@ -1243,6 +1370,7 @@
             '<div class="site-badges-row">' +
               '<span class="badge-pill mono">' + keyCount + ' Key</span>' +
               '<span class="badge-pill">' + esc(entry.group) + '</span>' +
+              httpRiskHtml +
               latencyHtml +
               balHtml +
               modelCountHtml +
@@ -1347,7 +1475,7 @@
         headers['x-goog-api-key'] = apiKey;
       }
 
-      var res = await bridge.httpRequest({ url: urls.modelsUrl, method: 'GET', headers: headers, timeoutMs: 15000 });
+      var res = await httpRequestWithPolicyConfirm({ url: urls.modelsUrl, method: 'GET', headers: headers, timeoutMs: 15000 });
       var models = [];
       if (res.ok && res.body) {
         try {
@@ -1410,7 +1538,13 @@
       var result = null;
 
       // 1. 优先尝试 New-API / One-API 令牌余额接口
-      var tokenRes = await bridge.httpRequest({ url: p.origin + '/api/usage/token', method: 'GET', headers: headers, timeoutMs: 8000 });
+      var allowInsecureOnce = false;
+      var tokenRes = await httpRequestWithPolicyConfirm({ url: p.origin + '/api/usage/token', method: 'GET', headers: headers, timeoutMs: 8000 });
+      if (tokenRes && tokenRes._approvedInsecureHttp) allowInsecureOnce = true;
+      if (tokenRes && tokenRes.policyBlocked && !allowInsecureOnce) {
+        showToast(tokenRes.error || '已取消非局域网明文 HTTP 请求', 'err');
+        return;
+      }
       if (tokenRes.ok && tokenRes.body) {
         try {
           var parsed = JSON.parse(tokenRes.body);
@@ -1438,7 +1572,18 @@
       // 2. 回退尝试 OpenAI / One-API 标准账单接口
       if (!result) {
         var apiBase = /\/v\d+$/i.test(p.pathname) ? p.clean : (p.origin + '/v1');
-        var subRes = await bridge.httpRequest({ url: apiBase + '/dashboard/billing/subscription', method: 'GET', headers: headers, timeoutMs: 10000 });
+        var subRes = await httpRequestWithPolicyConfirm({
+          url: apiBase + '/dashboard/billing/subscription',
+          method: 'GET',
+          headers: headers,
+          timeoutMs: 10000,
+          allowInsecureHttp: allowInsecureOnce
+        });
+        if (subRes && subRes._approvedInsecureHttp) allowInsecureOnce = true;
+        if (subRes && subRes.policyBlocked && !allowInsecureOnce) {
+          showToast(subRes.error || '已取消非局域网明文 HTTP 请求', 'err');
+          return;
+        }
         if (subRes.ok && subRes.body) {
           try {
             var subJson = JSON.parse(subRes.body);
@@ -1448,11 +1593,12 @@
               endD.setDate(endD.getDate() + 1);
               var startD = new Date();
               startD.setDate(startD.getDate() - 99);
-              var usageRes = await bridge.httpRequest({
+              var usageRes = await httpRequestWithPolicyConfirm({
                 url: apiBase + '/dashboard/billing/usage?start_date=' + formatDateYmd(startD) + '&end_date=' + formatDateYmd(endD),
                 method: 'GET',
                 headers: headers,
-                timeoutMs: 10000
+                timeoutMs: 10000,
+                allowInsecureHttp: allowInsecureOnce
               });
               var used = null;
               if (usageRes.ok && usageRes.body) {
@@ -1679,6 +1825,135 @@
     }
   }
 
+  // ==================== 同步前快照与一键撤销（仅存内存，锁屏即清） ====================
+  function cloneVaultSnapshot(vaultObj) {
+    return JSON.parse(JSON.stringify(vaultObj || { version: 1, groups: DEFAULT_GROUPS.slice(), entries: [], deletedIds: {} }));
+  }
+
+  function formatSnapshotTime(ts) {
+    var d = new Date(ts || Date.now());
+    return String(d.getHours()).padStart(2, '0') + ':' +
+      String(d.getMinutes()).padStart(2, '0') + ':' +
+      String(d.getSeconds()).padStart(2, '0');
+  }
+
+  function savePreSyncSnapshot(sourceLabel) {
+    var snap = {
+      id: genId(),
+      createdAt: Date.now(),
+      source: String(sourceLabel || '局域网同步'),
+      entryCount: (state.vault.entries || []).length,
+      groupCount: (state.vault.groups || []).length,
+      vault: cloneVaultSnapshot(state.vault)
+    };
+    state.syncSnapshots.unshift(snap);
+    if (state.syncSnapshots.length > 3) {
+      state.syncSnapshots.length = 3;
+    }
+    renderSyncUndoControl();
+  }
+
+  function renderSyncUndoControl() {
+    if (!dom.syncUndoBox) return;
+    var count = state.syncSnapshots.length;
+    if (count === 0) {
+      dom.syncUndoBox.classList.add('hidden');
+      return;
+    }
+    var latest = state.syncSnapshots[0];
+    dom.syncUndoBox.classList.remove('hidden');
+    if (dom.syncUndoMeta) {
+      dom.syncUndoMeta.textContent =
+        latest.source + '前 · ' + latest.entryCount + ' 站点 · ' + formatSnapshotTime(latest.createdAt) +
+        (count > 1 ? '（共 ' + count + ' 份快照）' : '');
+    }
+    if (dom.btnSyncHistory) {
+      dom.btnSyncHistory.classList.toggle('hidden', count <= 1);
+      dom.btnSyncHistory.textContent = '历史 (' + count + ')';
+    }
+  }
+
+  async function restoreSyncSnapshotByIndex(index) {
+    var idx = Number(index);
+    if (isNaN(idx) || idx < 0 || idx >= state.syncSnapshots.length) return;
+    var snap = state.syncSnapshots[idx];
+    var confirmed = await confirmAsync(
+      '撤销同步并恢复快照',
+      '确定将保险库回滚至「' + snap.source + '前（' + formatSnapshotTime(snap.createdAt) + '，共 ' + snap.entryCount + ' 个站点）」？恢复后将立即重新加密保存至本地磁盘。',
+      { okText: '确认撤销', cancelText: '取消', okClass: 'btn btn-warn' }
+    );
+    if (!confirmed) return;
+
+    state.vault = normalizeVaultData(cloneVaultSnapshot(snap.vault));
+    state.syncSnapshots.splice(0, idx + 1);
+    var saved = await persistVault();
+    renderAll();
+    if (saved) {
+      if (dom.syncStatusBadge) {
+        dom.syncStatusBadge.textContent = '已撤销';
+        dom.syncStatusBadge.className = 'status-badge is-warn';
+      }
+      showToast('已恢复同步前保险库并加密保存 · 共 ' + state.vault.entries.length + ' 个站点', 'ok');
+    }
+  }
+
+  // ==================== 局域网 v2 请求与防重放签名封装 ====================
+  function lanFetch(url, opts) {
+    var reqOpts = Object.assign({ url: url, method: 'GET', timeoutMs: 8000 }, opts || {});
+    return bridge.lanHttpRequest(reqOpts);
+  }
+
+  async function lanSignedFetch(pathWithQuery, opts) {
+    if (!state.lan.paired || !state.lan.baseUrl || !state.lan.sessionId || !state.lan.authKeyHex) {
+      return { ok: false, status: 0, body: '', error: '未建立局域网加密会话' };
+    }
+    var reqOpts = opts && typeof opts === 'object' ? opts : {};
+    var method = String(reqOpts.method || 'GET').toUpperCase();
+    var bodyStr = reqOpts.body != null
+      ? (typeof reqOpts.body === 'string' ? reqOpts.body : JSON.stringify(reqOpts.body))
+      : '';
+    var ts = String(Date.now());
+    var nonce = window.LanCrypto.bytesToHex(window.LanCrypto.randomBytes(16));
+    var sig = window.LanCrypto.signLanRequest(
+      state.lan.authKeyHex,
+      method,
+      pathWithQuery,
+      ts,
+      nonce,
+      bodyStr
+    );
+    var headers = Object.assign({}, reqOpts.headers || {}, {
+      'X-Lan-Session': state.lan.sessionId,
+      'X-Lan-Ts': ts,
+      'X-Lan-Nonce': nonce,
+      'X-Lan-Sig': sig
+    });
+
+    var res = await lanFetch(state.lan.baseUrl + pathWithQuery, {
+      method: method,
+      headers: headers,
+      body: bodyStr,
+      timeoutMs: reqOpts.timeoutMs || 10000
+    });
+
+    if (res && res.status === 401) {
+      disconnectLan(true);
+      showToast('会话已失效或已被桌面端吊销，请重新配对', 'err');
+      res.sessionRevoked = true;
+    }
+    return res;
+  }
+
+  function extractLanError(res, fallbackMsg) {
+    if (res && res.body) {
+      try {
+        var parsed = JSON.parse(res.body);
+        if (parsed && parsed.error) return String(parsed.error);
+      } catch (_) {}
+    }
+    return (res && res.error) || fallbackMsg || '请求失败';
+  }
+
   async function connectLan(rawUrl, rawPin) {
     dom.lanConnectError.classList.add('hidden');
     var inputUrl = String(rawUrl || '').trim();
@@ -1719,52 +1994,101 @@
     try { localStorage.setItem('akv_mobile_last_lan_url', baseUrl.replace(/^http:\/\//i, '')); } catch (_) {}
 
     dom.btnLanConnect.disabled = true;
-    dom.btnLanConnect.textContent = '正在建立加密通道...';
+    dom.btnLanConnect.textContent = '正在执行 SPAKE2 密钥协商...';
 
     try {
-      var infoRes = await bridge.httpRequest({ url: baseUrl + '/api/lan/info', method: 'GET', timeoutMs: 8000 });
+      // 1. 获取桌面端会话盐值
+      var infoRes = await lanFetch(baseUrl + '/api/lan/info', { method: 'GET', timeoutMs: 8000 });
       if (!infoRes.ok || !infoRes.body) {
-        throw new Error(infoRes.error || '无法连接桌面端局域网服务，请确认在同一 Wi-Fi');
+        throw new Error(extractLanError(infoRes, '无法连接桌面端局域网服务，请确认在同一 Wi-Fi'));
       }
       var info = JSON.parse(infoRes.body);
       if (!info || !info.ok || !info.sessionSalt) {
         throw new Error('桌面端返回握手信息异常');
       }
 
-      var pinAuth = window.LanCrypto.derivePinAuth(info.sessionSalt, pin);
-      var msgRes = await bridge.httpRequest({
-        url: baseUrl + '/api/lan/messages',
-        method: 'GET',
-        headers: { 'X-Lan-Auth': pinAuth },
-        timeoutMs: 8000
+      // 2. SPAKE2 客户端初始化并发起配对阶段一
+      var spakeState = window.LanCrypto.spake2ClientInit(pin, info.sessionSalt);
+      var deviceName = (state.deviceInfo && state.deviceInfo.model) || 'Android';
+      var startRes = await lanFetch(baseUrl + '/api/lan/pair/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceName: deviceName, pA: spakeState.pAHex }),
+        timeoutMs: 10000
       });
-
-      if (!msgRes.ok) {
-        var errMsg = 'PIN 校验失败';
-        try {
-          var errObj = JSON.parse(msgRes.body);
-          if (errObj && errObj.error) errMsg = errObj.error;
-        } catch (_) {}
-        throw new Error(errMsg);
+      if (!startRes.ok || !startRes.body) {
+        throw new Error(extractLanError(startRes, 'SPAKE2 配对初始化失败'));
+      }
+      var startData = JSON.parse(startRes.body);
+      if (!startData || !startData.ok || !startData.pairId || !startData.pB || !startData.cB) {
+        throw new Error((startData && startData.error) || '桌面端返回 SPAKE2 握手响应异常');
       }
 
-      var msgData = JSON.parse(msgRes.body);
+      // 3. 验证服务端确认标签 cB，计算客户端确认标签 cA 并提交阶段二
+      var activeSalt = startData.sessionSalt || info.sessionSalt;
+      var finishLocal = window.LanCrypto.spake2ClientFinish(spakeState, activeSalt, startData.pB, startData.cB);
+      var finishRes = await lanFetch(baseUrl + '/api/lan/pair/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairId: startData.pairId, cA: finishLocal.cAHex }),
+        timeoutMs: 10000
+      });
+      if (!finishRes.ok || !finishRes.body) {
+        throw new Error(extractLanError(finishRes, 'PIN 校验失败或配对已过期'));
+      }
+      var finishData = JSON.parse(finishRes.body);
+      if (!finishData || !finishData.ok || !finishData.sessionId || !finishData.wrappedRoomKey) {
+        throw new Error((finishData && finishData.error) || '桌面端未返回有效会话或房间密钥');
+      }
+
+      // 4. 使用 wrapKey 解包 256-bit 高熵 roomKey
+      var wrapKeyBytes = window.LanCrypto.hexToBytes(finishLocal.wrapKeyHex);
+      var unwrapped = window.LanCrypto.decryptWithRawKey(wrapKeyBytes, finishData.wrappedRoomKey);
+      if (!unwrapped || typeof unwrapped.roomKeyHex !== 'string' || !unwrapped.roomKeyHex) {
+        throw new Error('解包 256-bit 房间密钥失败');
+      }
+      var roomKeyBytes = window.LanCrypto.hexToBytes(unwrapped.roomKeyHex);
+
       state.lan.paired = true;
       state.lan.baseUrl = baseUrl;
-      state.lan.pin = pin;
-      state.lan.sessionSalt = info.sessionSalt;
-      state.lan.pinAuth = pinAuth;
-      state.lan.messages = Array.isArray(msgData.messages) ? msgData.messages : [];
+      state.lan.sessionSalt = activeSalt;
+      state.lan.sessionId = finishData.sessionId;
+      state.lan.authKeyHex = finishLocal.authKeyHex;
+      state.lan.roomKeyBytes = roomKeyBytes;
+      state.lan.messages = [];
       state.lan.decryptedMap.clear();
+
+      // 立即使用签名请求拉取初始消息列表
+      var msgRes = await lanSignedFetch('/api/lan/messages', { method: 'GET', timeoutMs: 8000 });
+      if (msgRes && msgRes.sessionRevoked) {
+        return;
+      }
+      if (msgRes && msgRes.ok && msgRes.body) {
+        try {
+          var msgData = JSON.parse(msgRes.body);
+          state.lan.messages = Array.isArray(msgData.messages) ? msgData.messages : [];
+          if (dom.desktopPushBox) {
+            if (msgData.desktopPush && msgData.desktopPush.id) {
+              dom.desktopPushBox.classList.remove('hidden');
+              if (dom.desktopPushSub) {
+                dom.desktopPushSub.textContent = '共 ' + (msgData.desktopPush.entryCount || 0) + ' 个站点 · 阅后即焚';
+              }
+            } else {
+              dom.desktopPushBox.classList.add('hidden');
+            }
+          }
+        } catch (_) {}
+      }
 
       try { localStorage.setItem(STORAGE_LAN_URL_KEY, baseUrl); } catch (_) {}
 
       dom.lanPairCard.classList.add('hidden');
       dom.lanConnectedWrap.classList.remove('hidden');
       dom.lanConnectedUrl.textContent = baseUrl;
+      renderSyncUndoControl();
       renderLanInbox();
       startLanPolling();
-      showToast('已与桌面端建立端到端加密连接', 'ok');
+      showToast('已完成 SPAKE2 密钥协商并建立端到端加密通道', 'ok');
     } catch (err) {
       dom.lanConnectError.textContent = err.message || '连接失败';
       dom.lanConnectError.classList.remove('hidden');
@@ -1779,16 +2103,21 @@
       clearInterval(state.lan.pollTimer);
       state.lan.pollTimer = null;
     }
+    if (state.lan.roomKeyBytes instanceof Uint8Array) {
+      state.lan.roomKeyBytes.fill(0);
+    }
     state.lan.syncCancelled = true;
     state.lan.syncActive = false;
     state.lan.paired = false;
-    state.lan.pin = '';
     state.lan.sessionSalt = '';
-    state.lan.pinAuth = '';
+    state.lan.sessionId = '';
+    state.lan.authKeyHex = '';
+    state.lan.roomKeyBytes = null;
     state.lan.messages = [];
     state.lan.decryptedMap.clear();
 
     dom.syncProgressBox.classList.add('hidden');
+    if (dom.desktopPushBox) dom.desktopPushBox.classList.add('hidden');
     dom.btnStartSync.disabled = false;
     dom.lanConnectedWrap.classList.add('hidden');
     dom.lanPairCard.classList.remove('hidden');
@@ -1806,17 +2135,11 @@
 
   async function refreshLanMessages(silent) {
     if (!state.lan.paired) return;
-    var res = await bridge.httpRequest({
-      url: state.lan.baseUrl + '/api/lan/messages',
+    var res = await lanSignedFetch('/api/lan/messages', {
       method: 'GET',
-      headers: { 'X-Lan-Auth': state.lan.pinAuth },
       timeoutMs: 8000
     });
     if (!res.ok) {
-      if (res.status === 401) {
-        disconnectLan(true);
-        showToast('桌面端 PIN 已轮换或服务已关闭', 'err');
-      }
       return;
     }
     try {
@@ -1839,23 +2162,25 @@
 
   // 接收电脑端主动推送的加密同步快照并与本地无损合并
   async function acceptDesktopPushSync() {
-    if (!state.lan.paired) return;
+    if (!state.lan.paired || !state.lan.roomKeyBytes) return;
     var btn = dom.btnAcceptDesktopPush;
     if (btn) { btn.disabled = true; btn.textContent = '合并中...'; }
     try {
-      var res = await bridge.httpRequest({
-        url: state.lan.baseUrl + '/api/lan/sync/desktop-pull',
+      var res = await lanSignedFetch('/api/lan/sync/desktop-pull', {
         method: 'POST',
-        headers: { 'X-Lan-Auth': state.lan.pinAuth },
         timeoutMs: 15000
       });
+      if (res && res.sessionRevoked) return;
       if (!res.ok || !res.body) {
-        throw new Error(res.error || '推送已过期或已被接收');
+        throw new Error(extractLanError(res, '推送已过期或已被接收'));
       }
       var data = JSON.parse(res.body);
       if (!data.envelope) throw new Error('电脑端未返回有效密文信封');
-      var remotePlain = await window.LanCrypto.decryptPayload(data.envelope, state.lan.pin, state.lan.sessionSalt);
+      var remotePlain = window.LanCrypto.decryptWithRawKey(state.lan.roomKeyBytes, data.envelope);
       var remoteNorm = normalizeVaultData(remotePlain);
+
+      // 合并前保留本地快照，支持一键撤销
+      savePreSyncSnapshot('桌面端推送');
 
       // 无损合并电脑端推送与手机本地条目（按 id 优先匹配，保留双方唯一 Key 与新增站点）
       var mergedMap = new Map();
@@ -1897,8 +2222,8 @@
   }
 
   // 一键双向加密同步
-  async function startBidirectionalSync() {
-    if (!state.lan.paired || state.lan.syncActive) return;
+  async function runTwoWaySync() {
+    if (!state.lan.paired || !state.lan.roomKeyBytes || state.lan.syncActive) return;
     state.lan.syncActive = true;
     state.lan.syncCancelled = false;
     dom.btnStartSync.disabled = true;
@@ -1906,7 +2231,7 @@
     dom.syncStatusBadge.className = 'status-badge is-warn';
     dom.syncProgressBox.classList.remove('hidden');
     dom.syncProgressTitle.textContent = '正在加密并提交手机端数据...';
-    dom.syncProgressSub.textContent = 'AES-256-GCM';
+    dom.syncProgressSub.textContent = 'AES-256-GCM (RAW-256)';
 
     try {
       var payload = {
@@ -1917,15 +2242,11 @@
         exportedAt: new Date().toISOString(),
         device: state.deviceInfo.model || 'Android'
       };
-      var envelope = await window.LanCrypto.encryptPayload(payload, state.lan.pin, state.lan.sessionSalt);
+      var envelope = window.LanCrypto.encryptWithRawKey(state.lan.roomKeyBytes, payload);
 
-      var proposeRes = await bridge.httpRequest({
-        url: state.lan.baseUrl + '/api/lan/sync/propose',
+      var proposeRes = await lanSignedFetch('/api/lan/sync/propose', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Lan-Auth': state.lan.pinAuth
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           deviceName: state.deviceInfo.model || 'Android 手机',
           envelope: envelope,
@@ -1937,13 +2258,9 @@
         timeoutMs: 15000
       });
 
+      if (proposeRes && proposeRes.sessionRevoked) return;
       if (!proposeRes.ok || !proposeRes.body) {
-        var pErr = proposeRes.error || ('HTTP ' + proposeRes.status);
-        try {
-          var pe = JSON.parse(proposeRes.body);
-          if (pe && pe.error) pErr = pe.error;
-        } catch (_) {}
-        throw new Error('提交同步提案失败：' + pErr);
+        throw new Error('提交同步提案失败：' + extractLanError(proposeRes, 'HTTP ' + proposeRes.status));
       }
 
       var proposeData = JSON.parse(proposeRes.body);
@@ -1960,14 +2277,13 @@
 
       while (!state.lan.syncCancelled && Date.now() < deadline) {
         await new Promise(function (r) { setTimeout(r, 1500); });
-        if (state.lan.syncCancelled) break;
+        if (state.lan.syncCancelled || !state.lan.paired) break;
 
-        var pollRes = await bridge.httpRequest({
-          url: state.lan.baseUrl + '/api/lan/sync/result/' + encodeURIComponent(proposalId),
+        var pollRes = await lanSignedFetch('/api/lan/sync/result/' + encodeURIComponent(proposalId), {
           method: 'GET',
-          headers: { 'X-Lan-Auth': state.lan.pinAuth },
           timeoutMs: 8000
         });
+        if (pollRes && pollRes.sessionRevoked) return;
         if (pollRes.status === 404) {
           throw new Error('桌面端已拒绝本次同步请求或会话已过期');
         }
@@ -1987,8 +2303,8 @@
         }
       }
 
-      if (state.lan.syncCancelled) {
-        showToast('已取消双向同步', '');
+      if (state.lan.syncCancelled || !state.lan.paired) {
+        if (state.lan.paired) showToast('已取消双向同步', '');
         return;
       }
       if (!finalData) {
@@ -1999,7 +2315,11 @@
       var mergedEnv = finalData.envelope || finalData.mergedEnvelope || (finalData.result && finalData.result.envelope);
       if (!mergedEnv) throw new Error('桌面端未返回加密合并快照');
 
-      var mergedPlain = await window.LanCrypto.decryptPayload(mergedEnv, state.lan.pin, state.lan.sessionSalt);
+      var mergedPlain = window.LanCrypto.decryptWithRawKey(state.lan.roomKeyBytes, mergedEnv);
+
+      // 写入合并结果前保留本地快照，支持一键撤销
+      savePreSyncSnapshot('双向同步');
+
       state.vault = normalizeVaultData(mergedPlain);
       state.vault.deletedIds = {};
       await persistVault();
@@ -2062,7 +2382,7 @@
   // 发送局域网加密消息（支持文本 + 可选 5 MB 以内附件）
   async function handleLanSend(e) {
     e.preventDefault();
-    if (!state.lan.paired) return;
+    if (!state.lan.paired || !state.lan.roomKeyBytes) return;
     var text = dom.lanMsgInput.value.trim();
     if (!text && !pendingLanAttachment) {
       showToast('请输入要发送的内容或选择附件', 'err');
@@ -2072,22 +2392,17 @@
     dom.btnLanSend.disabled = true;
     dom.btnLanSend.textContent = '加密中...';
     try {
-      var envelope = await window.LanCrypto.encryptPayload(
+      var envelope = window.LanCrypto.encryptWithRawKey(
+        state.lan.roomKeyBytes,
         {
           text: text,
           attachment: pendingLanAttachment || null,
           sentAt: Date.now()
-        },
-        state.lan.pin,
-        state.lan.sessionSalt
+        }
       );
-      var res = await bridge.httpRequest({
-        url: state.lan.baseUrl + '/api/lan/messages',
+      var res = await lanSignedFetch('/api/lan/messages', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Lan-Auth': state.lan.pinAuth
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sender: state.deviceInfo.model || 'Android',
           ttlSeconds: Number(dom.lanTtlSelect.value) || 600,
@@ -2097,7 +2412,8 @@
         }),
         timeoutMs: 20000
       });
-      if (!res.ok) throw new Error(res.error || ('HTTP ' + res.status));
+      if (res && res.sessionRevoked) return;
+      if (!res.ok) throw new Error(extractLanError(res, 'HTTP ' + res.status));
       dom.lanMsgInput.value = '';
       pendingLanAttachment = null;
       var fi = document.getElementById('lan-file-input');
@@ -2114,17 +2430,16 @@
   }
 
   async function consumeLanMessage(msgId) {
-    if (!state.lan.paired) return;
+    if (!state.lan.paired || !state.lan.roomKeyBytes) return;
     try {
-      var res = await bridge.httpRequest({
-        url: state.lan.baseUrl + '/api/lan/messages/' + encodeURIComponent(msgId) + '/consume',
+      var res = await lanSignedFetch('/api/lan/messages/' + encodeURIComponent(msgId) + '/consume', {
         method: 'POST',
-        headers: { 'X-Lan-Auth': state.lan.pinAuth },
         timeoutMs: 20000
       });
-      if (!res.ok || !res.body) throw new Error(res.error || '消息已过期或被销毁');
+      if (res && res.sessionRevoked) return;
+      if (!res.ok || !res.body) throw new Error(extractLanError(res, '消息已过期或被销毁'));
       var data = JSON.parse(res.body);
-      var plain = await window.LanCrypto.decryptPayload(data.envelope, state.lan.pin, state.lan.sessionSalt);
+      var plain = window.LanCrypto.decryptWithRawKey(state.lan.roomKeyBytes, data.envelope);
       var text = (plain && typeof plain.text === 'string') ? plain.text : '';
       var attachment = (plain && plain.attachment && typeof plain.attachment === 'object' && plain.attachment.dataBase64)
         ? {
@@ -2246,6 +2561,7 @@
     if (entries.length === 0) {
       dom.probeSiteSelect.innerHTML = '<option value="">请先在保险库添加站点</option>';
       dom.probeKeySelect.innerHTML = '<option value="">无可用 Key</option>';
+      if (dom.probeHttpRiskBadge) dom.probeHttpRiskBadge.classList.add('hidden');
       currentProbeModels = [];
       syncCustomSelectLabel(dom.probeSiteSelect);
       syncCustomSelectLabel(dom.probeKeySelect);
@@ -2265,7 +2581,13 @@
 
   function syncProbeSiteDetails(entryId, preselectKeyId) {
     var entry = findEntry(entryId);
-    if (!entry) return;
+    if (!entry) {
+      if (dom.probeHttpRiskBadge) dom.probeHttpRiskBadge.classList.add('hidden');
+      return;
+    }
+    if (dom.probeHttpRiskBadge) {
+      dom.probeHttpRiskBadge.classList.toggle('hidden', !isPublicCleartextHttp(entry.baseUrl));
+    }
     var keys = entry.keys || [];
     dom.probeKeySelect.innerHTML = keys.map(function (k) {
       var sel = preselectKeyId && k.id === preselectKeyId ? ' selected' : '';
@@ -2310,7 +2632,7 @@
         headers['x-goog-api-key'] = apiKey;
       }
 
-      var res = await bridge.httpRequest({ url: urls.modelsUrl, method: 'GET', headers: headers, timeoutMs: 15000 });
+      var res = await httpRequestWithPolicyConfirm({ url: urls.modelsUrl, method: 'GET', headers: headers, timeoutMs: 15000 });
       if (!res.ok || !res.body) {
         throw new Error(res.error || ('HTTP ' + (res.status || 'ERR')));
       }
@@ -2380,7 +2702,7 @@
         bodyObj = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 256 } };
       }
 
-      var res = await bridge.httpRequest({
+      var res = await httpRequestWithPolicyConfirm({
         url: urls.chatUrl,
         method: 'POST',
         headers: headers,
@@ -2459,13 +2781,33 @@
     var totalKeys = (state.vault.entries || []).reduce(function (acc, e) { return acc + (e.keys ? e.keys.length : 0); }, 0);
     dom.infoStats.textContent = (state.vault.entries || []).length + ' / ' + totalKeys;
 
-    // 生物识别开关状态
+    // 生物识别开关状态与硬件/降级模式徽章
+    var bioAvailable = Boolean(state.deviceInfo.biometricAvailable);
     var bioEnrolled = Boolean(state.deviceInfo.hasBiometricKey || state.deviceInfo.biometricEnabled);
-    dom.biometricToggle.disabled = !state.deviceInfo.biometricAvailable;
-    dom.biometricToggle.checked = Boolean(state.deviceInfo.biometricAvailable && bioEnrolled);
-    dom.biometricSettingDesc.textContent = state.deviceInfo.biometricAvailable
-      ? '使用 Android 硬件 Keystore 加密保护主密码'
-      : '当前设备未检测到可用的指纹或面容硬件';
+    var bioMode = state.deviceInfo.biometricMode || (bioAvailable ? (state.deviceInfo.supportsStrongKeystore ? 'strong_keystore' : 'app_fallback') : 'none');
+
+    dom.biometricToggle.disabled = !bioAvailable;
+    dom.biometricToggle.checked = Boolean(bioAvailable && bioEnrolled);
+
+    if (dom.biometricModeBadge) {
+      if (!bioAvailable || bioMode === 'none') {
+        dom.biometricModeBadge.classList.add('hidden');
+      } else if (bioMode === 'strong_keystore') {
+        dom.biometricModeBadge.textContent = '硬件强认证 Keystore';
+        dom.biometricModeBadge.className = 'status-badge is-ok';
+      } else {
+        dom.biometricModeBadge.textContent = '应用层降级模式';
+        dom.biometricModeBadge.className = 'status-badge is-warn';
+      }
+    }
+
+    if (!bioAvailable) {
+      dom.biometricSettingDesc.textContent = '当前设备未检测到可用的指纹或面容硬件';
+    } else if (bioMode === 'strong_keystore') {
+      dom.biometricSettingDesc.textContent = '使用 Android 硬件 Keystore 强绑定加密保护主密码';
+    } else {
+      dom.biometricSettingDesc.textContent = '当前设备不支持硬件强 Keystore 绑定，启用后将使用应用层降级门控';
+    }
 
     // 剪贴板清空时长高亮
     var segs = dom.clipboardTtlGroup.querySelectorAll('[data-clip-ttl]');
@@ -2557,9 +2899,10 @@
 
       // 若已启用生物识别，清除旧凭据并引导更新硬件 Keystore 密文
       var wasBiometric = Boolean(state.deviceInfo.hasBiometricKey || state.deviceInfo.biometricEnabled);
+      var wasFallbackMode = state.deviceInfo.biometricMode === 'app_fallback';
       if (wasBiometric) {
         bridge.clearBiometric();
-        var reEnroll = await bridge.enableBiometric(newPw);
+        var reEnroll = await bridge.enableBiometric(newPw, wasFallbackMode);
         state.deviceInfo = bridge.getDeviceInfo();
         renderSettingsInfo();
         closeChangePasswordModal();
@@ -2584,17 +2927,46 @@
 
   async function handleBiometricToggleChange() {
     if (dom.biometricToggle.checked) {
-      var res = await bridge.enableBiometric(state.masterPassword);
+      var res = await bridge.enableBiometric(state.masterPassword, false);
+      if (res && res.requiresFallbackConfirm) {
+        dom.biometricToggle.checked = false;
+        var confirmMsg = res.message ||
+          '当前设备不支持硬件级强生物识别 Keystore 绑定，启用后将以降级模式（应用层生物识别门控）保护主密码。是否确认在应用层降级模式下继续启用？';
+        var proceed = await confirmAsync(
+          '启用应用层降级生物识别',
+          confirmMsg,
+          { okText: '确认降级启用', cancelText: '取消', okClass: 'btn btn-warn' }
+        );
+        if (!proceed) {
+          renderSettingsInfo();
+          return;
+        }
+        var fallbackRes = await bridge.enableBiometric(state.masterPassword, true);
+        if (fallbackRes && fallbackRes.ok) {
+          state.deviceInfo = bridge.getDeviceInfo();
+          renderSettingsInfo();
+          showToast('已启用生物识别解锁（应用层降级模式）', 'ok');
+        } else {
+          state.deviceInfo = bridge.getDeviceInfo();
+          renderSettingsInfo();
+          showToast((fallbackRes && fallbackRes.error) || '启用生物识别失败', 'err');
+        }
+        return;
+      }
       if (res && res.ok) {
         state.deviceInfo = bridge.getDeviceInfo();
+        renderSettingsInfo();
         showToast('已启用指纹 / 面容生物识别解锁', 'ok');
       } else {
         dom.biometricToggle.checked = false;
+        state.deviceInfo = bridge.getDeviceInfo();
+        renderSettingsInfo();
         showToast((res && res.error) || '启用生物识别失败', 'err');
       }
     } else {
       bridge.clearBiometric();
       state.deviceInfo = bridge.getDeviceInfo();
+      renderSettingsInfo();
       showToast('已关闭生物识别解锁', '');
     }
   }
@@ -2767,10 +3139,13 @@
     dom.entryForm.addEventListener('submit', handleSaveEntry);
 
     // 通用确认弹窗
-    dom.btnConfirmCancel.addEventListener('click', closeConfirm);
+    dom.btnConfirmCancel.addEventListener('click', function () { closeConfirm(true); });
+    dom.confirmModal.addEventListener('click', function (e) {
+      if (e.target === dom.confirmModal) closeConfirm(true);
+    });
     dom.btnConfirmOk.addEventListener('click', function () {
       var cb = state.confirmCallback;
-      closeConfirm();
+      closeConfirm(false);
       if (typeof cb === 'function') cb();
     });
 
@@ -2785,7 +3160,28 @@
       connectLan(dom.lanUrlInput.value, dom.lanPinInput.value);
     });
     dom.btnLanDisconnect.addEventListener('click', function () { disconnectLan(false); });
-    dom.btnStartSync.addEventListener('click', startBidirectionalSync);
+    dom.btnStartSync.addEventListener('click', runTwoWaySync);
+    if (dom.btnUndoLastSync) {
+      dom.btnUndoLastSync.addEventListener('click', function () {
+        if (state.syncSnapshots.length > 0) {
+          restoreSyncSnapshotByIndex(0);
+        }
+      });
+    }
+    if (dom.btnSyncHistory) {
+      dom.btnSyncHistory.addEventListener('click', function () {
+        if (state.syncSnapshots.length === 0) return;
+        var items = state.syncSnapshots.map(function (s, idx) {
+          return {
+            value: String(idx),
+            label: s.source + '前 · ' + formatSnapshotTime(s.createdAt) + ' · ' + s.entryCount + ' 站点'
+          };
+        });
+        openCustomPickerSheet('选择要恢复的同步前快照', items, '0', function (val) {
+          restoreSyncSnapshotByIndex(Number(val));
+        });
+      });
+    }
     if (dom.btnAcceptDesktopPush) {
       dom.btnAcceptDesktopPush.addEventListener('click', acceptDesktopPushSync);
     }

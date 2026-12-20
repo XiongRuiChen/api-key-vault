@@ -2980,18 +2980,154 @@
     running: false,
     port: null,
     ip: null,
+    bindIp: null,
     ips: [],
     pin: null,
     sessionSalt: null,
     url: null,
     urlWithPin: null,
+    devices: [],
     pendingSync: null,
   };
   let lanDropIframeKey = '';
   let lanDropLastQrUrl = '';
   let lanDropLastIpKey = '';
+  let lanDropLastDevicesKey = '';
   let lanDropPollTimer = null;
   let lanSyncBusy = false;
+  let lanRebindBusy = false;
+  let lanRollbackBusy = false;
+  let lanSyncHistory = [];
+  let lanActiveRollbackId = '';
+
+  function formatLanTime(val) {
+    if (!val) return '-';
+    const d = typeof val === 'number' ? new Date(val) : new Date(String(val));
+    if (Number.isNaN(d.getTime())) return '-';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  // 渲染已配对设备列表
+  function renderLanDevices(devices, force = false) {
+    const listEl = $('lan-devices-list');
+    const countEl = $('lan-devices-count');
+    const list = Array.isArray(devices) ? devices : [];
+    const activeCount = list.filter((d) => !d.revoked).length;
+    if (countEl) {
+      countEl.textContent = list.length > activeCount ? `${activeCount}/${list.length}` : String(list.length);
+    }
+    if (!listEl) return;
+
+    const nextKey = list
+      .map((d) => `${d.sessionId}|${d.deviceName}|${d.ip}|${d.connectedAt}|${d.revoked ? 1 : 0}`)
+      .join(';');
+    if (!force && nextKey === lanDropLastDevicesKey && listEl.innerHTML) return;
+    lanDropLastDevicesKey = nextKey;
+
+    if (!list.length) {
+      listEl.innerHTML = '<div class="lan-subcard-empty">暂无已配对设备</div>';
+      return;
+    }
+
+    listEl.innerHTML = list
+      .map((dev) => {
+        const revoked = Boolean(dev.revoked);
+        const name = dev.deviceName || '未命名设备';
+        const statusCls = revoked ? 'is-revoked' : 'is-online';
+        const statusText = revoked ? '已吊销' : '在线';
+        const revokeBtn = revoked
+          ? ''
+          : `<button type="button" class="btn btn-xs btn-glass lan-device-revoke-btn" data-session-id="${esc(dev.sessionId)}">吊销</button>`;
+        return `<div class="lan-device-item${revoked ? ' is-revoked' : ''}">
+          <div class="lan-device-row">
+            <span class="lan-device-name" title="${esc(name)}">${esc(name)}</span>
+            <span class="lan-device-status ${statusCls}">${statusText}</span>
+            ${revokeBtn}
+          </div>
+          <div class="lan-device-meta mono">
+            <span>${esc(dev.ip || '-')}</span>
+            <span>${esc(formatLanTime(dev.connectedAt))}</span>
+          </div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  // 渲染同步历史与一键回滚列表
+  function renderLanSyncHistory() {
+    const listEl = $('lan-history-list');
+    const countEl = $('lan-history-count');
+    const list = Array.isArray(lanSyncHistory) ? lanSyncHistory : [];
+    if (countEl) countEl.textContent = String(list.length);
+    if (!listEl) return;
+
+    if (!list.length) {
+      listEl.innerHTML = '<div class="lan-subcard-empty">暂无同步快照（仅保留最近 5 次变更）</div>';
+      return;
+    }
+
+    listEl.innerHTML = list
+      .map((snap) => {
+        const s = snap.summary || {};
+        const added = Number(s.added ?? 0);
+        const updated = Number(s.updated ?? 0);
+        const deleted = Number(s.deleted ?? 0);
+        const source = snap.source || 'LAN 同步';
+        const isConfirming = lanActiveRollbackId === snap.id;
+        const confirmBar = isConfirming
+          ? `<div class="lan-rollback-bar">
+              <input type="password" class="lan-sync-pw-input lan-rollback-pw-input" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="输入电脑端主密码确认回滚" />
+              <div class="lan-sync-pw-err lan-rollback-pw-err hidden" role="alert"></div>
+              <div class="lan-rollback-actions">
+                <button type="button" class="btn btn-xs btn-danger lan-rollback-confirm-btn" data-snapshot-id="${esc(snap.id)}">确认回滚</button>
+                <button type="button" class="btn btn-xs btn-glass lan-rollback-cancel-btn">取消</button>
+              </div>
+            </div>`
+          : '';
+        return `<div class="lan-history-item" data-snapshot-id="${esc(snap.id)}">
+          <div class="lan-history-row">
+            <span class="lan-history-source" title="${esc(source)}">${esc(source)}</span>
+            <button type="button" class="btn btn-xs btn-glass lan-rollback-toggle-btn" data-snapshot-id="${esc(snap.id)}">${isConfirming ? '收起' : '回滚'}</button>
+          </div>
+          <div class="lan-history-meta mono">
+            <span>${esc(formatLanTime(snap.createdAt))} · 原 ${Number(snap.entryCount ?? 0)} 站</span>
+            <span class="lan-history-diff">
+              <span class="lan-diff-add">+${added}</span>
+              <span class="lan-diff-upd">~${updated}</span>
+              <span class="lan-diff-del">-${deleted}</span>
+            </span>
+          </div>
+          ${confirmBar}
+        </div>`;
+      })
+      .join('');
+  }
+
+  async function refreshLanDevices() {
+    if (!state.token || !lanDropState.running) return;
+    try {
+      const res = await api('/api/lan-drop/devices');
+      lanDropState.devices = Array.isArray(res?.devices) ? res.devices : [];
+      renderLanDevices(lanDropState.devices, true);
+    } catch {
+      // 忽略瞬断
+    }
+  }
+
+  async function refreshLanSyncHistory() {
+    if (!state.token) return;
+    try {
+      const res = await api('/api/lan-drop/sync/history');
+      lanSyncHistory = Array.isArray(res?.history) ? res.history : [];
+      if (lanActiveRollbackId && !lanSyncHistory.some((item) => item.id === lanActiveRollbackId)) {
+        lanActiveRollbackId = '';
+      }
+      renderLanSyncHistory();
+    } catch {
+      // 忽略未解锁或网络瞬断
+    }
+  }
 
   // 判断局域网密传弹窗当前是否打开
   function isLanDropModalOpen() {
@@ -3068,20 +3204,34 @@
   }
 
   function renderLanDropUi(data) {
+    const prevSelectedIp = $('lan-ip-select')?.value || '';
     lanDropState = data || { running: false };
     const running = Boolean(lanDropState.running);
     const dot = $('lan-drop-dot');
     const badge = $('lan-status-badge');
+    const bindBadge = $('lan-bind-badge');
     const toggleBtn = $('btn-lan-toggle');
     const runCtrl = $('lan-running-controls');
     const idleBox = $('lan-idle-placeholder');
     const iframe = $('lan-drop-iframe');
+    const sel = $('lan-ip-select');
 
     dot?.classList.toggle('hidden', !running);
     if (badge) {
       badge.textContent = running ? `运行中 · 端口 ${lanDropState.port}` : '未开启';
       badge.classList.toggle('is-live', running);
     }
+
+    const activeBindIp = lanDropState.bindIp || lanDropState.ip || '';
+    if (bindBadge) {
+      if (running && activeBindIp) {
+        bindBadge.textContent = `单网卡绑定: ${activeBindIp}`;
+        bindBadge.classList.remove('hidden');
+      } else {
+        bindBadge.classList.add('hidden');
+      }
+    }
+
     if (toggleBtn) {
       toggleBtn.textContent = running ? '停止局域网密传并清零内存' : '开启局域网密传';
       toggleBtn.classList.toggle('btn-danger', running);
@@ -3091,27 +3241,39 @@
     idleBox?.classList.toggle('hidden', running);
     iframe?.classList.toggle('hidden', !running);
 
-    if (running) {
-      const sel = $('lan-ip-select');
-      if (sel && Array.isArray(lanDropState.ips)) {
-        const nextIpKey = `${lanDropState.ip || ''}|${lanDropState.ips.map((i) => `${i.ip}:${i.name}`).join(',')}`;
-        if (nextIpKey !== lanDropLastIpKey) {
-          lanDropLastIpKey = nextIpKey;
+    // 无论运行与否均填充可用单网卡列表，支持启动前预选与运行中热重绑
+    if (sel && Array.isArray(lanDropState.ips)) {
+      const hasPrev = !running && prevSelectedIp && lanDropState.ips.some((i) => i.ip === prevSelectedIp);
+      const selectedVal = hasPrev ? prevSelectedIp : (activeBindIp || lanDropState.ips[0]?.ip || '');
+      const nextIpKey = `${selectedVal}|${lanDropState.ips.map((i) => `${i.ip}:${i.name}`).join(',')}`;
+      if (nextIpKey !== lanDropLastIpKey) {
+        lanDropLastIpKey = nextIpKey;
+        if (lanDropState.ips.length) {
           sel.innerHTML = lanDropState.ips
-            .map((item) => `<option value="${esc(item.ip)}"${item.ip === lanDropState.ip ? ' selected' : ''}>${esc(item.ip)} (${esc(item.name)})</option>`)
+            .map((item) => `<option value="${esc(item.ip)}"${item.ip === selectedVal ? ' selected' : ''}>${esc(item.ip)} (${esc(item.name)})</option>`)
             .join('');
+          sel.disabled = false;
+        } else {
+          sel.innerHTML = '<option value="">未检测到局域网网卡</option>';
+          sel.disabled = true;
         }
+        refreshSelect(sel);
       }
+    }
+
+    if (running) {
       if ($('lan-pin-code')) $('lan-pin-code').textContent = lanDropState.pin || '------';
       if ($('lan-client-stat')) $('lan-client-stat').textContent = `在线设备: ${lanDropState.connectedClients ?? 0} · 暂存: ${lanDropState.messageCount ?? 0}`;
       renderLanDropQr();
       renderLanSyncCard();
+      renderLanDevices(lanDropState.devices || []);
 
-      const nextIframeKey = `${lanDropState.port}:${lanDropState.pin}`;
+      const lanHost = activeBindIp || '127.0.0.1';
+      const nextIframeKey = `${lanHost}:${lanDropState.port}:${lanDropState.pin}`;
       if (iframe && nextIframeKey !== lanDropIframeKey) {
         lanDropIframeKey = nextIframeKey;
         const theme = document.documentElement.getAttribute('data-theme') || 'obsidian';
-        iframe.src = `http://127.0.0.1:${lanDropState.port}/?embed=1&theme=${encodeURIComponent(theme)}#pin=${encodeURIComponent(lanDropState.pin || '')}`;
+        iframe.src = `http://${lanHost}:${lanDropState.port}/?embed=1&theme=${encodeURIComponent(theme)}#pin=${encodeURIComponent(lanDropState.pin || '')}`;
       }
       if (isLanDropModalOpen()) {
         startLanDropPolling();
@@ -3119,9 +3281,10 @@
     } else {
       lanDropIframeKey = '';
       lanDropLastQrUrl = '';
-      lanDropLastIpKey = '';
+      lanDropLastDevicesKey = '';
       stopLanDropPolling();
       renderLanSyncCard();
+      renderLanDevices([], true);
       if (iframe) iframe.src = 'about:blank';
     }
   }
@@ -3139,7 +3302,7 @@
   async function openLanDropModal() {
     document.body.classList.remove('sidebar-open');
     openModal('lan-drop-modal');
-    await refreshLanDropStatus();
+    await Promise.all([refreshLanDropStatus(), refreshLanSyncHistory()]);
   }
 
   // 批准手机端双向加密同步请求（需二次校验电脑端主密码）
@@ -3230,10 +3393,17 @@
         body: { id: pending.id, envelope: mergedEnvelope },
       });
 
-      // 6. 刷新桌面端保险库列表并隐藏同步卡片
+      // 6. 刷新桌面端保险库列表、同步历史并隐藏同步卡片
       if (Array.isArray(applyRes?.entriesList)) state.entries = applyRes.entriesList;
       if (Array.isArray(applyRes?.groups)) state.groups = applyRes.groups;
       renderAll();
+
+      if (Array.isArray(applyRes?.history)) {
+        lanSyncHistory = applyRes.history;
+        renderLanSyncHistory();
+      } else {
+        refreshLanSyncHistory();
+      }
 
       if (pwInput) pwInput.value = '';
       lanDropState.pendingSync = null;
@@ -3355,9 +3525,13 @@
         renderLanDropUi(res);
         showToast('已停止局域网密传并清零全部内存密文');
       } else {
-        const res = await api('/api/lan-drop/start', { method: 'POST', body: {} });
+        const selectedIp = String($('lan-ip-select')?.value || lanDropState.ip || '').trim();
+        const res = await api('/api/lan-drop/start', {
+          method: 'POST',
+          body: selectedIp ? { ip: selectedIp } : {},
+        });
         renderLanDropUi(res);
-        showToast(`局域网密传已开启（配对码 ${res.pin}）`);
+        showToast(`局域网密传已开启（单网卡 ${res.bindIp || res.ip || ''} · 配对码 ${res.pin}）`);
       }
     } catch (err) {
       showToast(err.message || '操作失败', 'err');
@@ -3367,11 +3541,168 @@
   });
 
   $('lan-ip-select')?.addEventListener('change', async (e) => {
+    const sel = e.target;
+    const newIp = String(sel.value || '').trim();
+    if (!newIp) return;
+    if (!lanDropState.running) {
+      lanDropState.ip = newIp;
+      return;
+    }
+    const prevIp = lanDropState.bindIp || lanDropState.ip || '';
+    if (lanRebindBusy || newIp === prevIp) return;
+    lanRebindBusy = true;
+    sel.disabled = true;
+    refreshSelect(sel);
     try {
-      const res = await api('/api/lan-drop/start', { method: 'POST', body: { ip: e.target.value } });
+      const res = await api('/api/lan-drop/rebind', { method: 'POST', body: { ip: newIp } });
       renderLanDropUi(res);
+      showToast(`已重绑至单网卡 ${res.bindIp || newIp}`);
     } catch (err) {
+      if (prevIp) {
+        sel.value = prevIp;
+        lanDropLastIpKey = '';
+      }
       showToast(err.message || '切换网卡失败', 'err');
+    } finally {
+      lanRebindBusy = false;
+      sel.disabled = false;
+      refreshSelect(sel);
+    }
+  });
+
+  $('btn-lan-devices-refresh')?.addEventListener('click', () => refreshLanDevices());
+
+  $('lan-devices-list')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.lan-device-revoke-btn');
+    if (!btn || btn.disabled) return;
+    const sessionId = String(btn.dataset.sessionId || '').trim();
+    if (!sessionId) return;
+    btn.disabled = true;
+    btn.textContent = '吊销中...';
+    try {
+      const res = await api('/api/lan-drop/devices/revoke', {
+        method: 'POST',
+        body: { sessionId },
+      });
+      if (Array.isArray(res?.devices)) {
+        lanDropState.devices = res.devices;
+        renderLanDevices(lanDropState.devices, true);
+      }
+      showToast('已吊销该设备会话并断开连接');
+      refreshLanDropStatus();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '吊销';
+      showToast(err.message || '吊销设备失败', 'err');
+    }
+  });
+
+  $('btn-lan-history-refresh')?.addEventListener('click', () => refreshLanSyncHistory());
+
+  async function handleLanRollbackConfirm(snapshotId, itemEl) {
+    if (lanRollbackBusy || !snapshotId || !itemEl) return;
+    const pwInput = itemEl.querySelector('.lan-rollback-pw-input');
+    const pwErr = itemEl.querySelector('.lan-rollback-pw-err');
+    const confirmBtn = itemEl.querySelector('.lan-rollback-confirm-btn');
+    const cancelBtn = itemEl.querySelector('.lan-rollback-cancel-btn');
+    const password = String(pwInput?.value || '');
+
+    if (pwErr) {
+      pwErr.textContent = '';
+      pwErr.classList.add('hidden');
+    }
+    if (!password) {
+      if (pwErr) {
+        pwErr.textContent = '请输入电脑端主密码以确认回滚';
+        pwErr.classList.remove('hidden');
+      }
+      pwInput?.focus();
+      return;
+    }
+
+    lanRollbackBusy = true;
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = '回滚中...';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+
+    try {
+      const res = await api('/api/lan-drop/sync/rollback', {
+        method: 'POST',
+        body: { snapshotId, password },
+      });
+      if (Array.isArray(res?.entries)) state.entries = res.entries;
+      if (Array.isArray(res?.groups)) state.groups = res.groups;
+      renderAll();
+
+      lanActiveRollbackId = '';
+      if (Array.isArray(res?.history)) {
+        lanSyncHistory = res.history;
+        renderLanSyncHistory();
+      } else {
+        await refreshLanSyncHistory();
+      }
+      showToast(`已回滚至同步前快照（当前 ${res?.entryCount ?? state.entries.length} 站）`);
+    } catch (err) {
+      const msg = err.message || '回滚同步快照失败';
+      if (/主密码|密码错误/.test(msg) && pwErr) {
+        pwErr.textContent = msg;
+        pwErr.classList.remove('hidden');
+        pwInput?.focus();
+        pwInput?.select();
+      } else {
+        showToast(msg, 'err');
+      }
+    } finally {
+      lanRollbackBusy = false;
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '确认回滚';
+      }
+      if (cancelBtn) cancelBtn.disabled = false;
+    }
+  }
+
+  $('lan-history-list')?.addEventListener('click', (e) => {
+    const toggleBtn = e.target.closest('.lan-rollback-toggle-btn');
+    if (toggleBtn) {
+      const snapId = String(toggleBtn.dataset.snapshotId || '');
+      lanActiveRollbackId = lanActiveRollbackId === snapId ? '' : snapId;
+      renderLanSyncHistory();
+      if (lanActiveRollbackId) {
+        const input = $('lan-history-list')?.querySelector('.lan-rollback-pw-input');
+        input?.focus();
+      }
+      return;
+    }
+
+    const cancelBtn = e.target.closest('.lan-rollback-cancel-btn');
+    if (cancelBtn) {
+      lanActiveRollbackId = '';
+      renderLanSyncHistory();
+      return;
+    }
+
+    const confirmBtn = e.target.closest('.lan-rollback-confirm-btn');
+    if (confirmBtn) {
+      const snapId = String(confirmBtn.dataset.snapshotId || '');
+      const itemEl = confirmBtn.closest('.lan-history-item');
+      handleLanRollbackConfirm(snapId, itemEl);
+    }
+  });
+
+  $('lan-history-list')?.addEventListener('keydown', (e) => {
+    if (!e.target.classList?.contains('lan-rollback-pw-input')) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const itemEl = e.target.closest('.lan-history-item');
+      const snapId = String(itemEl?.dataset.snapshotId || '');
+      handleLanRollbackConfirm(snapId, itemEl);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      lanActiveRollbackId = '';
+      renderLanSyncHistory();
     }
   });
 
@@ -3412,7 +3743,12 @@
   window.addEventListener('message', (event) => {
     const data = event?.data;
     if (!data || data.type !== 'akv-lan-import') return;
-    if (!lanDropState.running || event.origin !== `http://127.0.0.1:${lanDropState.port}`) return;
+    const lanHost = lanDropState.bindIp || lanDropState.ip || '127.0.0.1';
+    const allowedOrigins = new Set([
+      `http://${lanHost}:${lanDropState.port}`,
+      `http://127.0.0.1:${lanDropState.port}`,
+    ]);
+    if (!lanDropState.running || !allowedOrigins.has(event.origin)) return;
     closeModal('lan-drop-modal');
     openEntryModal(null, false);
     const detectedUrl = String(data.detectedUrl || '').trim();

@@ -17,6 +17,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.biometric.BiometricManager
 import androidx.core.view.WindowInsetsControllerCompat
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -43,6 +44,10 @@ class VaultBridge(
     companion object {
         const val JS_INTERFACE_NAME = "VaultNative"
         private const val VAULT_FILE_NAME = "vault.enc.json"
+        private const val BIOMETRIC_WRAP_FILE_NAME = "biometric.wrap"
+        private const val BIOMETRIC_MODE_STRONG = "strong_keystore"
+        private const val BIOMETRIC_MODE_FALLBACK = "app_fallback"
+        private const val BIOMETRIC_MODE_NONE = "none"
         private const val CONNECT_TIMEOUT_SEC = 15L
         private const val READ_TIMEOUT_SEC = 45L
         private const val WRITE_TIMEOUT_SEC = 30L
@@ -75,6 +80,10 @@ class VaultBridge(
 
     @JavascriptInterface
     fun getDeviceInfo(): String {
+        val available = biometricAuth.canAuthenticate()
+        val enrolled = biometricAuth.isBiometricEnrolled()
+        val strongSupported = supportsStrongBiometric()
+        val biometricMode = resolveBiometricMode(available, enrolled, strongSupported)
         val info = JSONObject().apply {
             put("platform", "android")
             put("appVersion", BuildConfig.VERSION_NAME)
@@ -83,10 +92,11 @@ class VaultBridge(
             put("release", Build.VERSION.RELEASE ?: "")
             put("manufacturer", Build.MANUFACTURER ?: "")
             put("model", Build.MODEL ?: "")
-            val enrolled = biometricAuth.isBiometricEnrolled()
-            put("biometricAvailable", biometricAuth.canAuthenticate())
+            put("biometricAvailable", available)
             put("biometricEnabled", enrolled)
             put("hasBiometricKey", enrolled)
+            put("supportsStrongKeystore", strongSupported)
+            put("biometricMode", biometricMode)
         }
         return info.toString()
     }
@@ -211,14 +221,44 @@ class VaultBridge(
 
     @JavascriptInterface
     fun httpRequest(reqJsonStr: String): String {
+        return executeHttpRequest(reqJsonStr, lanOnly = false)
+    }
+
+    @JavascriptInterface
+    fun nativeHttpRequest(reqJsonStr: String): String {
+        return executeHttpRequest(reqJsonStr, lanOnly = false)
+    }
+
+    /**
+     * 局域网同步专用 HTTP 代理：允许透传任意自定义签名头（如 X-Lan-Session / X-Lan-Ts / X-Lan-Nonce / X-Lan-Sig），
+     * 并强制目标 URL 仅限私有局域网主机的 http / https 地址
+     */
+    @JavascriptInterface
+    fun lanHttpRequest(reqJsonStr: String): String {
+        return executeHttpRequest(reqJsonStr, lanOnly = true)
+    }
+
+    private fun executeHttpRequest(reqJsonStr: String, lanOnly: Boolean): String {
         val requestId = UUID.randomUUID().toString()
         ioExecutor.execute {
             val startedAt = System.currentTimeMillis()
+            var policyBlocked = false
             val resultJson = try {
                 val reqObj = JSONObject(reqJsonStr)
                 val url = reqObj.optString("url", "").trim()
                 if (url.isEmpty()) {
                     throw IllegalArgumentException("请求 URL 不能为空")
+                }
+
+                val allowInsecureHttp = reqObj.optBoolean("allowInsecureHttp", false)
+                val policy = if (lanOnly) {
+                    NetworkPolicy.checkLanUrlPolicy(url)
+                } else {
+                    NetworkPolicy.checkUrlPolicy(url, allowInsecurePublicHttp = allowInsecureHttp)
+                }
+                if (!policy.allowed) {
+                    policyBlocked = true
+                    throw IllegalArgumentException(policy.reason ?: NetworkPolicy.BLOCKED_PUBLIC_HTTP_REASON)
                 }
 
                 val method = reqObj.optString("method", "GET").trim().uppercase()
@@ -233,7 +273,8 @@ class VaultBridge(
                 if (headersObj != null) {
                     val keys = headersObj.keys()
                     while (keys.hasNext()) {
-                        val headerName = keys.next()
+                        val headerName = keys.next().trim()
+                        if (headerName.isEmpty()) continue
                         val headerValue = headersObj.optString(headerName, "")
                         if (headerName.equals("Content-Type", ignoreCase = true)) {
                             contentTypeHeader = headerValue
@@ -296,6 +337,7 @@ class VaultBridge(
                     put("headers", JSONObject())
                     put("body", "")
                     put("durationMs", durationMs)
+                    put("policyBlocked", policyBlocked)
                     put("error", e.message ?: "网络请求失败")
                 }
             }
@@ -324,18 +366,125 @@ class VaultBridge(
     }
 
     @JavascriptInterface
-    fun enableBiometric(masterPassword: String) {
+    fun enableBiometric(masterPassword: String): String {
+        return enableBiometric(masterPassword, false)
+    }
+
+    @JavascriptInterface
+    fun enableBiometric(masterPassword: String, allowFallback: Boolean): String {
+        if (masterPassword.isEmpty()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("action", "enable")
+                put("data", JSONObject.NULL)
+                put("error", "主密码不能为空")
+            }.toString()
+        }
+        if (!biometricAuth.canAuthenticate()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("action", "enable")
+                put("biometricMode", BIOMETRIC_MODE_NONE)
+                put("supportsStrongKeystore", false)
+                put("data", JSONObject.NULL)
+                put("error", "当前设备未启用或不支持生物识别")
+            }.toString()
+        }
+
+        val strongSupported = supportsStrongBiometric()
+        if (!strongSupported && !allowFallback) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("action", "enable")
+                put("requiresFallbackConfirm", true)
+                put("biometricMode", BIOMETRIC_MODE_FALLBACK)
+                put("supportsStrongKeystore", false)
+                put("message", "当前设备不支持硬件强生物识别 Keystore 绑定，启用后将降级为应用级生物识别门控（app_fallback），请确认是否继续。")
+                put("error", "当前设备不支持硬件强生物识别 Keystore 绑定，需确认后方可降级启用")
+            }.toString()
+        }
+
         mainHandler.post {
             biometricAuth.enableBiometric(masterPassword) { ok, error ->
-                val payload = JSONObject().apply {
-                    put("ok", ok)
-                    put("action", "enable")
-                    put("data", JSONObject.NULL)
-                    put("error", error ?: JSONObject.NULL)
-                }.toString()
-                dispatchJsCallback("window.__onNativeBiometricResult", payload)
+                if (ok) {
+                    val authRequired = readBiometricWrapAuthRequired() ?: strongSupported
+                    if (!authRequired && !allowFallback) {
+                        // 设备虽宣称支持强生物识别，但硬件 Keystore 绑定在初始化时发生降级；未获用户确认前撤销落盘
+                        biometricAuth.clearBiometric()
+                        val fallbackPayload = JSONObject().apply {
+                            put("ok", false)
+                            put("action", "enable")
+                            put("requiresFallbackConfirm", true)
+                            put("biometricMode", BIOMETRIC_MODE_FALLBACK)
+                            put("supportsStrongKeystore", false)
+                            put("message", "当前设备硬件 Keystore 强认证绑定失败，若继续启用将降级为应用级生物识别门控（app_fallback），请确认是否继续。")
+                            put("error", "硬件强生物识别 Keystore 绑定失败，需确认后方可降级启用")
+                        }.toString()
+                        dispatchJsCallback("window.__onNativeBiometricResult", fallbackPayload)
+                        return@enableBiometric
+                    }
+                    val actualMode = if (authRequired) BIOMETRIC_MODE_STRONG else BIOMETRIC_MODE_FALLBACK
+                    val payload = JSONObject().apply {
+                        put("ok", true)
+                        put("action", "enable")
+                        put("biometricMode", actualMode)
+                        put("supportsStrongKeystore", strongSupported)
+                        put("data", JSONObject.NULL)
+                        put("error", JSONObject.NULL)
+                    }.toString()
+                    dispatchJsCallback("window.__onNativeBiometricResult", payload)
+                } else {
+                    val payload = JSONObject().apply {
+                        put("ok", false)
+                        put("action", "enable")
+                        put("biometricMode", resolveBiometricMode(true, biometricAuth.isBiometricEnrolled(), strongSupported))
+                        put("supportsStrongKeystore", strongSupported)
+                        put("data", JSONObject.NULL)
+                        put("error", error ?: JSONObject.NULL)
+                    }.toString()
+                    dispatchJsCallback("window.__onNativeBiometricResult", payload)
+                }
             }
         }
+        return ""
+    }
+
+    private fun supportsStrongBiometric(): Boolean {
+        return try {
+            val manager = BiometricManager.from(activity)
+            manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun readBiometricWrapAuthRequired(): Boolean? {
+        val wrapFile = File(activity.filesDir, BIOMETRIC_WRAP_FILE_NAME)
+        if (!wrapFile.exists() || wrapFile.length() <= 0L) return null
+        return try {
+            val json = JSONObject(wrapFile.readText(Charsets.UTF_8))
+            if (json.has("authRequired")) json.optBoolean("authRequired", true) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveBiometricMode(
+        available: Boolean,
+        enrolled: Boolean,
+        strongSupported: Boolean
+    ): String {
+        if (enrolled) {
+            val authRequired = readBiometricWrapAuthRequired()
+            return when (authRequired) {
+                true -> BIOMETRIC_MODE_STRONG
+                false -> BIOMETRIC_MODE_FALLBACK
+                null -> if (strongSupported) BIOMETRIC_MODE_STRONG else BIOMETRIC_MODE_FALLBACK
+            }
+        }
+        if (!available) return BIOMETRIC_MODE_NONE
+        return if (strongSupported) BIOMETRIC_MODE_STRONG else BIOMETRIC_MODE_FALLBACK
     }
 
     @JavascriptInterface

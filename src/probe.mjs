@@ -181,7 +181,7 @@ export async function testConnectivityAndModels(entry) {
   let url = '';
   const headers = {
     Accept: 'application/json',
-    'User-Agent': 'api-key-vault/0.1.5',
+    'User-Agent': 'api-key-vault/0.1.6',
   };
 
   try {
@@ -390,7 +390,7 @@ export async function executeChatProbe(entry, options = {}) {
   let url = '';
   const headers = {
     'Content-Type': 'application/json',
-    'User-Agent': 'api-key-vault/0.1.5',
+    'User-Agent': 'api-key-vault/0.1.6',
   };
   let payload = {};
 
@@ -789,7 +789,7 @@ export async function queryCustomBalance(entry, options = {}) {
     const customHeaders = parseCustomHeaders(cfg.headers || '', entry.apiKey || '');
     const headers = {
       Accept: 'application/json',
-      'User-Agent': 'api-key-vault/0.1.5',
+      'User-Agent': 'api-key-vault/0.1.6',
       ...customHeaders,
     };
 
@@ -924,7 +924,7 @@ export async function queryBalance(entry) {
     const headers = {
       Authorization: `Bearer ${entry.apiKey}`,
       Accept: 'application/json',
-      'User-Agent': 'api-key-vault/0.1.5',
+      'User-Agent': 'api-key-vault/0.1.6',
     };
 
     // 1. 优先尝试 New-API / One-API 令牌余额接口 (/api/usage/token)

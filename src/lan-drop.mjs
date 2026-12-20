@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import '../public/lan-crypto.js';
+
+const LanCrypto = globalThis.LanCrypto;
 
 // 常量配置
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB，容纳加密后的 5 MB 附件
@@ -14,9 +17,19 @@ const MAX_TTL_SECONDS = 3600;
 const CLEANUP_INTERVAL_MS = 15 * 1000;
 const SYNC_RESULT_TTL_MS = 5 * 60 * 1000; // 双向同步结果在内存中的最长保留时长（5 分钟）
 const SSE_KEEPALIVE_MS = 25 * 1000;
-const RATE_LIMIT_MAX_FAILS = 10;
-const RATE_LIMIT_WINDOW_MS = 60 * 1000;
-const RATE_LIMIT_LOCK_MS = 60 * 1000;
+
+// PAKE 配对限流与防重放常量
+const PAIR_RATE_LIMIT_MAX_FAILS = 5;
+const PAIR_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 分钟窗口
+const PAIR_RATE_LIMIT_LOCK_MS = 15 * 60 * 1000; // 触发后封禁 15 分钟
+const PENDING_PAIR_TTL_MS = 30 * 1000; // 握手 pending 最长保留 30 秒
+const MAX_PENDING_PAIRS = 32;
+const REQUEST_TS_TOLERANCE_MS = 60 * 1000; // 请求时间戳允许 ±60 秒偏差
+const NONCE_CACHE_TTL_MS = 120 * 1000; // Nonce 滑动窗口 120 秒
+const SSE_TICKET_TTL_MS = 15 * 1000; // SSE 一次性票据 15 秒有效
+
+// 需要计算 SHA-384 SRI 摘要的静态脚本清单
+const SRI_SCRIPT_FILES = ['lan-crypto.js', 'lan-drop.js', 'qrcode-lite.js'];
 
 // 严格白名单：局域网端口只允许提供快传页面相关静态资源，绝不暴露主保险库文件
 const STATIC_WHITELIST = new Map([
@@ -28,9 +41,12 @@ const STATIC_WHITELIST = new Map([
   ['/qrcode-lite.js', { file: 'qrcode-lite.js', contentType: 'application/javascript; charset=utf-8' }],
 ]);
 
+const STRICT_LAN_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'";
+
 const LAN_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
-  'Content-Security-Policy': "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*",
+  'Content-Security-Policy': STRICT_LAN_CSP,
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
 };
@@ -52,10 +68,14 @@ function httpError(message, statusCode) {
 }
 
 /**
- * 计算 SHA-256 十六进制摘要
+ * 常量时间字符串比对
  */
-function sha256Hex(input) {
-  return crypto.createHash('sha256').update(String(input), 'utf8').digest('hex');
+function timingSafeStringEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 /**
@@ -73,10 +93,10 @@ function generateSessionSalt() {
 }
 
 /**
- * 计算 PIN 鉴权摘要
+ * 生成 32 字节（256-bit）高熵房间加密密钥
  */
-function computePinAuthHash(sessionSalt, pin) {
-  return sha256Hex(`akv-lan-pin:${sessionSalt}:${pin}`);
+function generateRoomKeyHex() {
+  return crypto.randomBytes(32).toString('hex');
 }
 
 /**
@@ -158,9 +178,9 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 }
 
 /**
- * 读取限制大小的 JSON 请求体（最大 8 MB）
+ * 读取限制大小的原始请求体字符串（最大 8 MB）
  */
-function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+function readRawBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -181,17 +201,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
     req.on('end', () => {
       if (settled) return;
       settled = true;
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) return resolve({});
-      try {
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return reject(httpError('请求体必须为 JSON 对象', 400));
-        }
-        resolve(parsed);
-      } catch {
-        reject(httpError('请求体不是合法 JSON', 400));
-      }
+      resolve(Buffer.concat(chunks).toString('utf8'));
     });
 
     req.on('error', (err) => {
@@ -203,18 +213,69 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 }
 
 /**
- * 校验加密信封结构（必须为包含 ct / iv / tag / salt 字符串字段的对象）
+ * 将原始请求体解析为 JSON 对象
+ */
+function parseJsonBody(rawStr) {
+  const trimmed = String(rawStr || '').trim();
+  if (!trimmed) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw httpError('请求体不是合法 JSON', 400);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw httpError('请求体必须为 JSON 对象', 400);
+  }
+  return parsed;
+}
+
+/**
+ * 校验加密信封结构（支持 v2 RAW-256 与 v1 PBKDF2 密文信封）
  */
 function validateEnvelope(envelope) {
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
     return false;
   }
-  for (const field of ['ct', 'iv', 'tag', 'salt']) {
+  for (const field of ['ct', 'iv', 'tag']) {
     if (typeof envelope[field] !== 'string' || envelope[field].length === 0) {
       return false;
     }
   }
+  if (envelope.v === 1 && (typeof envelope.salt !== 'string' || envelope.salt.length === 0)) {
+    return false;
+  }
   return true;
+}
+
+/**
+ * 计算静态脚本的 SHA-384 SRI 哈希映射表
+ */
+function computeSriMap(resolvedPublicDir) {
+  const sriMap = new Map();
+  for (const file of SRI_SCRIPT_FILES) {
+    const filePath = path.resolve(resolvedPublicDir, file);
+    if (fs.existsSync(filePath)) {
+      const buf = fs.readFileSync(filePath);
+      const digest = crypto.createHash('sha384').update(buf).digest('base64');
+      sriMap.set(`/${file}`, `sha384-${digest}`);
+    }
+  }
+  return sriMap;
+}
+
+/**
+ * 为 lan-drop.html 中匹配白名单脚本的 <script src="/..."> 标签注入 integrity 属性
+ */
+function injectSriIntoHtml(html, sriMap) {
+  return html.replace(/<script\b([^>]*?)\bsrc=(["'])(\/[^"']+)\2([^>]*)>/gi, (match, before, quote, src, after) => {
+    const integrity = sriMap.get(src);
+    if (!integrity) return match;
+    if (/\bintegrity\s*=/i.test(before) || /\bintegrity\s*=/i.test(after)) {
+      return match;
+    }
+    return `<script${before}src=${quote}${src}${quote} integrity="${integrity}"${after}>`;
+  });
 }
 
 /**
@@ -227,19 +288,30 @@ export function createLanDropManager({ publicDir }) {
   let lanServer = null;
   let running = false;
   let port = null;
+  let bindIp = null;
   let selectedIp = null;
   let pin = null;
   let sessionSalt = null;
-  let pinAuthHash = null;
+  let roomKeyHex = null;
   let startedAt = null;
   let cleanupTimer = null;
+  let sriMap = new Map();
 
   // 内存暂存消息 Map<id, { meta, envelope }>
   const messages = new Map();
-  // 在线 SSE 客户端集合 Set<{ res, keepAliveTimer }>
+  // 在线 SSE 客户端集合 Set<{ res, keepAliveTimer, sessionId }>
   const sseClients = new Set();
-  // 按来源 IP 统计的认证失败限流表 Map<ip, { fails: number[], blockedUntil: number }>
-  const authRateLimits = new Map();
+  // 按来源 IP 统计的配对失败限流表 Map<ip, { fails: number[], blockedUntil: number }>
+  const pairRateLimits = new Map();
+  // 进行中的 SPAKE2 握手 Map<pairId, { pairId, ip, deviceName, expectedCAHex, authKeyHex, wrapKeyHex, createdAt, expiresAt }>
+  const pendingPairs = new Map();
+  // 已配对设备会话 Map<sessionId, { sessionId, deviceName, ip, connectedAt, lastSeenAt, authKeyHex, revoked }>
+  const sessions = new Map();
+  // 防重放 Nonce 滑动窗口缓存 Map<sessionId:nonce, seenAt>
+  const seenNonces = new Map();
+  // 一次性 SSE 票据 Map<ticket, { sessionId, expiresAt }>
+  const sseTickets = new Map();
+
   // 待桌面端确认的双向同步提案 { id, deviceName, summary, envelope, createdAt } | null
   let pendingSync = null;
   // 桌面端主动推送的加密同步快照 { id, envelope, entryCount, createdAt, expiresAt } | null
@@ -279,6 +351,24 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
+   * 断开并清理指定会话的 SSE 客户端
+   */
+  function disconnectSessionSseClients(sessionId, reason = 'revoked') {
+    const frame = `event: ${reason}\ndata: ${JSON.stringify({ reason })}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      if (client.sessionId !== sessionId) continue;
+      cleanupSseClient(client);
+      try {
+        if (!client.res.writableEnded) {
+          client.res.write(frame);
+          client.res.end();
+        }
+        client.res.destroy();
+      } catch {}
+    }
+  }
+
+  /**
    * 断开并清理所有 SSE 客户端
    */
   function disconnectAllSseClients(reason) {
@@ -295,7 +385,7 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 清理所有过期消息并广播 deleted 事件，同时清理过期的限流记录
+   * 清理所有过期消息、握手、Nonce、SSE 票据与限流记录
    */
   function purgeExpired() {
     const now = Date.now();
@@ -313,11 +403,26 @@ export function createLanDropManager({ publicDir }) {
     if (desktopPush && desktopPush.expiresAt <= now) {
       desktopPush = null;
     }
-    for (const [ipKey, entry] of authRateLimits.entries()) {
+    for (const [pairId, entry] of pendingPairs.entries()) {
+      if (entry.expiresAt <= now) {
+        pendingPairs.delete(pairId);
+      }
+    }
+    for (const [nonceKey, seenAt] of seenNonces.entries()) {
+      if (now - seenAt > NONCE_CACHE_TTL_MS) {
+        seenNonces.delete(nonceKey);
+      }
+    }
+    for (const [ticket, entry] of sseTickets.entries()) {
+      if (entry.expiresAt <= now) {
+        sseTickets.delete(ticket);
+      }
+    }
+    for (const [ipKey, entry] of pairRateLimits.entries()) {
       if (entry.blockedUntil <= now) {
-        entry.fails = entry.fails.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+        entry.fails = entry.fails.filter((ts) => now - ts < PAIR_RATE_LIMIT_WINDOW_MS);
         if (entry.fails.length === 0) {
-          authRateLimits.delete(ipKey);
+          pairRateLimits.delete(ipKey);
         }
       }
     }
@@ -336,75 +441,126 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 提取客户端 IP（用于限流键）
+   * 提取客户端 IP（用于限流与设备记录）
    */
   function getClientIp(req) {
     return String(req.socket?.remoteAddress || 'unknown');
   }
 
   /**
-   * 校验 LAN PIN 鉴权摘要（含每 IP 失败限流与 timingSafeEqual 常量时间比对）
-   * @returns {boolean} 通过返回 true，失败已写响应返回 false
+   * 检查 IP 是否处于配对限流封禁期
    */
-  function verifyLanAuth(req, res, candidateRaw) {
-    const clientIp = getClientIp(req);
+  function checkPairRateLimit(clientIp, res) {
     const now = Date.now();
-    let limitEntry = authRateLimits.get(clientIp);
-
-    if (limitEntry && limitEntry.blockedUntil > now) {
-      const retryAfter = Math.max(1, Math.ceil((limitEntry.blockedUntil - now) / 1000));
+    const entry = pairRateLimits.get(clientIp);
+    if (entry && entry.blockedUntil > now) {
+      const retryAfter = Math.max(1, Math.ceil((entry.blockedUntil - now) / 1000));
       sendJson(
         res,
         429,
-        { ok: false, error: 'PIN 验证失败次数过多，请稍后再试', retryAfterSeconds: retryAfter },
+        { ok: false, error: '配对失败次数过多，请稍后再试', retryAfterSeconds: retryAfter },
         { 'Retry-After': String(retryAfter) },
       );
       return false;
     }
+    return true;
+  }
 
-    const candidate = typeof candidateRaw === 'string' ? candidateRaw.trim().toLowerCase() : '';
-    let matched = false;
-    if (pinAuthHash && candidate.length > 0) {
-      const expectedBuf = Buffer.from(pinAuthHash, 'utf8');
-      const actualBuf = Buffer.from(candidate, 'utf8');
-      if (expectedBuf.length === actualBuf.length) {
-        matched = crypto.timingSafeEqual(expectedBuf, actualBuf);
-      }
+  /**
+   * 记录一次配对失败并在达到阈值时触发 15 分钟封禁
+   * @returns {boolean} 若触发 429 限流并已发送响应返回 true，否则返回 false
+   */
+  function recordPairFailure(clientIp, res) {
+    const now = Date.now();
+    let entry = pairRateLimits.get(clientIp);
+    if (!entry) {
+      entry = { fails: [], blockedUntil: 0 };
+      pairRateLimits.set(clientIp, entry);
     }
+    entry.fails = entry.fails.filter((ts) => now - ts < PAIR_RATE_LIMIT_WINDOW_MS);
+    entry.fails.push(now);
 
-    if (matched) {
-      if (limitEntry) {
-        authRateLimits.delete(clientIp);
-      }
-      return true;
-    }
-
-    // 记录失败并触发 60 秒窗口内 10 次失败 -> 封禁 60 秒
-    if (!limitEntry) {
-      limitEntry = { fails: [], blockedUntil: 0 };
-      authRateLimits.set(clientIp, limitEntry);
-    }
-    limitEntry.fails = limitEntry.fails.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
-    limitEntry.fails.push(now);
-
-    if (limitEntry.fails.length >= RATE_LIMIT_MAX_FAILS) {
-      limitEntry.blockedUntil = now + RATE_LIMIT_LOCK_MS;
-      limitEntry.fails = [];
+    if (entry.fails.length >= PAIR_RATE_LIMIT_MAX_FAILS) {
+      entry.blockedUntil = now + PAIR_RATE_LIMIT_LOCK_MS;
+      entry.fails = [];
+      const retryAfter = Math.ceil(PAIR_RATE_LIMIT_LOCK_MS / 1000);
       sendJson(
         res,
         429,
-        { ok: false, error: 'PIN 验证失败次数过多，已限制 60 秒', retryAfterSeconds: 60 },
-        { 'Retry-After': '60' },
+        { ok: false, error: '配对失败次数过多，已限制 15 分钟', retryAfterSeconds: retryAfter },
+        { 'Retry-After': String(retryAfter) },
       );
-      return false;
+      return true;
     }
-
-    sendJson(res, 401, { ok: false, error: 'PIN 校验失败' });
     return false;
   }
 
   /**
-   * 仅服务白名单内的静态文件
+   * 校验逐请求防重放 HMAC 签名（X-Lan-Session / X-Lan-Ts / X-Lan-Nonce / X-Lan-Sig）
+   * @returns {object|null} 验证通过返回 session 对象，失败已写响应返回 null
+   */
+  function verifySignedRequest(req, res, pathWithQuery, rawBodyStr) {
+    const sessionId = typeof req.headers['x-lan-session'] === 'string' ? req.headers['x-lan-session'].trim() : '';
+    const tsHeader = typeof req.headers['x-lan-ts'] === 'string' ? req.headers['x-lan-ts'].trim() : '';
+    const nonce = typeof req.headers['x-lan-nonce'] === 'string' ? req.headers['x-lan-nonce'].trim() : '';
+    const sig = typeof req.headers['x-lan-sig'] === 'string' ? req.headers['x-lan-sig'].trim().toLowerCase() : '';
+
+    if (!sessionId || !tsHeader || !nonce || !sig) {
+      sendJson(res, 401, { ok: false, error: '缺少请求鉴权头（需要 SPAKE2 配对会话签名）' });
+      return null;
+    }
+
+    const session = sessions.get(sessionId);
+    if (!session || session.revoked) {
+      sendJson(res, 401, { ok: false, error: '设备会话无效或已被吊销' });
+      return null;
+    }
+
+    const ts = Number(tsHeader);
+    const now = Date.now();
+    if (!Number.isFinite(ts) || Math.abs(now - ts) > REQUEST_TS_TOLERANCE_MS) {
+      sendJson(res, 401, { ok: false, error: '请求时间戳已过期或偏差过大' });
+      return null;
+    }
+
+    if (nonce.length > 128) {
+      sendJson(res, 401, { ok: false, error: 'Nonce 格式无效' });
+      return null;
+    }
+
+    // 清理过期 Nonce 并检测重放
+    for (const [k, seenAt] of seenNonces.entries()) {
+      if (now - seenAt > NONCE_CACHE_TTL_MS) {
+        seenNonces.delete(k);
+      }
+    }
+    const nonceKey = `${sessionId}:${nonce}`;
+    if (seenNonces.has(nonceKey)) {
+      sendJson(res, 401, { ok: false, error: '重放请求已拦截' });
+      return null;
+    }
+
+    const expectedSig = LanCrypto.signLanRequest(
+      session.authKeyHex,
+      req.method || 'GET',
+      pathWithQuery,
+      tsHeader,
+      nonce,
+      rawBodyStr || '',
+    );
+
+    if (!timingSafeStringEqual(sig, expectedSig)) {
+      sendJson(res, 401, { ok: false, error: '请求签名校验失败' });
+      return null;
+    }
+
+    seenNonces.set(nonceKey, now);
+    session.lastSeenAt = now;
+    return session;
+  }
+
+  /**
+   * 仅服务白名单内的静态文件（HTML 动态注入 SRI 与严格 CSP）
    */
   function serveWhitelistedStatic(pathname, res) {
     const entry = STATIC_WHITELIST.get(pathname);
@@ -419,6 +575,17 @@ export function createLanDropManager({ publicDir }) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(filePath)) {
       res.writeHead(404, { ...LAN_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
+      return;
+    }
+
+    if (entry.file === 'lan-drop.html') {
+      const rawHtml = fs.readFileSync(filePath, 'utf8');
+      const hardenedHtml = injectSriIntoHtml(rawHtml, sriMap);
+      res.writeHead(200, {
+        ...LAN_SECURITY_HEADERS,
+        'Content-Type': entry.contentType,
+      });
+      res.end(hardenedHtml);
       return;
     }
 
@@ -441,6 +608,7 @@ export function createLanDropManager({ publicDir }) {
       return sendJson(res, 400, { ok: false, error: '非法请求路径' });
     }
     const pathname = urlObj.pathname;
+    const pathWithQuery = `${urlObj.pathname}${urlObj.search}`;
 
     try {
       // 1. 静态资源（严格白名单）
@@ -454,22 +622,136 @@ export function createLanDropManager({ publicDir }) {
         return;
       }
 
-      // 2. 公开元信息接口（绝不暴露 pin 或 pinAuthHash）
+      // 2. 公开元信息接口（绝不暴露 PIN、PIN 哈希或房间密钥）
       if (pathname === '/api/lan/info' && method === 'GET') {
         purgeExpired();
         return sendJson(res, 200, {
           ok: true,
+          running,
+          protocolVersion: 2,
+          authScheme: 'spake2-p256',
           sessionSalt,
+          deviceName: os.hostname(),
           maxFileBytes: MAX_FILE_BYTES,
+          ttlSeconds: DEFAULT_TTL_SECONDS,
           messageCount: messages.size,
+          serverTime: Date.now(),
         });
       }
 
-      // 3. SSE 实时事件流（支持 ?auth=<pinHash> 或 X-Lan-Auth 请求头）
-      if (pathname === '/api/lan/events' && method === 'GET') {
-        const authCandidate = urlObj.searchParams.get('auth') || req.headers['x-lan-auth'];
-        if (!verifyLanAuth(req, res, authCandidate)) return;
+      // 3. SPAKE2 配对第一阶段：POST /api/lan/pair/start
+      if (pathname === '/api/lan/pair/start' && method === 'POST') {
+        const clientIp = getClientIp(req);
+        if (!checkPairRateLimit(clientIp, res)) return;
 
+        const rawBody = await readRawBody(req, 64 * 1024);
+        const body = parseJsonBody(rawBody);
+        const pA = typeof body.pA === 'string' ? body.pA.trim() : '';
+        if (!pA) {
+          return sendJson(res, 400, { ok: false, error: '缺少客户端 SPAKE2 盲化公钥 pA' });
+        }
+
+        purgeExpired();
+        if (pendingPairs.size >= MAX_PENDING_PAIRS) {
+          return sendJson(res, 429, { ok: false, error: '当前配对请求过多，请稍后重试' });
+        }
+
+        let reply;
+        try {
+          reply = LanCrypto.spake2ServerReply(pin, sessionSalt, pA);
+        } catch {
+          if (recordPairFailure(clientIp, res)) return;
+          return sendJson(res, 400, { ok: false, error: '无效的 SPAKE2 公钥点 pA' });
+        }
+
+        const pairId = crypto.randomBytes(16).toString('hex');
+        const deviceName = String(body.deviceName || '').trim().slice(0, 64) || '未命名设备';
+        const now = Date.now();
+        pendingPairs.set(pairId, {
+          pairId,
+          ip: clientIp,
+          deviceName,
+          expectedCAHex: reply.expectedCAHex,
+          authKeyHex: reply.authKeyHex,
+          wrapKeyHex: reply.wrapKeyHex,
+          createdAt: now,
+          expiresAt: now + PENDING_PAIR_TTL_MS,
+        });
+
+        return sendJson(res, 200, {
+          ok: true,
+          pairId,
+          pB: reply.pBHex,
+          cB: reply.cBHex,
+          sessionSalt,
+        });
+      }
+
+      // 4. SPAKE2 配对第二阶段：POST /api/lan/pair/finish
+      if (pathname === '/api/lan/pair/finish' && method === 'POST') {
+        const clientIp = getClientIp(req);
+        if (!checkPairRateLimit(clientIp, res)) return;
+
+        const rawBody = await readRawBody(req, 64 * 1024);
+        const body = parseJsonBody(rawBody);
+        const pairId = typeof body.pairId === 'string' ? body.pairId.trim() : '';
+        const cA = typeof body.cA === 'string' ? body.cA.trim().toLowerCase() : '';
+
+        const now = Date.now();
+        const pending = pairId ? pendingPairs.get(pairId) : null;
+        if (pairId) {
+          pendingPairs.delete(pairId);
+        }
+
+        const matched = Boolean(
+          pending &&
+          pending.expiresAt > now &&
+          timingSafeStringEqual(cA, pending.expectedCAHex),
+        );
+
+        if (!matched) {
+          if (recordPairFailure(clientIp, res)) return;
+          return sendJson(res, 401, { ok: false, error: 'PIN 校验失败或配对已过期' });
+        }
+
+        // 配对成功：清除该 IP 的失败计数，签发设备会话并包裹 256-bit roomKey
+        pairRateLimits.delete(clientIp);
+        const sessionId = crypto.randomBytes(32).toString('hex');
+        const sessionRecord = {
+          sessionId,
+          deviceName: pending.deviceName,
+          ip: clientIp,
+          connectedAt: now,
+          lastSeenAt: now,
+          authKeyHex: pending.authKeyHex,
+          revoked: false,
+        };
+        sessions.set(sessionId, sessionRecord);
+
+        const wrappedRoomKey = LanCrypto.encryptWithRawKey(pending.wrapKeyHex, { roomKeyHex });
+
+        return sendJson(res, 200, {
+          ok: true,
+          sessionId,
+          deviceName: sessionRecord.deviceName,
+          wrappedRoomKey,
+        });
+      }
+
+      // 5. SSE 实时事件流（仅接受一次性 15 秒 ticket，不在 URL 暴露长期凭据）
+      if (pathname === '/api/lan/events' && method === 'GET') {
+        const ticket = urlObj.searchParams.get('ticket') || '';
+        const ticketEntry = ticket ? sseTickets.get(ticket) : null;
+        if (ticket) {
+          sseTickets.delete(ticket);
+        }
+        const now = Date.now();
+        const session = ticketEntry && ticketEntry.expiresAt > now ? sessions.get(ticketEntry.sessionId) : null;
+        if (!session || session.revoked) {
+          return sendJson(res, 401, { ok: false, error: 'SSE 票据无效、已使用或会话已吊销' });
+        }
+
+        session.lastSeenAt = now;
         req.setTimeout(0);
         res.setTimeout(0);
 
@@ -481,7 +763,7 @@ export function createLanDropManager({ publicDir }) {
           'X-Accel-Buffering': 'no',
         });
 
-        const client = { res, keepAliveTimer: null };
+        const client = { res, keepAliveTimer: null, sessionId: session.sessionId };
         sseClients.add(client);
 
         // 建立连接后立即推送当前元数据快照
@@ -510,9 +792,28 @@ export function createLanDropManager({ publicDir }) {
         return;
       }
 
-      // 4. 以下接口均要求携带 X-Lan-Auth 请求头
+      // 6. 以下所有受保护接口均需先读取原始请求体并校验逐请求 HMAC+TS+Nonce 签名
+      const rawBody = await readRawBody(req, MAX_BODY_BYTES);
+      const session = verifySignedRequest(req, res, pathWithQuery, rawBody);
+      if (!session) return;
+
+      // 6a. 签发一次性 15 秒 SSE 票据
+      if (pathname === '/api/lan/sse-ticket' && method === 'POST') {
+        purgeExpired();
+        const ticket = crypto.randomBytes(24).toString('hex');
+        sseTickets.set(ticket, {
+          sessionId: session.sessionId,
+          expiresAt: Date.now() + SSE_TICKET_TTL_MS,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          ticket,
+          expiresInMs: SSE_TICKET_TTL_MS,
+        });
+      }
+
+      // 6b. 列出暂存消息元数据
       if (pathname === '/api/lan/messages' && method === 'GET') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
         const msgs = listMessageMetas();
         return sendJson(res, 200, {
           ok: true,
@@ -523,14 +824,13 @@ export function createLanDropManager({ publicDir }) {
         });
       }
 
+      // 6c. 投递加密消息
       if (pathname === '/api/lan/messages' && method === 'POST') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
-
-        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const body = parseJsonBody(rawBody);
         if (!validateEnvelope(body.envelope)) {
           return sendJson(res, 400, {
             ok: false,
-            error: '无效的加密信封（必须包含非空字符串字段 ct、iv、tag、salt）',
+            error: '无效的加密信封（必须包含非空字符串字段 ct、iv、tag）',
           });
         }
 
@@ -547,7 +847,7 @@ export function createLanDropManager({ publicDir }) {
           ? Math.min(MAX_TTL_SECONDS, Math.max(MIN_TTL_SECONDS, Math.round(rawTtl)))
           : DEFAULT_TTL_SECONDS;
 
-        const sender = String(body.sender || '').trim().slice(0, 48) || '匿名设备';
+        const sender = String(body.sender || session.deviceName || '').trim().slice(0, 48) || '匿名设备';
         const burnAfterRead = Boolean(body.burnAfterRead);
         const hasAttachment = Boolean(body.hasAttachment);
         const now = Date.now();
@@ -570,11 +870,9 @@ export function createLanDropManager({ publicDir }) {
         return sendJson(res, 201, { ok: true, message: meta });
       }
 
-      // 5. 提取并按需焚毁消息密文
+      // 6d. 提取并按需焚毁消息密文
       const consumeMatch = pathname.match(/^\/api\/lan\/messages\/([^/]+)\/consume$/);
       if (consumeMatch && method === 'POST') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
-
         const id = decodeURIComponent(consumeMatch[1]);
         purgeExpired();
 
@@ -595,11 +893,9 @@ export function createLanDropManager({ publicDir }) {
         });
       }
 
-      // 6. 手动删除单条消息
+      // 6e. 手动删除单条消息
       const deleteMatch = pathname.match(/^\/api\/lan\/messages\/([^/]+)$/);
       if (deleteMatch && method === 'DELETE') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
-
         const id = decodeURIComponent(deleteMatch[1]);
         const existed = messages.delete(id);
         if (existed) {
@@ -608,20 +904,18 @@ export function createLanDropManager({ publicDir }) {
         return sendJson(res, 200, { ok: true, id, deleted: existed });
       }
 
-      // 7. 移动端发起加密双向同步提案
+      // 6f. 移动端发起加密双向同步提案
       if (pathname === '/api/lan/sync/propose' && method === 'POST') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
-
-        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const body = parseJsonBody(rawBody);
         if (!validateEnvelope(body.envelope)) {
           return sendJson(res, 400, {
             ok: false,
-            error: '无效的加密信封（必须包含非空字符串字段 ct、iv、tag、salt）',
+            error: '无效的加密信封（必须包含非空字符串字段 ct、iv、tag）',
           });
         }
 
         const id = crypto.randomBytes(12).toString('hex');
-        const deviceName = String(body.deviceName || '').trim().slice(0, 64) || '移动设备';
+        const deviceName = String(body.deviceName || session.deviceName || '').trim().slice(0, 64) || '移动设备';
         const summary = body.summary && typeof body.summary === 'object'
           ? {
               entryCount: Number(body.summary.entryCount) || 0,
@@ -642,11 +936,9 @@ export function createLanDropManager({ publicDir }) {
         return sendJson(res, 201, { ok: true, id, createdAt });
       }
 
-      // 8. 移动端轮询并一次性取回合并后的加密同步结果（阅后即焚）
+      // 6g. 移动端轮询并一次性取回合并后的加密同步结果（阅后即焚）
       const syncResultMatch = pathname.match(/^\/api\/lan\/sync\/result\/([^/]+)$/);
       if (syncResultMatch && method === 'GET') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
-
         const id = decodeURIComponent(syncResultMatch[1]);
         purgeExpired();
 
@@ -667,9 +959,8 @@ export function createLanDropManager({ publicDir }) {
         return sendJson(res, 404, { ok: false, error: '同步结果不存在、已取走或已被拒绝' });
       }
 
-      // 9. 移动端拉取电脑端主动发起的加密同步推送（阅后即焚）
+      // 6h. 移动端拉取电脑端主动发起的加密同步推送（阅后即焚）
       if (pathname === '/api/lan/sync/desktop-pull' && method === 'POST') {
-        if (!verifyLanAuth(req, res, req.headers['x-lan-auth'])) return;
         purgeExpired();
         if (!desktopPush) {
           return sendJson(res, 404, { ok: false, error: '暂无电脑端同步推送或已过期' });
@@ -694,86 +985,9 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 列出可用局域网 IPv4 地址
+   * 监听指定单网卡 IPv4 地址
    */
-  function listLanIps() {
-    return scanLanIps();
-  }
-
-  /**
-   * 返回当前服务状态快照
-   */
-  function getStatus() {
-    const ips = scanLanIps();
-    if (!running) {
-      return {
-        running: false,
-        port: null,
-        ip: selectedIp || ips[0]?.ip || null,
-        ips,
-        url: null,
-        urlWithPin: null,
-        pin: null,
-        sessionSalt: null,
-        messageCount: 0,
-        startedAt: null,
-        connectedClients: 0,
-        pendingSync: null,
-      };
-    }
-
-    purgeExpired();
-    const activeIp = selectedIp || ips[0]?.ip || '127.0.0.1';
-    const url = `http://${activeIp}:${port}`;
-    const urlWithPin = `${url}/#pin=${encodeURIComponent(pin)}`;
-
-    return {
-      running: true,
-      port,
-      ip: activeIp,
-      ips,
-      url,
-      urlWithPin,
-      pin,
-      sessionSalt,
-      messageCount: messages.size,
-      startedAt,
-      connectedClients: sseClients.size,
-      pendingSync: pendingSync
-        ? {
-            id: pendingSync.id,
-            deviceName: pendingSync.deviceName,
-            summary: pendingSync.summary || null,
-            createdAt: pendingSync.createdAt,
-          }
-        : null,
-    };
-  }
-
-  /**
-   * 启动独立局域网快传 HTTP 服务
-   */
-  async function start({ ip, pin: customPin } = {}) {
-    const normalizedIp = typeof ip === 'string' && ip.trim() ? ip.trim() : null;
-
-    if (running) {
-      if (normalizedIp) {
-        selectedIp = normalizedIp;
-      }
-      return getStatus();
-    }
-
-    const trimmedPin = typeof customPin === 'string' ? customPin.trim() : '';
-    const nextPin = trimmedPin.length >= 4 && trimmedPin.length <= 16 ? trimmedPin : generatePin();
-    const nextSalt = generateSessionSalt();
-    const nextAuthHash = computePinAuthHash(nextSalt, nextPin);
-
-    const ips = scanLanIps();
-    selectedIp = normalizedIp || ips[0]?.ip || '127.0.0.1';
-    pin = nextPin;
-    sessionSalt = nextSalt;
-    pinAuthHash = nextAuthHash;
-
+  async function listenOnIp(targetIp) {
     const srv = http.createServer((req, res) => {
       handleLanRequest(req, res);
     });
@@ -790,12 +1004,193 @@ export function createLanDropManager({ publicDir }) {
       };
       srv.once('error', onError);
       srv.once('listening', onListening);
-      srv.listen(0, '0.0.0.0');
+      srv.listen(0, targetIp);
     });
+
+    return srv;
+  }
+
+  /**
+   * 优雅关闭 HTTP 服务器实例
+   */
+  async function closeServerInstance(srv) {
+    if (!srv) return;
+    await new Promise((resolve) => {
+      try {
+        if (typeof srv.closeAllConnections === 'function') {
+          srv.closeAllConnections();
+        }
+        srv.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  /**
+   * 列出可用局域网 IPv4 地址
+   */
+  function listLanIps() {
+    return scanLanIps();
+  }
+
+  /**
+   * 列出已配对设备会话列表（不含 authKeyHex）
+   */
+  function listDevices() {
+    const list = [];
+    for (const s of sessions.values()) {
+      list.push({
+        sessionId: s.sessionId,
+        deviceName: s.deviceName,
+        ip: s.ip,
+        connectedAt: s.connectedAt,
+        lastSeenAt: s.lastSeenAt,
+        revoked: Boolean(s.revoked),
+      });
+    }
+    return list;
+  }
+
+  /**
+   * 吊销指定设备会话并立即断开其 SSE 连接
+   */
+  function revokeDevice(sessionId) {
+    const id = String(sessionId || '').trim();
+    const session = sessions.get(id);
+    if (!session) return false;
+    session.revoked = true;
+    disconnectSessionSseClients(id, 'revoked');
+    for (const [ticket, entry] of sseTickets.entries()) {
+      if (entry.sessionId === id) {
+        sseTickets.delete(ticket);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 使用当前会话 256-bit roomKey 加密负载（桌面端内部调用）
+   */
+  function encryptWithRoomKey(payloadObj) {
+    if (!running || !roomKeyHex) {
+      throw httpError('局域网快传服务未启动', 400);
+    }
+    return LanCrypto.encryptWithRawKey(roomKeyHex, payloadObj);
+  }
+
+  /**
+   * 使用当前会话 256-bit roomKey 解密密文信封（桌面端内部调用）
+   */
+  function decryptWithRoomKey(envelope) {
+    if (!running || !roomKeyHex) {
+      throw httpError('局域网快传服务未启动', 400);
+    }
+    return LanCrypto.decryptWithRawKey(roomKeyHex, envelope);
+  }
+
+  /**
+   * 返回底层 HTTP 服务器监听地址信息（用于校验单网卡绑定）
+   */
+  function getServerAddress() {
+    return lanServer ? lanServer.address() : null;
+  }
+
+  /**
+   * 返回当前服务状态快照（仅限本地桌面端主服务访问）
+   */
+  function getStatus() {
+    const ips = scanLanIps();
+    if (!running) {
+      return {
+        running: false,
+        protocolVersion: 2,
+        authScheme: 'spake2-p256',
+        port: null,
+        ip: selectedIp || ips[0]?.ip || null,
+        bindIp: null,
+        ips,
+        url: null,
+        urlWithPin: null,
+        pin: null,
+        sessionSalt: null,
+        roomKeyHex: null,
+        messageCount: 0,
+        startedAt: null,
+        connectedClients: 0,
+        devices: [],
+        pendingSync: null,
+      };
+    }
+
+    purgeExpired();
+    const activeIp = bindIp || selectedIp || ips[0]?.ip || '127.0.0.1';
+    const url = `http://${activeIp}:${port}`;
+    const urlWithPin = `${url}/#pin=${encodeURIComponent(pin)}`;
+
+    return {
+      running: true,
+      protocolVersion: 2,
+      authScheme: 'spake2-p256',
+      port,
+      ip: activeIp,
+      bindIp: activeIp,
+      ips,
+      url,
+      urlWithPin,
+      pin,
+      sessionSalt,
+      roomKeyHex,
+      messageCount: messages.size,
+      startedAt,
+      connectedClients: sseClients.size,
+      devices: listDevices(),
+      pendingSync: pendingSync
+        ? {
+            id: pendingSync.id,
+            deviceName: pendingSync.deviceName,
+            summary: pendingSync.summary || null,
+            createdAt: pendingSync.createdAt,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * 启动独立局域网快传 HTTP 服务（严格单网卡绑定）
+   */
+  async function start({ ip, bindIp: explicitBindIp, pin: customPin } = {}) {
+    const requestedIp =
+      (typeof explicitBindIp === 'string' && explicitBindIp.trim()) ||
+      (typeof ip === 'string' && ip.trim()) ||
+      null;
+
+    if (running) {
+      if (requestedIp && requestedIp !== bindIp) {
+        return rebind(requestedIp);
+      }
+      return getStatus();
+    }
+
+    const trimmedPin = typeof customPin === 'string' ? customPin.trim() : '';
+    const nextPin = trimmedPin.length >= 4 && trimmedPin.length <= 16 ? trimmedPin : generatePin();
+    const nextSalt = generateSessionSalt();
+    const nextRoomKey = generateRoomKeyHex();
+
+    const ips = scanLanIps();
+    const targetBindIp = requestedIp || ips[0]?.ip || '127.0.0.1';
+
+    sriMap = computeSriMap(resolvedPublicDir);
+    const srv = await listenOnIp(targetBindIp);
 
     const addr = srv.address();
     lanServer = srv;
     port = typeof addr === 'object' && addr ? addr.port : null;
+    bindIp = targetBindIp;
+    selectedIp = targetBindIp;
+    pin = nextPin;
+    sessionSalt = nextSalt;
+    roomKeyHex = nextRoomKey;
     running = true;
     startedAt = Date.now();
 
@@ -808,7 +1203,36 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 轮换 PIN 与会话盐：清空现有消息并断开所有已连接 SSE 客户端
+   * 重新绑定 HTTP 监听到新的单网卡 IPv4 地址（保留现有消息与会话）
+   */
+  async function rebind(newIp) {
+    if (!running) {
+      throw httpError('局域网快传服务未启动', 400);
+    }
+    const targetIp = typeof newIp === 'string' ? newIp.trim() : '';
+    if (!targetIp) {
+      throw httpError('无效的绑定 IP 地址', 400);
+    }
+    if (targetIp === bindIp && lanServer) {
+      return getStatus();
+    }
+
+    const newSrv = await listenOnIp(targetIp);
+    const oldSrv = lanServer;
+    const newAddr = newSrv.address();
+
+    disconnectAllSseClients('rebind');
+    lanServer = newSrv;
+    port = typeof newAddr === 'object' && newAddr ? newAddr.port : null;
+    bindIp = targetIp;
+    selectedIp = targetIp;
+
+    await closeServerInstance(oldSrv);
+    return getStatus();
+  }
+
+  /**
+   * 轮换 PIN、会话盐与 256-bit roomKey：清空现有消息、吊销所有旧会话并断开 SSE
    */
   function rotatePin() {
     if (!running) {
@@ -817,14 +1241,18 @@ export function createLanDropManager({ publicDir }) {
 
     disconnectAllSseClients('pin_rotated');
     messages.clear();
-    authRateLimits.clear();
+    pairRateLimits.clear();
+    pendingPairs.clear();
+    sessions.clear();
+    seenNonces.clear();
+    sseTickets.clear();
     pendingSync = null;
     desktopPush = null;
     syncResults.clear();
 
     pin = generatePin();
     sessionSalt = generateSessionSalt();
-    pinAuthHash = computePinAuthHash(sessionSalt, pin);
+    roomKeyHex = generateRoomKeyHex();
 
     return getStatus();
   }
@@ -849,15 +1277,20 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 桌面端发布合并后的加密同步结果（内存保留 5 分钟，移动端取走即焚）
+   * 桌面端发布合并后的加密同步结果（支持传入密文信封或明文对象自动用 roomKey 加密）
    */
-  function publishSyncResult(id, envelope) {
+  function publishSyncResult(id, envelopeOrPayload) {
     const syncId = String(id || '').trim();
     if (!syncId) {
       throw httpError('缺少同步任务 ID', 400);
     }
+    let envelope = envelopeOrPayload;
     if (!validateEnvelope(envelope)) {
-      throw httpError('无效的加密信封（必须包含非空字符串字段 ct、iv、tag、salt）', 400);
+      if (running && roomKeyHex && envelopeOrPayload && typeof envelopeOrPayload === 'object') {
+        envelope = LanCrypto.encryptWithRawKey(roomKeyHex, envelopeOrPayload);
+      } else {
+        throw httpError('无效的加密信封（必须包含非空字符串字段 ct、iv、tag）', 400);
+      }
     }
 
     if (pendingSync && pendingSync.id === syncId) {
@@ -887,19 +1320,24 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 桌面端主动发布加密同步推送（内存保留 5 分钟，移动端取走即焚）
+   * 桌面端主动发布加密同步推送（支持传入 envelope 或明文 payload 自动用 roomKey 加密）
    */
-  function publishDesktopPush({ envelope, entryCount = 0 } = {}) {
+  function publishDesktopPush({ envelope, payload, entryCount = 0 } = {}) {
     if (!running) {
       throw httpError('局域网密传服务未启动', 400);
     }
-    if (!validateEnvelope(envelope)) {
-      throw httpError('无效的加密信封（必须包含非空字符串字段 ct、iv、tag、salt）', 400);
+    let finalEnvelope = envelope;
+    if (!validateEnvelope(finalEnvelope)) {
+      if (payload !== undefined && roomKeyHex) {
+        finalEnvelope = LanCrypto.encryptWithRawKey(roomKeyHex, payload);
+      } else {
+        throw httpError('无效的加密信封（必须包含非空字符串字段 ct、iv、tag）', 400);
+      }
     }
     const now = Date.now();
     desktopPush = {
       id: crypto.randomBytes(12).toString('hex'),
-      envelope,
+      envelope: finalEnvelope,
       entryCount: Number(entryCount) || 0,
       createdAt: now,
       expiresAt: now + SYNC_RESULT_TTL_MS,
@@ -913,7 +1351,7 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 停止服务并彻底擦除内存中的消息与密钥材料
+   * 停止服务并彻底擦除内存中的消息、会话与密钥材料
    */
   async function stop() {
     if (cleanupTimer) {
@@ -923,33 +1361,26 @@ export function createLanDropManager({ publicDir }) {
 
     disconnectAllSseClients('stopped');
     messages.clear();
-    authRateLimits.clear();
+    pairRateLimits.clear();
+    pendingPairs.clear();
+    sessions.clear();
+    seenNonces.clear();
+    sseTickets.clear();
     pendingSync = null;
     desktopPush = null;
     syncResults.clear();
 
     pin = null;
     sessionSalt = null;
-    pinAuthHash = null;
+    roomKeyHex = null;
+    bindIp = null;
     startedAt = null;
     port = null;
     running = false;
 
     const srv = lanServer;
     lanServer = null;
-
-    if (srv) {
-      await new Promise((resolve) => {
-        try {
-          if (typeof srv.closeAllConnections === 'function') {
-            srv.closeAllConnections();
-          }
-          srv.close(() => resolve());
-        } catch {
-          resolve();
-        }
-      });
-    }
+    await closeServerInstance(srv);
 
     return { ok: true };
   }
@@ -957,11 +1388,20 @@ export function createLanDropManager({ publicDir }) {
   return {
     listLanIps,
     getStatus,
+    getServerAddress,
     start,
+    rebind,
     rotatePin,
+    refreshPin: rotatePin,
     clearMessages,
+    listDevices,
+    revokeDevice,
+    encryptWithRoomKey,
+    decryptWithRoomKey,
+    decryptMessage: decryptWithRoomKey,
     getPendingSync,
     publishSyncResult,
+    setSyncResult: publishSyncResult,
     publishDesktopPush,
     rejectPendingSync,
     stop,

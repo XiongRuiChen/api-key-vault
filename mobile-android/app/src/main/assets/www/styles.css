@@ -2037,3 +2037,80 @@ textarea:focus {
   width: 15px;
   height: 15px;
 }
+
+/* =========================================================
+   v2 安全增强：SPAKE2 信任徽章、同步撤销栏、生物识别状态与警示按钮
+   ========================================================= */
+.lan-trust-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 13px;
+  margin-bottom: 12px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+}
+
+.lan-trust-banner svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.sync-undo-box {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sync-undo-info {
+  flex: 1;
+  min-width: 150px;
+}
+
+.sync-undo-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sync-undo-meta {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+.sync-undo-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.setting-label-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-warn {
+  background: var(--warn-soft);
+  border-color: rgba(224, 176, 112, 0.42);
+  color: var(--warn);
+}

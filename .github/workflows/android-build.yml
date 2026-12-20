@@ -34,30 +34,59 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle -p mobile-android assembleDebug --no-daemon
+      - name: Run Android Unit Tests
+        run: gradle -p mobile-android testDebugUnitTest --no-daemon
+
+      - name: Build Android APK
+        id: build
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "Release keystore secrets detected: building signed Release APK..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/akv-release.jks
+            trap 'rm -f /tmp/akv-release.jks' EXIT
+            export ANDROID_KEYSTORE_PATH="/tmp/akv-release.jks"
+            gradle -p mobile-android assembleRelease --no-daemon
+            echo "apk_path=mobile-android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=APIKeyVault-android-release" >> "$GITHUB_OUTPUT"
+            echo "apk_filename=APIKeyVault-android-release.apk" >> "$GITHUB_OUTPUT"
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "Note: ANDROID_KEYSTORE_BASE64 or signing secrets not configured; falling back to assembleDebug."
+            gradle -p mobile-android assembleDebug --no-daemon
+            echo "apk_path=mobile-android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=APIKeyVault-android-debug" >> "$GITHUB_OUTPUT"
+            echo "apk_filename=APIKeyVault-android-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_type=debug" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Package APK and generate SHA-256 checksum
         id: package
         run: |
           set -euo pipefail
-          DEBUG_APK="mobile-android/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$DEBUG_APK" ]; then
-            echo "Error: Debug APK not found at $DEBUG_APK"
+          BUILT_APK="${{ steps.build.outputs.apk_path }}"
+          APK_FILENAME="${{ steps.build.outputs.apk_filename }}"
+          if [ ! -f "$BUILT_APK" ]; then
+            echo "Error: APK not found at $BUILT_APK"
             exit 1
           fi
 
           mkdir -p dist
-          cp "$DEBUG_APK" dist/APIKeyVault-android-debug.apk
-          (cd dist && sha256sum APIKeyVault-android-debug.apk > SHA256SUMS-android.txt)
+          cp "$BUILT_APK" "dist/${APK_FILENAME}"
+          (cd dist && sha256sum "${APK_FILENAME}" > SHA256SUMS-android.txt)
           cat dist/SHA256SUMS-android.txt
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: APIKeyVault-android-debug
+          name: ${{ steps.build.outputs.artifact_name }}
           path: |
-            dist/APIKeyVault-android-debug.apk
+            dist/${{ steps.build.outputs.apk_filename }}
             dist/SHA256SUMS-android.txt
           if-no-files-found: error
 
@@ -68,8 +97,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          APK_FILENAME="${{ steps.build.outputs.apk_filename }}"
           RELEASE_APK="dist/APIKeyVault-${TAG}-android.apk"
-          cp dist/APIKeyVault-android-debug.apk "$RELEASE_APK"
+          cp "dist/${APK_FILENAME}" "$RELEASE_APK"
           (cd dist && sha256sum "APIKeyVault-${TAG}-android.apk" > SHA256SUMS-android.txt)
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -77,5 +107,5 @@ jobs:
           else
             gh release create "$TAG" "$RELEASE_APK" dist/SHA256SUMS-android.txt \
               --title "API Key Vault ${TAG}" \
-              --notes "Android APK build for ${TAG}."
+              --notes "Android APK build for ${TAG} (${{ steps.build.outputs.build_type }})."
           fi

@@ -16,6 +16,17 @@ export const MIN_PASSWORD_LENGTH = 8;
 // 默认预设分组
 const DEFAULT_GROUPS = ['主力', '备用', '公益白嫖', '官转高稳', '测试观察'];
 
+// 内存中保留的最大同步快照数量（上锁时自动清空）
+const MAX_SYNC_HISTORY = 5;
+
+/**
+ * 深拷贝纯 JSON 数据，用于同步前快照隔离
+ * @param {any} value
+ */
+function deepClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
 // 用户可编辑的内容字段，只有这些字段变化时才刷新 updatedAt
 const CONTENT_FIELDS = [
   'name', 'baseUrl', 'apiKey', 'keys', 'siteUrl', 'providerType',
@@ -273,6 +284,8 @@ export class VaultManager {
     // 解锁失败限速状态
     this.failedAttempts = 0;
     this.lockoutUntil = 0;
+    // 内存态同步前快照历史（最多保留 5 条，上锁时清空）
+    this.syncHistory = [];
   }
 
   /**
@@ -475,6 +488,7 @@ export class VaultManager {
     this.kdfParams = null;
     this.data = null;
     this.sessionToken = null;
+    this.syncHistory = [];
   }
 
   /**
@@ -1005,11 +1019,16 @@ export class VaultManager {
    * @param {object[]} remoteEntries
    * @param {string[]} remoteGroups
    * @param {Record<string, string>} [remoteDeletedIds]
+   * @param {{ source?: string }} [meta]
    */
-  mergeRemoteSnapshot(remoteEntries = [], remoteGroups = [], remoteDeletedIds = {}) {
+  mergeRemoteSnapshot(remoteEntries = [], remoteGroups = [], remoteDeletedIds = {}, meta = {}) {
     if (!this.isUnlocked()) {
       throw httpError('保险库未解锁', 401);
     }
+
+    // 合并前深拷贝当前数据，若实际发生变更则记入内存同步快照历史
+    const prevEntries = deepClone(Array.isArray(this.data.entries) ? this.data.entries : []);
+    const prevGroups = deepClone(Array.isArray(this.data.groups) ? this.data.groups : [...DEFAULT_GROUPS]);
 
     const incomingEntries = Array.isArray(remoteEntries) ? remoteEntries : [];
     const incomingGroups = Array.isArray(remoteGroups) ? remoteGroups : [];
@@ -1240,16 +1259,95 @@ export class VaultManager {
     }
 
     this.#persist();
+
+    let snapshotId = null;
+    if (added + updated + deleted > 0) {
+      snapshotId = generateId();
+      this.syncHistory.unshift({
+        id: snapshotId,
+        createdAt: new Date().toISOString(),
+        source: String(meta?.source || '').trim() || 'LAN 同步',
+        summary: { added, updated, deleted },
+        entries: prevEntries,
+        groups: prevGroups,
+      });
+      if (this.syncHistory.length > MAX_SYNC_HISTORY) {
+        this.syncHistory.length = MAX_SYNC_HISTORY;
+      }
+    }
+
     return {
       added,
       updated,
       deleted,
       mergedKeys,
       totalEntries: this.data.entries.length,
+      snapshotId,
       snapshot: {
         entries: this.data.entries,
         groups: this.listGroups(),
       },
+    };
+  }
+
+  /**
+   * 列出当前内存中的同步前快照元数据（不含明文 API Key）
+   */
+  listSyncHistory() {
+    if (!this.isUnlocked()) {
+      throw httpError('保险库未解锁', 401);
+    }
+    return this.syncHistory.map((item) => ({
+      id: item.id,
+      createdAt: item.createdAt,
+      source: item.source,
+      summary: {
+        added: item.summary.added,
+        updated: item.summary.updated,
+        deleted: item.summary.deleted,
+      },
+      entryCount: Array.isArray(item.entries) ? item.entries.length : 0,
+    }));
+  }
+
+  /**
+   * 一键回滚至指定同步前快照并原子持久化到磁盘
+   * @param {string} snapshotId
+   */
+  rollbackSyncSnapshot(snapshotId) {
+    if (!this.isUnlocked()) {
+      throw httpError('保险库未解锁', 401);
+    }
+    const targetId = String(snapshotId || '').trim();
+    if (!targetId) {
+      throw httpError('缺少快照 ID', 400);
+    }
+    const idx = this.syncHistory.findIndex((item) => item.id === targetId);
+    if (idx === -1) {
+      throw httpError('未找到对应的同步快照或该快照已失效', 404);
+    }
+
+    const snapshot = this.syncHistory[idx];
+    const prevEntries = this.data.entries;
+    const prevGroups = this.data.groups;
+    this.data.entries = deepClone(snapshot.entries);
+    this.data.groups = deepClone(snapshot.groups);
+
+    try {
+      this.#persist();
+    } catch (err) {
+      this.data.entries = prevEntries;
+      this.data.groups = prevGroups;
+      throw err;
+    }
+
+    this.syncHistory.splice(idx, 1);
+
+    return {
+      restored: true,
+      snapshotId: targetId,
+      entryCount: this.data.entries.length,
+      groupCount: this.listGroups().length,
     };
   }
 

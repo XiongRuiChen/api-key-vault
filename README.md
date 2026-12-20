@@ -92,8 +92,8 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版 / Android 客户端（推荐 · 开箱即用）
-1. **Windows 桌面版**：前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.5-win-x64.zip` 并解压到任意目录，双击 **`APIKeyVault.exe`** 启动即可。
-2. **Android 移动版**：在同一 Release 页面下载 `APIKeyVault-v0.1.5-android.apk` 安装到手机，支持指纹/面容硬件解锁、局域网扫码双向加密同步、端到端密传附件与离线 AES-256-GCM 保险库（与桌面 `vault.enc.json` 100% 互通）。
+1. **Windows 桌面版**：前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.6-win-x64.zip` 并解压到任意目录，双击 **`APIKeyVault.exe`** 启动即可。
+2. **Android 移动版**：在同一 Release 页面下载 `APIKeyVault-v0.1.6-android.apk` 安装到手机，支持固定正式签名覆盖更新、指纹/面容解锁、SPAKE2 (P-256) 局域网双向加密同步与离线 AES-256-GCM 保险库（与桌面 `vault.enc.json` 100% 互通）。
 3. 右键 Windows 托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
 > 升级提示：升级时请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
 

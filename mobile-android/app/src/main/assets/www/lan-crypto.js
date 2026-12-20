@@ -102,6 +102,27 @@
     return hex;
   }
 
+  // 十六进制字符串转字节数组（严格校验长度与字符）
+  function hexToBytes(hex) {
+    if (typeof hex !== 'string') {
+      throw new Error('无效的十六进制字符串');
+    }
+    var clean = hex.trim();
+    if (clean.length % 2 !== 0) {
+      throw new Error('十六进制字符串长度必须为偶数');
+    }
+    var out = new Uint8Array(clean.length / 2);
+    for (var i = 0; i < out.length; i++) {
+      var hi = parseInt(clean.charAt(i * 2), 16);
+      var lo = parseInt(clean.charAt(i * 2 + 1), 16);
+      if (isNaN(hi) || isNaN(lo)) {
+        throw new Error('包含非法的十六进制字符');
+      }
+      out[i] = (hi << 4) | lo;
+    }
+    return out;
+  }
+
   var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   var B64_LOOKUP = new Int16Array(128);
   for (var bi = 0; bi < 128; bi++) B64_LOOKUP[bi] = -1;
@@ -828,11 +849,532 @@
     }
   }
 
+  var AAD_STRING_V2 = 'akv-lan-drop-v2';
+  var PROTOCOL_VERSION_V2 = 2;
+
+  // 通用 HMAC-SHA256（输入支持 Uint8Array 或字符串，返回 32 字节 Uint8Array）
+  function hmacSha256(keyInput, dataInput) {
+    var keyBytes = keyInput instanceof Uint8Array ? keyInput : utf8Encode(String(keyInput));
+    var dataBytes = dataInput instanceof Uint8Array ? dataInput : utf8Encode(String(dataInput));
+    var ctx = createHmacSha256Context(keyBytes);
+    var innerHash = sha256FromState(ctx.innerState, 64, dataBytes);
+    return sha256FromState(ctx.outerState, 64, innerHash);
+  }
+
+  // 解析 32 字节原始密钥（支持 Uint8Array 或 64 位十六进制字符串）
+  function normalizeRawKey(rawKey) {
+    var keyBytes;
+    if (rawKey instanceof Uint8Array) {
+      keyBytes = rawKey;
+    } else if (typeof rawKey === 'string') {
+      keyBytes = hexToBytes(rawKey);
+    } else {
+      throw new Error('原始密钥格式无效：必须为 32 字节 Uint8Array 或 64 位十六进制字符串');
+    }
+    if (keyBytes.length !== KEY_LENGTH) {
+      throw new Error('原始密钥长度必须为 32 字节');
+    }
+    return keyBytes;
+  }
+
+  // 使用 256-bit 高熵原始密钥执行 AES-256-GCM 加密（AAD = 'akv-lan-drop-v2'）
+  function encryptWithRawKey(rawKeyBytes, payloadObj) {
+    var key = normalizeRawKey(rawKeyBytes);
+    var jsonStr = JSON.stringify(payloadObj);
+    if (typeof jsonStr !== 'string') {
+      throw new Error('待加密数据无法序列化为 JSON');
+    }
+    var plaintext = utf8Encode(jsonStr);
+    var iv = randomBytes(IV_LENGTH);
+    var aad = utf8Encode(AAD_STRING_V2);
+    var encrypted = aes256GcmEncrypt(key, iv, plaintext, aad);
+
+    return {
+      v: PROTOCOL_VERSION_V2,
+      alg: 'AES-256-GCM',
+      kdf: 'RAW-256',
+      iv: bytesToBase64(iv),
+      tag: bytesToBase64(encrypted.tag),
+      ct: bytesToBase64(encrypted.ciphertext)
+    };
+  }
+
+  // 使用 256-bit 高熵原始密钥执行 AES-256-GCM 解密（AAD = 'akv-lan-drop-v2'）
+  function decryptWithRawKey(rawKeyBytes, envelope) {
+    var key = normalizeRawKey(rawKeyBytes);
+    if (!envelope || typeof envelope !== 'object') {
+      throw new Error('密文信封无效：缺少信封对象');
+    }
+    if (envelope.v !== PROTOCOL_VERSION_V2) {
+      throw new Error('不支持的 v2 加密协议版本');
+    }
+    if (envelope.alg !== 'AES-256-GCM') {
+      throw new Error('不支持的加密算法');
+    }
+    if (typeof envelope.iv !== 'string' || typeof envelope.tag !== 'string' || typeof envelope.ct !== 'string') {
+      throw new Error('密文信封无效：缺少必要的加密字段');
+    }
+
+    var iv = base64ToBytes(envelope.iv);
+    var tag = base64ToBytes(envelope.tag);
+    var ct = base64ToBytes(envelope.ct);
+    if (iv.length !== IV_LENGTH || tag.length !== TAG_LENGTH) {
+      throw new Error('密文信封无效：IV 或认证标签长度不正确');
+    }
+
+    var aad = utf8Encode(AAD_STRING_V2);
+    var plaintext = aes256GcmDecrypt(key, iv, ct, tag, aad);
+
+    var jsonText;
+    try {
+      jsonText = utf8Decode(plaintext);
+    } catch (_) {
+      throw new Error('解密失败：明文 UTF-8 编码损坏');
+    }
+    try {
+      return JSON.parse(jsonText);
+    } catch (_) {
+      throw new Error('解密失败：明文不是有效的 JSON 数据');
+    }
+  }
+
+  // ==================== NIST P-256 纯 JS BigInt 椭圆曲线算术 ====================
+
+  var P256_P = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+  var P256_B = BigInt('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b');
+  var P256_N = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+  var P256_GX = BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296');
+  var P256_GY = BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5');
+  var P256_SQRT_EXP = (P256_P + BigInt(1)) >> BigInt(2);
+  var BIGINT_0 = BigInt(0);
+  var BIGINT_1 = BigInt(1);
+  var BIGINT_2 = BigInt(2);
+  var BIGINT_3 = BigInt(3);
+  var BIGINT_4 = BigInt(4);
+  var BIGINT_8 = BigInt(8);
+
+  function mod(a, m) {
+    var r = a % m;
+    return r >= BIGINT_0 ? r : r + m;
+  }
+
+  function modPow(base, exp, m) {
+    var result = BIGINT_1;
+    var b = mod(base, m);
+    var e = exp;
+    while (e > BIGINT_0) {
+      if ((e & BIGINT_1) === BIGINT_1) {
+        result = (result * b) % m;
+      }
+      b = (b * b) % m;
+      e >>= BIGINT_1;
+    }
+    return result;
+  }
+
+  function modInv(a, m) {
+    var a0 = mod(a, m);
+    if (a0 === BIGINT_0) {
+      throw new Error('模逆不存在：输入为 0');
+    }
+    var lm = BIGINT_1;
+    var hm = BIGINT_0;
+    var low = a0;
+    var high = m;
+    while (low > BIGINT_1) {
+      var r = high / low;
+      var nm = hm - lm * r;
+      var nw = high - low * r;
+      hm = lm;
+      high = low;
+      lm = nm;
+      low = nw;
+    }
+    if (low !== BIGINT_1) {
+      throw new Error('模逆不存在：与模数不互素');
+    }
+    return mod(lm, m);
+  }
+
+  function bytesToBigInt(bytes) {
+    var hex = bytesToHex(bytes);
+    return hex.length === 0 ? BIGINT_0 : BigInt('0x' + hex);
+  }
+
+  function bigIntToBytes32(val) {
+    var hex = mod(val, P256_P + BIGINT_1).toString(16);
+    if (val >= BIGINT_0) {
+      hex = val.toString(16);
+    }
+    if (hex.length > 64) {
+      throw new Error('整数超出 32 字节范围');
+    }
+    while (hex.length < 64) {
+      hex = '0' + hex;
+    }
+    return hexToBytes(hex);
+  }
+
+  function bigIntToHex32(val) {
+    return bytesToHex(bigIntToBytes32(val));
+  }
+
+  function isPointOnCurve(pt) {
+    if (!pt || typeof pt.x !== 'bigint' || typeof pt.y !== 'bigint') {
+      return false;
+    }
+    if (pt.x < BIGINT_0 || pt.x >= P256_P || pt.y < BIGINT_0 || pt.y >= P256_P) {
+      return false;
+    }
+    var lhs = mod(pt.y * pt.y, P256_P);
+    var rhs = mod(pt.x * pt.x * pt.x - BIGINT_3 * pt.x + P256_B, P256_P);
+    return lhs === rhs;
+  }
+
+  function jacDouble(p) {
+    if (p.z === BIGINT_0 || p.y === BIGINT_0) {
+      return { x: BIGINT_0, y: BIGINT_1, z: BIGINT_0 };
+    }
+    var delta = mod(p.z * p.z, P256_P);
+    var gamma = mod(p.y * p.y, P256_P);
+    var beta = mod(p.x * gamma, P256_P);
+    var alpha = mod(BIGINT_3 * (p.x - delta) * (p.x + delta), P256_P);
+    var x3 = mod(alpha * alpha - BIGINT_8 * beta, P256_P);
+    var yPlusZ = p.y + p.z;
+    var z3 = mod(yPlusZ * yPlusZ - gamma - delta, P256_P);
+    var y3 = mod(alpha * (BIGINT_4 * beta - x3) - BIGINT_8 * gamma * gamma, P256_P);
+    return { x: x3, y: y3, z: z3 };
+  }
+
+  function jacAdd(p1, p2) {
+    if (p1.z === BIGINT_0) return p2;
+    if (p2.z === BIGINT_0) return p1;
+
+    var z1z1 = mod(p1.z * p1.z, P256_P);
+    var z2z2 = mod(p2.z * p2.z, P256_P);
+    var u1 = mod(p1.x * z2z2, P256_P);
+    var u2 = mod(p2.x * z1z1, P256_P);
+    var s1 = mod(p1.y * p2.z * z2z2, P256_P);
+    var s2 = mod(p2.y * p1.z * z1z1, P256_P);
+    var h = mod(u2 - u1, P256_P);
+    var r = mod(s2 - s1, P256_P);
+
+    if (h === BIGINT_0) {
+      if (r === BIGINT_0) {
+        return jacDouble(p1);
+      }
+      return { x: BIGINT_0, y: BIGINT_1, z: BIGINT_0 };
+    }
+
+    var hh = mod(h * h, P256_P);
+    var hhh = mod(h * hh, P256_P);
+    var v = mod(u1 * hh, P256_P);
+    var x3 = mod(r * r - hhh - BIGINT_2 * v, P256_P);
+    var y3 = mod(r * (v - x3) - s1 * hhh, P256_P);
+    var z3 = mod(h * p1.z * p2.z, P256_P);
+    return { x: x3, y: y3, z: z3 };
+  }
+
+  function jacToAffine(p) {
+    if (p.z === BIGINT_0) return null;
+    var zInv = modInv(p.z, P256_P);
+    var zInv2 = mod(zInv * zInv, P256_P);
+    var zInv3 = mod(zInv2 * zInv, P256_P);
+    return {
+      x: mod(p.x * zInv2, P256_P),
+      y: mod(p.y * zInv3, P256_P)
+    };
+  }
+
+  function pointAdd(p1, p2) {
+    if (!p1) return p2;
+    if (!p2) return p1;
+    var j1 = { x: p1.x, y: p1.y, z: BIGINT_1 };
+    var j2 = { x: p2.x, y: p2.y, z: BIGINT_1 };
+    return jacToAffine(jacAdd(j1, j2));
+  }
+
+  function pointNeg(p) {
+    if (!p) return null;
+    return { x: p.x, y: p.y === BIGINT_0 ? BIGINT_0 : P256_P - p.y };
+  }
+
+  function pointSub(p1, p2) {
+    return pointAdd(p1, pointNeg(p2));
+  }
+
+  function scalarMul(scalar, pt) {
+    if (!pt) return null;
+    var k = mod(scalar, P256_N);
+    if (k === BIGINT_0) return null;
+    var acc = { x: BIGINT_0, y: BIGINT_1, z: BIGINT_0 };
+    var addend = { x: pt.x, y: pt.y, z: BIGINT_1 };
+    while (k > BIGINT_0) {
+      if ((k & BIGINT_1) === BIGINT_1) {
+        acc = jacAdd(acc, addend);
+      }
+      addend = jacDouble(addend);
+      k >>= BIGINT_1;
+    }
+    return jacToAffine(acc);
+  }
+
+  // 编码为 65 字节非压缩点：0x04 || X(32) || Y(32)
+  function encodePoint(pt) {
+    if (!isPointOnCurve(pt)) {
+      throw new Error('无效的 P-256 椭圆曲线点');
+    }
+    var out = new Uint8Array(65);
+    out[0] = 0x04;
+    out.set(bigIntToBytes32(pt.x), 1);
+    out.set(bigIntToBytes32(pt.y), 33);
+    return out;
+  }
+
+  // 解码 SEC1 非压缩（65 字节）或压缩（33 字节）点，并校验点在曲线上
+  function decodePoint(input) {
+    var bytes = input instanceof Uint8Array ? input : hexToBytes(String(input || ''));
+    var pt;
+    if (bytes.length === 65 && bytes[0] === 0x04) {
+      var x = bytesToBigInt(bytes.subarray(1, 33));
+      var y = bytesToBigInt(bytes.subarray(33, 65));
+      pt = { x: x, y: y };
+    } else if (bytes.length === 33 && (bytes[0] === 0x02 || bytes[0] === 0x03)) {
+      var cx = bytesToBigInt(bytes.subarray(1, 33));
+      if (cx < BIGINT_0 || cx >= P256_P) {
+        throw new Error('P-256 点坐标超出有限域范围');
+      }
+      var rhs = mod(cx * cx * cx - BIGINT_3 * cx + P256_B, P256_P);
+      var cy = modPow(rhs, P256_SQRT_EXP, P256_P);
+      if (mod(cy * cy, P256_P) !== rhs) {
+        throw new Error('P-256 压缩点不在曲线上');
+      }
+      var wantOdd = bytes[0] === 0x03;
+      var isOdd = (cy & BIGINT_1) === BIGINT_1;
+      if (wantOdd !== isOdd) {
+        cy = P256_P - cy;
+      }
+      pt = { x: cx, y: cy };
+    } else {
+      throw new Error('不支持的 P-256 点编码格式');
+    }
+
+    if (!isPointOnCurve(pt)) {
+      throw new Error('P-256 点校验失败：不在曲线上');
+    }
+    return pt;
+  }
+
+  // RFC 9382 官方 NIST P-256 基点 G 与公共点 M、N（加载时自检曲线方程）
+  var P256_G = { x: P256_GX, y: P256_GY };
+  var SPAKE2_M = decodePoint('02886e2f97ace46e55ba9dd7242579f2993b64e16ef3dcab95afd497333d8fa12f');
+  var SPAKE2_N = decodePoint('03d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292b49');
+  if (!isPointOnCurve(P256_G) || !isPointOnCurve(SPAKE2_M) || !isPointOnCurve(SPAKE2_N)) {
+    throw new Error('RFC 9382 P-256 常量点初始化自检失败');
+  }
+
+  // ==================== RFC 9382 SPAKE2 协议实现 ====================
+
+  function randomScalarP256() {
+    var rnd = bytesToBigInt(randomBytes(32));
+    return (rnd % (P256_N - BIGINT_1)) + BIGINT_1;
+  }
+
+  function deriveSpake2W(pin, sessionSalt) {
+    if (pin === undefined || pin === null || String(pin).length === 0) {
+      throw new Error('PIN 码不能为空');
+    }
+    if (sessionSalt === undefined || sessionSalt === null || String(sessionSalt).length === 0) {
+      throw new Error('会话盐值不能为空');
+    }
+    var wBytes = pbkdf2Sha256(utf8Encode(String(pin)), utf8Encode(String(sessionSalt)), PBKDF2_ITERATIONS, 32);
+    var w = bytesToBigInt(wBytes) % P256_N;
+    if (w === BIGINT_0) {
+      w = BIGINT_1;
+    }
+    return w;
+  }
+
+  // 8 字节小端长度前缀编码（RFC 9382 Section 4）
+  function encodeLenPrefixed(bytes) {
+    var lenBuf = new Uint8Array(8);
+    var len = bytes.length;
+    for (var i = 0; i < 8; i++) {
+      lenBuf[i] = len & 0xff;
+      len = Math.floor(len / 256);
+    }
+    return concatBytes([lenBuf, bytes]);
+  }
+
+  // 构造 SPAKE2 握手上下文转录 TT 并派生确认标签、请求签名密钥与房间密钥包裹密钥
+  function deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes) {
+    var contextBytes = utf8Encode('akv-lan-drop-spake2-v2:' + String(sessionSalt));
+    var tt = concatBytes([
+      encodeLenPrefixed(contextBytes),
+      encodeLenPrefixed(pABytes),
+      encodeLenPrefixed(pBBytes),
+      encodeLenPrefixed(zBytes),
+      encodeLenPrefixed(wBytes)
+    ]);
+
+    var ttHash = sha256Bytes(tt);
+    // 派生 64 字节 Ke || Ka
+    var ke = sha256Bytes(concatBytes([ttHash, utf8Encode('Ke')]));
+    var ka = sha256Bytes(concatBytes([ttHash, utf8Encode('Ka')]));
+
+    var kcA = hmacSha256(ka, utf8Encode('ConfirmationKeys-A'));
+    var kcB = hmacSha256(ka, utf8Encode('ConfirmationKeys-B'));
+    var cA = hmacSha256(kcA, ttHash);
+    var cB = hmacSha256(kcB, ttHash);
+
+    var authKey = hmacSha256(ke, utf8Encode('akv-lan-auth-key'));
+    var wrapKey = hmacSha256(ke, utf8Encode('akv-lan-wrap-key'));
+
+    return {
+      cAHex: bytesToHex(cA),
+      cBHex: bytesToHex(cB),
+      authKeyHex: bytesToHex(authKey),
+      wrapKeyHex: bytesToHex(wrapKey)
+    };
+  }
+
+  // 客户端发起 SPAKE2：生成随机标量 x 与盲化公钥 pA = x*G + w*M
+  function spake2ClientInit(pin, sessionSalt) {
+    var w = deriveSpake2W(pin, sessionSalt);
+    var x = randomScalarP256();
+    var pA = pointAdd(scalarMul(x, P256_G), scalarMul(w, SPAKE2_M));
+    if (!pA) {
+      throw new Error('SPAKE2 客户端盲化点生成异常');
+    }
+    return {
+      xHex: bigIntToHex32(x),
+      wHex: bigIntToHex32(w),
+      pAHex: bytesToHex(encodePoint(pA))
+    };
+  }
+
+  // 服务端响应 SPAKE2：校验 pA，计算 pB = y*G + w*N、共享点 Z = y*(pA - w*M) 与派生密钥
+  function spake2ServerReply(pin, sessionSalt, pAHex) {
+    var pA = decodePoint(pAHex);
+    var w = deriveSpake2W(pin, sessionSalt);
+    var y = randomScalarP256();
+    var pB = pointAdd(scalarMul(y, P256_G), scalarMul(w, SPAKE2_N));
+    var unblindedA = pointSub(pA, scalarMul(w, SPAKE2_M));
+    var z = scalarMul(y, unblindedA);
+    if (!pB || !z) {
+      throw new Error('SPAKE2 服务端共享密钥计算失败');
+    }
+
+    var pABytes = encodePoint(pA);
+    var pBBytes = encodePoint(pB);
+    var zBytes = encodePoint(z);
+    var wBytes = bigIntToBytes32(w);
+    var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes);
+
+    return {
+      pBHex: bytesToHex(pBBytes),
+      cBHex: keys.cBHex,
+      expectedCAHex: keys.cAHex,
+      authKeyHex: keys.authKeyHex,
+      wrapKeyHex: keys.wrapKeyHex
+    };
+  }
+
+  // 客户端完成 SPAKE2：校验 pB，计算 Z = x*(pB - w*N)，常量时间校验服务端确认标签 cB
+  function spake2ClientFinish(state, sessionSalt, pBHex, cBHex) {
+    if (!state || typeof state.xHex !== 'string' || typeof state.wHex !== 'string' || typeof state.pAHex !== 'string') {
+      throw new Error('SPAKE2 客户端状态无效');
+    }
+    var pA = decodePoint(state.pAHex);
+    var pB = decodePoint(pBHex);
+    var x = bytesToBigInt(hexToBytes(state.xHex));
+    var w = bytesToBigInt(hexToBytes(state.wHex));
+
+    var unblindedB = pointSub(pB, scalarMul(w, SPAKE2_N));
+    var z = scalarMul(x, unblindedB);
+    if (!z) {
+      throw new Error('SPAKE2 客户端共享密钥计算失败');
+    }
+
+    var pABytes = encodePoint(pA);
+    var pBBytes = encodePoint(pB);
+    var zBytes = encodePoint(z);
+    var wBytes = bigIntToBytes32(w);
+    var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes);
+
+    var providedCB;
+    try {
+      providedCB = hexToBytes(String(cBHex || ''));
+    } catch (_) {
+      throw new Error('SPAKE2 服务端确认标签格式无效');
+    }
+    var expectedCB = hexToBytes(keys.cBHex);
+    if (!constantTimeEqual(providedCB, expectedCB)) {
+      throw new Error('SPAKE2 服务端密钥确认失败：PIN 码错误或握手已被篡改');
+    }
+
+    return {
+      cAHex: keys.cAHex,
+      authKeyHex: keys.authKeyHex,
+      wrapKeyHex: keys.wrapKeyHex
+    };
+  }
+
+  // ==================== 逐请求防重放 HMAC 签名 ====================
+
+  // 计算请求签名：HMAC-SHA256(authKey, METHOD\nPATH_WITH_QUERY\nTS\nNONCE\nSHA256(BODY))
+  function signLanRequest(authKeyHex, method, pathWithQuery, timestampMs, nonceHex, bodyStr) {
+    var authKey = normalizeRawKey(authKeyHex);
+    var bodyHash = sha256Hex(bodyStr || '');
+    var canonical =
+      String(method || 'GET').toUpperCase() + '\n' +
+      String(pathWithQuery || '/') + '\n' +
+      String(timestampMs) + '\n' +
+      String(nonceHex) + '\n' +
+      bodyHash;
+    return bytesToHex(hmacSha256(authKey, utf8Encode(canonical)));
+  }
+
   var api = {
+    // 兼容既有导出
     sha256Hex: sha256Hex,
     derivePinAuth: derivePinAuth,
     encryptPayload: encryptPayload,
-    decryptPayload: decryptPayload
+    decryptPayload: decryptPayload,
+    // 基础原语与编解码导出
+    sha256: sha256Bytes,
+    hmacSha256: hmacSha256,
+    pbkdf2Sha256: pbkdf2Sha256,
+    aesGcmEncrypt: aes256GcmEncrypt,
+    aesGcmDecrypt: aes256GcmDecrypt,
+    deriveKey: deriveSessionKey,
+    encryptMessage: encryptPayload,
+    decryptMessage: decryptPayload,
+    bytesToHex: bytesToHex,
+    hexToBytes: hexToBytes,
+    bytesToBase64: bytesToBase64,
+    base64ToBytes: base64ToBytes,
+    randomBytes: randomBytes,
+    constantTimeEqual: constantTimeEqual,
+    // v2 高熵密钥加密与 SPAKE2 PAKE 协议
+    encryptWithRawKey: encryptWithRawKey,
+    decryptWithRawKey: decryptWithRawKey,
+    spake2ClientInit: spake2ClientInit,
+    spake2ServerReply: spake2ServerReply,
+    spake2ClientFinish: spake2ClientFinish,
+    signLanRequest: signLanRequest,
+    // P-256 曲线校验辅助（便于测试验证）
+    _p256: {
+      P: P256_P,
+      B: P256_B,
+      N: P256_N,
+      G: P256_G,
+      M: SPAKE2_M,
+      N_POINT: SPAKE2_N,
+      isPointOnCurve: isPointOnCurve,
+      encodePoint: encodePoint,
+      decodePoint: decodePoint
+    }
   };
 
   if (typeof globalThis !== 'undefined') {
