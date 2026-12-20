@@ -554,8 +554,10 @@
         const pre = det.querySelector('pre');
         if (sum) sum.textContent = `思考过程 (${msg.reasoning.length} 字)`;
         if (pre) {
+          // 仅当用户在思考框底部附近时自动跟随到底，向上翻看历史思考时不强制拉回
+          const nearPreBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
           pre.textContent = msg.reasoning;
-          pre.scrollTop = pre.scrollHeight;
+          if (nearPreBottom) pre.scrollTop = pre.scrollHeight;
         }
       }
 
