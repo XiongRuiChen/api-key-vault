@@ -1459,14 +1459,23 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
         delete retryPayload.reasoning_effort;
         patched = true;
       }
-      const hasThinkingErr = /(?:^|[^a-z0-9_])thinking(?:[^a-z0-9_]|$)/.test(lower);
+      const hasThinkingErr =
+        /(?:^|[^a-z0-9_])thinking(?:[^a-z0-9_]|$)/.test(lower) ||
+        lower.includes('思考') ||
+        lower.includes('always think') ||
+        lower.includes('cannot disable') ||
+        lower.includes('not support');
       if (retryPayload.thinking && (hasThinkingErr || lower.includes('extra_forbidden') || lower.includes('unrecognized') || lower.includes('unknown field'))) {
         delete retryPayload.thinking;
         patched = true;
       }
-      if (Object.prototype.hasOwnProperty.call(retryPayload, 'enable_thinking') && (lower.includes('enable_thinking') || lower.includes('extra_forbidden') || lower.includes('unrecognized') || lower.includes('unknown field'))) {
+      if (Object.prototype.hasOwnProperty.call(retryPayload, 'enable_thinking') && (lower.includes('enable_thinking') || lower.includes('思考') || lower.includes('always think') || lower.includes('cannot disable') || lower.includes('extra_forbidden') || lower.includes('unrecognized') || lower.includes('unknown field'))) {
         delete retryPayload.enable_thinking;
         patched = true;
+      }
+      // 若上游明确提示“始终思考，不支持关闭思考，请使用 low...”，自动平滑降级为 low 档继续发送
+      if (reasoningEffort === 'off' && patched && (lower.includes('始终思考') || lower.includes('不支持关闭思考') || lower.includes('always think')) && lower.includes('low') && protocol === 'openai') {
+        retryPayload.reasoning_effort = 'low';
       }
       if (retryPayload.generationConfig?.thinkingConfig && (lower.includes('thinkingconfig') || lower.includes('thinking_config') || lower.includes('thinkingbudget'))) {
         delete retryPayload.generationConfig.thinkingConfig;

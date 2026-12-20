@@ -2745,7 +2745,11 @@
         var lower = firstRaw.toLowerCase();
         var patched = false;
         var retryBody = JSON.parse(JSON.stringify(bodyObj));
-        var hasThinkingErr = /(?:^|[^a-z0-9_])thinking(?:[^a-z0-9_]|$)/.test(lower);
+        var hasThinkingErr =
+          /(?:^|[^a-z0-9_])thinking(?:[^a-z0-9_]|$)/.test(lower) ||
+          lower.indexOf('思考') !== -1 ||
+          lower.indexOf('always think') !== -1 ||
+          lower.indexOf('cannot disable') !== -1;
         if (retryBody.reasoning_effort && lower.indexOf('reasoning_effort') !== -1) {
           delete retryBody.reasoning_effort;
           patched = true;
@@ -2754,9 +2758,12 @@
           delete retryBody.thinking;
           patched = true;
         }
-        if (Object.prototype.hasOwnProperty.call(retryBody, 'enable_thinking') && (lower.indexOf('enable_thinking') !== -1 || lower.indexOf('extra_forbidden') !== -1 || lower.indexOf('unrecognized') !== -1 || lower.indexOf('unknown field') !== -1)) {
+        if (Object.prototype.hasOwnProperty.call(retryBody, 'enable_thinking') && (lower.indexOf('enable_thinking') !== -1 || lower.indexOf('思考') !== -1 || lower.indexOf('always think') !== -1 || lower.indexOf('cannot disable') !== -1 || lower.indexOf('extra_forbidden') !== -1 || lower.indexOf('unrecognized') !== -1 || lower.indexOf('unknown field') !== -1)) {
           delete retryBody.enable_thinking;
           patched = true;
+        }
+        if (reasoningEffort === 'off' && patched && (lower.indexOf('始终思考') !== -1 || lower.indexOf('不支持关闭思考') !== -1 || lower.indexOf('always think') !== -1) && lower.indexOf('low') !== -1 && protocol === 'openai') {
+          retryBody.reasoning_effort = 'low';
         }
         if (retryBody.generationConfig && retryBody.generationConfig.thinkingConfig && (lower.indexOf('thinkingconfig') !== -1 || lower.indexOf('thinking_config') !== -1 || lower.indexOf('thinkingbudget') !== -1)) {
           delete retryBody.generationConfig.thinkingConfig;
