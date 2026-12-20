@@ -2426,6 +2426,11 @@ select option {
   box-shadow: 0 0 8px var(--err);
 }
 
+.toast.warn::before {
+  background: var(--warn);
+  box-shadow: 0 0 8px var(--warn);
+}
+
 .toast.leaving {
   opacity: 0;
   transform: translateX(16px);
@@ -4639,6 +4644,10 @@ select {
   border-left-color: var(--err);
 }
 
+.toast.warn {
+  border-left-color: var(--warn);
+}
+
 /* 8. 复制按钮触感微脉冲 */
 .copy-pulse {
   animation: copy-pop 0.36s var(--ease);
@@ -5397,4 +5406,178 @@ select {
 .lan-rollback-actions .btn-danger {
   flex: 1;
   justify-content: center;
+}
+
+.lan-tls-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  background: var(--ok-soft);
+  border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent);
+  color: var(--ok);
+  white-space: nowrap;
+}
+
+.lan-tls-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.lan-tls-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lan-tls-toggle-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.lan-tls-toggle-hint {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.lan-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.lan-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.lan-switch-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-strong);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.lan-switch-slider::before {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 2px;
+  top: 2px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.lan-switch input:checked + .lan-switch-slider {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+}
+
+.lan-switch input:checked + .lan-switch-slider::before {
+  transform: translateX(16px);
+  background: var(--ok);
+}
+
+.lan-switch input:disabled + .lan-switch-slider {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lan-fail-telemetry {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  color: var(--warn);
+  font-size: 10.5px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lan-fail-telemetry.is-critical {
+  background: var(--err-soft);
+  border-color: color-mix(in srgb, var(--err) 40%, transparent);
+  color: var(--err);
+}
+
+.lan-cert-card {
+  padding: 10px 11px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--ok-soft) 55%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--border));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lan-cert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lan-cert-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.lan-cert-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.lan-tls-pill {
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent);
+  color: var(--ok);
+}
+
+.lan-cert-fp {
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-2);
+  word-break: break-all;
+  user-select: all;
 }

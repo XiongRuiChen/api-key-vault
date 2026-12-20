@@ -2978,6 +2978,10 @@
   // ---------------- 局域网密传 (LAN Drop) 控制台 ----------------
   let lanDropState = {
     running: false,
+    mhf: 'scrypt',
+    mhfParams: null,
+    tlsEnabled: false,
+    certFingerprint: null,
     port: null,
     ip: null,
     bindIp: null,
@@ -2988,6 +2992,9 @@
     urlWithPin: null,
     devices: [],
     pendingSync: null,
+    pinAutoRotatedCount: 0,
+    globalFailCount: 0,
+    globalFailThreshold: 12,
   };
   let lanDropIframeKey = '';
   let lanDropLastQrUrl = '';
@@ -2996,6 +3003,10 @@
   let lanDropPollTimer = null;
   let lanSyncBusy = false;
   let lanRebindBusy = false;
+  let lanTlsBusy = false;
+  let lanDesiredTls = false;
+  let lanForceEmbedTls = false;
+  let lastKnownAutoRotateCount = null;
   let lanRollbackBusy = false;
   let lanSyncHistory = [];
   let lanActiveRollbackId = '';
@@ -3207,19 +3218,91 @@
     const prevSelectedIp = $('lan-ip-select')?.value || '';
     lanDropState = data || { running: false };
     const running = Boolean(lanDropState.running);
+    const tlsActive = running && Boolean(lanDropState.tlsEnabled) && Boolean(lanDropState.certFingerprint);
+    const mhfName = String(lanDropState.mhf || 'scrypt');
     const dot = $('lan-drop-dot');
     const badge = $('lan-status-badge');
+    const protoBadge = $('lan-proto-badge');
+    const tlsBadge = $('lan-tls-badge');
+    const tlsToggle = $('lan-tls-toggle');
+    const certCard = $('lan-cert-card');
+    const certFpEl = $('lan-cert-fp');
+    const failTelemetryEl = $('lan-fail-telemetry');
     const bindBadge = $('lan-bind-badge');
     const toggleBtn = $('btn-lan-toggle');
     const runCtrl = $('lan-running-controls');
     const idleBox = $('lan-idle-placeholder');
+    const tlsEmbedNotice = $('lan-tls-embed-notice');
+    const tlsEmbedFp = $('lan-tls-embed-fp');
     const iframe = $('lan-drop-iframe');
     const sel = $('lan-ip-select');
 
     dot?.classList.toggle('hidden', !running);
     if (badge) {
-      badge.textContent = running ? `运行中 · 端口 ${lanDropState.port}` : '未开启';
+      const schemeTag = tlsActive ? 'HTTPS' : '端口';
+      badge.textContent = running ? `运行中 · ${schemeTag} ${lanDropState.port}` : '未开启';
       badge.classList.toggle('is-live', running);
+    }
+
+    if (protoBadge) {
+      protoBadge.textContent = `SPAKE2 · ${mhfName}`;
+      const mp = lanDropState.mhfParams;
+      const paramDesc = mhfName === 'scrypt' && mp
+        ? `N=${mp.N ?? 16384}, r=${mp.r ?? 8}, p=${mp.p ?? 1}`
+        : (mp && mp.iterations ? `iterations=${mp.iterations}` : '');
+      protoBadge.title = `RFC 9382 SPAKE2 (P-256) · ${mhfName}${paramDesc ? ` (${paramDesc})` : ''} · 防重放`;
+    }
+
+    if (tlsBadge) {
+      tlsBadge.classList.toggle('hidden', !tlsActive);
+    }
+
+    // 运行中与服务端实际 TLS 状态同步；停止时保留用户预选的开关状态
+    if (running) {
+      lanDesiredTls = Boolean(lanDropState.tlsEnabled);
+    }
+    if (tlsToggle && !lanTlsBusy) {
+      tlsToggle.checked = Boolean(lanDesiredTls);
+    }
+
+    if (certCard && certFpEl) {
+      certCard.classList.toggle('hidden', !tlsActive);
+      certFpEl.textContent = tlsActive ? String(lanDropState.certFingerprint) : '-';
+    }
+
+    // 跨 IP 暴力猜解遥测与自动轮换检测
+    const globalFailCount = Number(lanDropState.globalFailCount || 0);
+    const globalFailThreshold = Number(lanDropState.globalFailThreshold || 12);
+    const autoRotateCount = Number(lanDropState.pinAutoRotatedCount || 0);
+    if (running) {
+      if (lastKnownAutoRotateCount !== null && autoRotateCount > lastKnownAutoRotateCount) {
+        showToast('检测到跨 IP 连续配对失败，已自动轮换配对 PIN 与会话盐', 'warn');
+        lanDropLastQrUrl = '';
+      }
+      lastKnownAutoRotateCount = autoRotateCount;
+    } else {
+      lastKnownAutoRotateCount = null;
+    }
+
+    if (failTelemetryEl) {
+      if (running && (globalFailCount > 0 || autoRotateCount > 0)) {
+        const parts = [];
+        if (globalFailCount > 0) {
+          parts.push(`跨 IP 配对失败: ${globalFailCount}/${globalFailThreshold}`);
+        }
+        if (autoRotateCount > 0) {
+          parts.push(`已自动轮换 PIN ${autoRotateCount} 次`);
+        }
+        failTelemetryEl.textContent = parts.join(' · ');
+        failTelemetryEl.classList.toggle(
+          'is-critical',
+          globalFailCount >= Math.max(1, globalFailThreshold - 3) || (globalFailCount === 0 && autoRotateCount > 0)
+        );
+        failTelemetryEl.classList.remove('hidden');
+      } else {
+        failTelemetryEl.textContent = '';
+        failTelemetryEl.classList.add('hidden');
+      }
     }
 
     const activeBindIp = lanDropState.bindIp || lanDropState.ip || '';
@@ -3239,7 +3322,12 @@
     }
     runCtrl?.classList.toggle('hidden', !running);
     idleBox?.classList.toggle('hidden', running);
-    iframe?.classList.toggle('hidden', !running);
+    const showTlsNotice = running && tlsActive && !lanForceEmbedTls;
+    tlsEmbedNotice?.classList.toggle('hidden', !showTlsNotice);
+    if (tlsEmbedFp && showTlsNotice) {
+      tlsEmbedFp.textContent = `SHA-256: ${lanDropState.certFingerprint}`;
+    }
+    iframe?.classList.toggle('hidden', !running || showTlsNotice);
 
     // 无论运行与否均填充可用单网卡列表，支持启动前预选与运行中热重绑
     if (sel && Array.isArray(lanDropState.ips)) {
@@ -3269,22 +3357,29 @@
       renderLanDevices(lanDropState.devices || []);
 
       const lanHost = activeBindIp || '127.0.0.1';
-      const nextIframeKey = `${lanHost}:${lanDropState.port}:${lanDropState.pin}`;
-      if (iframe && nextIframeKey !== lanDropIframeKey) {
+      const scheme = lanDropState.tlsEnabled ? 'https' : 'http';
+      const fpHash = tlsActive ? `&fp=${encodeURIComponent(lanDropState.certFingerprint)}` : '';
+      const nextIframeKey = `${scheme}:${lanHost}:${lanDropState.port}:${lanDropState.pin}:${lanDropState.certFingerprint || ''}`;
+      if (iframe && !showTlsNotice && nextIframeKey !== lanDropIframeKey) {
         lanDropIframeKey = nextIframeKey;
         const theme = document.documentElement.getAttribute('data-theme') || 'obsidian';
-        iframe.src = `http://${lanHost}:${lanDropState.port}/?embed=1&theme=${encodeURIComponent(theme)}#pin=${encodeURIComponent(lanDropState.pin || '')}`;
+        iframe.src = `${scheme}://${lanHost}:${lanDropState.port}/?embed=1&theme=${encodeURIComponent(theme)}#pin=${encodeURIComponent(lanDropState.pin || '')}${fpHash}`;
+      } else if (iframe && showTlsNotice && lanDropIframeKey) {
+        lanDropIframeKey = '';
+        iframe.src = 'about:blank';
       }
       if (isLanDropModalOpen()) {
         startLanDropPolling();
       }
     } else {
       lanDropIframeKey = '';
+      lanForceEmbedTls = false;
       lanDropLastQrUrl = '';
       lanDropLastDevicesKey = '';
       stopLanDropPolling();
       renderLanSyncCard();
       renderLanDevices([], true);
+      tlsEmbedNotice?.classList.add('hidden');
       if (iframe) iframe.src = 'about:blank';
     }
   }
@@ -3337,11 +3432,11 @@
     if (rejectBtn) rejectBtn.disabled = true;
 
     try {
-      if (!window.LanCrypto || typeof window.LanCrypto.decryptPayload !== 'function') {
+      if (!window.LanCrypto || typeof window.LanCrypto.decryptWithRawKey !== 'function') {
         throw new Error('端到端加密模块未加载，请刷新页面重试');
       }
-      if (!lanDropState.pin || !lanDropState.sessionSalt) {
-        throw new Error('当前密传会话缺少配对码或盐值，请重新开启');
+      if (!lanDropState.roomKeyHex && (!lanDropState.pin || !lanDropState.sessionSalt)) {
+        throw new Error('当前密传会话缺少加密密钥，请重新开启');
       }
 
       // 1. 拉取待审批密文信封
@@ -3351,12 +3446,11 @@
         throw new Error('同步请求已过期或不存在');
       }
 
-      // 2. 在浏览器本地使用 PIN 与 sessionSalt 解密手机端密文
-      const remotePayload = await window.LanCrypto.decryptPayload(
-        pending.envelope,
-        lanDropState.pin,
-        lanDropState.sessionSalt
-      );
+      // 2. 在浏览器本地优先使用 v2 256-bit roomKey 解密手机端密文（兼容 v1 信封回退）
+      const isLegacyV1Envelope = Number(pending.envelope?.v) === 1;
+      const remotePayload = isLegacyV1Envelope && typeof window.LanCrypto.decryptPayload === 'function'
+        ? await window.LanCrypto.decryptPayload(pending.envelope, lanDropState.pin, lanDropState.sessionSalt)
+        : window.LanCrypto.decryptWithRawKey(lanDropState.roomKeyHex, pending.envelope);
       const remoteEntries = Array.isArray(remotePayload?.entries) ? remotePayload.entries : [];
       const remoteGroups = Array.isArray(remotePayload?.groups) ? remotePayload.groups : [];
       const remoteDeletedIds = remotePayload?.deletedIds && typeof remotePayload.deletedIds === 'object'
@@ -3374,18 +3468,16 @@
         },
       });
 
-      // 4. 在浏览器本地加密合并后的完整快照，回传给手机端
+      // 4. 在浏览器本地使用 v2 roomKey 加密合并后的完整快照，回传给手机端
       const snapSource = applyRes?.snapshot || {};
       const mergedSnapshot = {
         entries: Array.isArray(snapSource.entries) ? snapSource.entries : (Array.isArray(applyRes?.entries) ? applyRes.entries : []),
         groups: Array.isArray(snapSource.groups) ? snapSource.groups : (Array.isArray(applyRes?.groups) ? applyRes.groups : state.groups),
         syncedAt: Date.now(),
       };
-      const mergedEnvelope = await window.LanCrypto.encryptPayload(
-        mergedSnapshot,
-        lanDropState.pin,
-        lanDropState.sessionSalt
-      );
+      const mergedEnvelope = isLegacyV1Envelope && typeof window.LanCrypto.encryptPayload === 'function'
+        ? await window.LanCrypto.encryptPayload(mergedSnapshot, lanDropState.pin, lanDropState.sessionSalt)
+        : window.LanCrypto.encryptWithRawKey(lanDropState.roomKeyHex, mergedSnapshot);
 
       // 5. 发布加密后的合并结果供手机端拉取
       await api('/api/lan-drop/sync/publish', {
@@ -3448,10 +3540,10 @@
   // 桌面端主动加密推送保险库快照至手机端
   $('btn-lan-sync-push')?.addEventListener('click', async () => {
     const btn = $('btn-lan-sync-push');
-    if (!lanDropState.running || !lanDropState.pin || !lanDropState.sessionSalt) {
+    if (!lanDropState.running || !lanDropState.roomKeyHex) {
       return showToast('请先开启局域网密传服务', 'err');
     }
-    if (!window.LanCrypto || typeof window.LanCrypto.encryptPayload !== 'function') {
+    if (!window.LanCrypto || typeof window.LanCrypto.encryptWithRawKey !== 'function') {
       return showToast('端到端加密模块未加载，请刷新页面重试', 'err');
     }
     const origText = btn?.textContent || '向手机推送加密同步快照';
@@ -3466,11 +3558,7 @@
         groups: state.groups || [],
         syncedAt: Date.now(),
       };
-      const envelope = await window.LanCrypto.encryptPayload(
-        snapshot,
-        lanDropState.pin,
-        lanDropState.sessionSalt
-      );
+      const envelope = window.LanCrypto.encryptWithRawKey(lanDropState.roomKeyHex, snapshot);
       await api('/api/lan-drop/sync/push', {
         method: 'POST',
         body: { envelope, entryCount: snapshot.entries.length },
@@ -3526,18 +3614,72 @@
         showToast('已停止局域网密传并清零全部内存密文');
       } else {
         const selectedIp = String($('lan-ip-select')?.value || lanDropState.ip || '').trim();
+        const startPayload = { tls: Boolean(lanDesiredTls) };
+        if (selectedIp) startPayload.ip = selectedIp;
         const res = await api('/api/lan-drop/start', {
           method: 'POST',
-          body: selectedIp ? { ip: selectedIp } : {},
+          body: startPayload,
         });
+        lastKnownAutoRotateCount = Number(res?.pinAutoRotatedCount || 0);
         renderLanDropUi(res);
-        showToast(`局域网密传已开启（单网卡 ${res.bindIp || res.ip || ''} · 配对码 ${res.pin}）`);
+        const tlsNote = res.tlsEnabled ? ' · HTTPS 自签 TLS' : '';
+        showToast(`局域网密传已开启（单网卡 ${res.bindIp || res.ip || ''}${tlsNote} · 配对码 ${res.pin}）`);
       }
     } catch (err) {
       showToast(err.message || '操作失败', 'err');
     } finally {
       btn.disabled = false;
     }
+  });
+
+  $('lan-tls-toggle')?.addEventListener('change', async (e) => {
+    const checkbox = e.target;
+    const nextTls = Boolean(checkbox.checked);
+    if (!lanDropState.running) {
+      lanDesiredTls = nextTls;
+      return;
+    }
+    if (lanTlsBusy) {
+      checkbox.checked = Boolean(lanDropState.tlsEnabled);
+      return;
+    }
+    lanTlsBusy = true;
+    checkbox.disabled = true;
+    try {
+      const res = await api('/api/lan-drop/tls', {
+        method: 'POST',
+        body: { enabled: nextTls },
+      });
+      lanDesiredTls = Boolean(res.tlsEnabled);
+      lanDropLastQrUrl = '';
+      renderLanDropUi(res);
+      showToast(res.tlsEnabled ? '已启用本地自签 HTTPS（TLS），请核对 SHA-256 证书指纹' : '已切换回局域网 HTTP 模式');
+    } catch (err) {
+      checkbox.checked = Boolean(lanDropState.tlsEnabled);
+      lanDesiredTls = Boolean(lanDropState.tlsEnabled);
+      showToast(err.message || '切换 HTTPS（TLS）模式失败', 'err');
+    } finally {
+      lanTlsBusy = false;
+      checkbox.disabled = false;
+    }
+  });
+
+  $('btn-lan-copy-fp')?.addEventListener('click', async () => {
+    const fp = String(lanDropState.certFingerprint || '').trim();
+    if (!fp) return;
+    await copyText(fp, 'SHA-256 证书指纹');
+  });
+
+  $('btn-lan-open-https')?.addEventListener('click', () => {
+    const targetUrl = lanDropState.urlWithPin || lanDropState.url;
+    if (!targetUrl) return;
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  });
+
+  $('btn-lan-force-embed')?.addEventListener('click', () => {
+    lanForceEmbedTls = true;
+    lanDropIframeKey = '';
+    renderLanDropUi(lanDropState);
   });
 
   $('lan-ip-select')?.addEventListener('change', async (e) => {
@@ -3554,7 +3696,10 @@
     sel.disabled = true;
     refreshSelect(sel);
     try {
-      const res = await api('/api/lan-drop/rebind', { method: 'POST', body: { ip: newIp } });
+      const res = await api('/api/lan-drop/rebind', {
+        method: 'POST',
+        body: { ip: newIp, tls: Boolean(lanDesiredTls) },
+      });
       renderLanDropUi(res);
       showToast(`已重绑至单网卡 ${res.bindIp || newIp}`);
     } catch (err) {
@@ -3746,7 +3891,9 @@
     const lanHost = lanDropState.bindIp || lanDropState.ip || '127.0.0.1';
     const allowedOrigins = new Set([
       `http://${lanHost}:${lanDropState.port}`,
+      `https://${lanHost}:${lanDropState.port}`,
       `http://127.0.0.1:${lanDropState.port}`,
+      `https://127.0.0.1:${lanDropState.port}`,
     ]);
     if (!lanDropState.running || !allowedOrigins.has(event.origin)) return;
     closeModal('lan-drop-modal');

@@ -123,14 +123,28 @@
     </header>
 
     <!-- 协议与代码分发安全边界提示 -->
-    <section class="security-notice glass-bar" aria-label="安全协议与信任边界说明">
+    <section id="security-notice" class="security-notice glass-bar" aria-label="安全协议与信任边界说明">
       <div class="security-notice-head">
-        <span class="security-protocol-badge mono">
+        <span id="security-mhf-badge" class="security-protocol-badge mono">
           <svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>
-          <span>SPAKE2 (P-256) · HMAC 防重放 · 256-bit 房间密钥 · SRI 校验</span>
+          <span id="security-mhf-text">RFC 9382 SPAKE2 · scrypt</span>
+        </span>
+        <span class="security-protocol-badge is-subtle mono">
+          <span>HMAC 防重放 · 256-bit 房间密钥 · SRI 校验</span>
+        </span>
+        <span id="security-tls-badge" class="security-tls-badge mono hidden">
+          <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
+          <span>本地自签 HTTPS 已启用</span>
         </span>
       </div>
-      <p class="security-boundary-note">浏览器端脚本通过局域网 HTTP 加载（可防被动监听；传输高敏主密钥建议优先使用内置离线资源的 Android 原生客户端）。</p>
+      <p id="security-boundary-note" class="security-boundary-note">浏览器端脚本通过局域网 HTTP 加载（可防被动监听；传输高敏主密钥建议优先使用内置离线资源的 Android 原生客户端）。</p>
+      <div id="security-fp-box" class="security-fp-box hidden" role="status">
+        <div class="security-fp-head">
+          <span class="security-fp-title">SHA-256 证书指纹</span>
+          <span id="security-fp-status" class="security-fp-status hidden"></span>
+        </div>
+        <div id="security-fp-value" class="security-fp-value mono">-</div>
+      </div>
     </section>
 
     <!-- 视图 1：PIN 配对解锁界面 -->
@@ -180,7 +194,7 @@
 
           <button type="submit" id="btn-unlock" class="btn btn-primary btn-block">
             <svg class="ic" aria-hidden="true"><use href="#i-unlock"/></svg>
-            <span>验证并建立加密连接</span>
+            <span id="btn-unlock-label">验证并建立加密连接</span>
           </button>
         </form>
 
@@ -213,6 +227,12 @@
       <!-- 服务停止横幅 -->
       <div id="shutdown-banner" class="shutdown-banner hidden" role="alert">
         <span>主机端已关闭局域网快传服务，当前通道已停止接收与发送新消息。</span>
+      </div>
+
+      <!-- 桌面端自动轮换 PIN 告警横幅 -->
+      <div id="pin-rotated-banner" class="pin-rotated-banner hidden" role="alert">
+        <span id="pin-rotated-banner-text">桌面端检测到跨 IP 连续配对失败，已自动轮换 6 位配对码与会话盐，请重新扫码或输入新配对码。</span>
+        <button type="button" id="btn-repair-rotated" class="btn btn-secondary btn-xs">重新配对</button>
       </div>
 
       <!-- 主双栏/单栏响应式内容区 -->

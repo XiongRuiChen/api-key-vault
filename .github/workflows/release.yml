@@ -31,7 +31,7 @@ jobs:
       - name: Run syntax check and automated tests
         shell: pwsh
         run: |
-          foreach ($f in (Get-ChildItem src\*.mjs)) {
+          foreach ($f in (Get-ChildItem src -Filter '*.mjs' -Recurse)) {
             node --check $f.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

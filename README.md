@@ -22,14 +22,14 @@
 
 **API Key Vault** 是我基米奈从零手搓的**本地加密中转站管理工作台**：**后端 0 个 npm 第三方依赖**，全部数据使用主密码加密后锁在你自己的电脑里，还自带超精致的四套磨砂玻璃皮肤、Windows 11 原生沉浸标题栏桌面客户端、原生 Android 客户端、三协议真实对话探针和余额查询！咻咻咻——装上它，所有中转站瞬间整整齐齐！
 
-### 安全模型与适用边界（v0.1.6）
+### 安全模型与适用边界（v0.1.7）
 
 | 维度 | 当前实现 | 说明与边界 |
 | :--- | :--- | :--- |
 | **静态加密存储** | 原生 `scrypt`（Node OpenSSL / BouncyCastle `N=65536, r=8, p=1`）+ `AES-256-GCM` + `AAD v2` | 磁盘不落明文；已解锁状态下内存驻留明文，无法防御已被提权入侵本机的恶意程序内存转储 |
-| **局域网跨端同步** | RFC 9382 **SPAKE2 (P-256)** 配对 + 256-bit 随机 `roomKey` + 每请求 `HMAC-SHA256` & Nonce 防重放 + 单网卡 IP 绑定（详见 [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)） | 默认关闭、纯内存中转、可单设备吊销；浏览器端脚本经 HTTP 加载（含 SHA-384 SRI 与严格 CSP），高敏密钥优先推荐使用内置离线资源的 Android 客户端 |
+| **局域网跨端同步** | RFC 9382 **SPAKE2 (P-256)**（默认 RFC 7914 `scrypt(N=16384, r=8, p=1)` PIN MHF，保留 `pbkdf2-sha256` 兼容回退）+ 256-bit 随机 `roomKey` + 每请求 `HMAC-SHA256` & Nonce 防重放 + 单 IP 5 次/15 分钟封禁与跨 IP 全局 12 次自动轮换 PIN + 单网卡 IP 绑定 + 可选本地 ECDSA P-256 自签名 HTTPS 与二维码 `#pin=...&fp=...` 指纹核验（Android 端 OkHttp 恒定时间叶子证书 SHA-256 固定且禁用重定向，详见 [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)） | 默认关闭、纯内存中转、可单设备吊销；浏览器端在明文 HTTP 下受 SHA-384 SRI 与严格 CSP 保护，开启自签名 HTTPS 时需人工核对证书指纹；高敏密钥与全库同步优先推荐使用内置离线资源且支持证书指纹固定的 Android 客户端 |
 | **Android 生物识别** | 优先使用硬件强认证 `AndroidKeyStore`，不支持的设备弹窗明示并需用户显式确认后才允许降级 | 明确区分硬件强认证与软件降级边界，绝不静默降级 |
-| **AI 文件沙箱** | 路径越界/符号链接竞态检查 + 敏感凭据黑名单 + 写删人工 Diff 审批 + `.akv-backups` 自动备份回滚 | 仅限指定工作区目录，非操作系统级虚拟化容器 |
+| **AI 文件沙箱** | 路径越界/符号链接逐段校验 + `O_NOFOLLOW` / `dev+ino` 读写删 TOCTOU 防护 + 扩展敏感凭据黑名单（`.env*`、私钥/证书、`.kube/config`、`.docker/config.json`、`database*`、`application-prod.*`、`.npmrc`/`.netrc`/`.pypirc` 等）+ 写删人工 Diff 审批 + `.akv-backups` 自动备份回滚与保留目录隔离 | 仅限指定工作区目录，非操作系统级虚拟化容器 |
 
 ---
 
@@ -101,8 +101,8 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版 / Android 客户端（推荐 · 开箱即用）
-1. **Windows 桌面版**：前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.6-win-x64.zip` 并解压到任意目录，双击 **`APIKeyVault.exe`** 启动即可。
-2. **Android 移动版**：在同一 Release 页面下载 `APIKeyVault-v0.1.6-android.apk` 安装到手机，支持固定正式签名覆盖更新、指纹/面容解锁、SPAKE2 (P-256) 局域网双向加密同步与离线 AES-256-GCM 保险库（与桌面 `vault.enc.json` 100% 互通）。
+1. **Windows 桌面版**：前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.7-win-x64.zip` 并解压到任意目录，双击 **`APIKeyVault.exe`** 启动即可。
+2. **Android 移动版**：在同一 Release 页面下载 `APIKeyVault-v0.1.7-android.apk` 安装到手机，支持固定正式签名覆盖更新、指纹/面容解锁、SPAKE2 (P-256 + `scrypt` MHF) 局域网双向加密同步、私网 HTTPS 证书指纹固定与离线 AES-256-GCM 保险库（与桌面 `vault.enc.json` 100% 互通）。
 3. 右键 Windows 托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
 > 升级提示：升级时请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
 
@@ -121,11 +121,12 @@ npm run build:exe
 ```
 构建脚本会自动生成多尺寸高清图标、拉取官方 `Microsoft.Web.WebView2` 控件到 `desktop/lib/`，并在根目录编译出 **`APIKeyVault.exe`**！
 
-### 运行自动化测试（零依赖 `node:test`）
+### 运行自动化测试（零依赖 `node:test` + Android JUnit）
 ```bash
 npm test
 ```
-内置覆盖加密兼容（含旧版 `N=16384` 自动升级）、文件沙箱越权与符号链接逃逸拦截、以及备份导出/恢复与防爆破限速的自动化回归测试！
+- **Node.js 服务端与协议套件（64 项零依赖 `node:test`）**：覆盖加密兼容（含旧版 `N=16384` 自动升级与 v2 AAD）、RFC 7914 `scrypt` 官方向量 1/2/3 与 Node 原生一致性、RFC 9382 SPAKE2 官方测试向量、LAN Drop v2.1（单网卡绑定、跨 IP 12 次失败自动轮换 PIN、自签名 X.509 v3 HTTPS 与 `setTls`）、三协议流式探针与 400 智能降级、文件沙箱扩展黑名单与 `delete` TOCTOU 竞态防护、服务端认证/防重绑定与同步快照回滚。
+- **Android 原生层 JUnit 套件（18 项，CI 自动运行 `./gradlew testDebugUnitTest`）**：包含 `VaultCryptoTest`（7 项）、`NetworkPolicyTest`（5 项）与 `Spake2VectorTest`（6 项，覆盖 RFC 7914 向量与 `LanCertPinning` 私有局域网 HTTPS 证书指纹固定策略）。
 
 ---
 
@@ -134,23 +135,43 @@ npm test
 ```text
 api-key-vault/
 ├── src/
-│   ├── server.mjs          # 零依赖本地 HTTP 服务、安全防护、SSE 代理与 REST API
-│   ├── crypto.mjs          # scrypt 密钥派生 + AES-256-GCM 加解密
-│   ├── vault.mjs           # 加密保险库管理、多 Key、自定义分组、同站无损合并
-│   ├── probe.mjs           # OpenAI/Anthropic/Gemini 模型拉取、多轮流式探针、余额查询
-│   └── sandbox-fs.mjs      # 受控本地沙箱工作区文件操作（严格路径边界与防穿越）
+│   ├── server.mjs              # 零依赖本地 HTTP 服务入口、安全校验与路由编排
+│   ├── crypto.mjs              # scrypt 密钥派生 + AES-256-GCM 加解密（AAD v2）
+│   ├── vault.mjs               # 加密保险库门面（状态管理、条目 CRUD、分组与限速锁）
+│   ├── vault/
+│   │   ├── backup-store.mjs    # 原子落盘、加密/明文备份与同步回滚快照持久化
+│   │   └── sync-merge.mjs      # 同站无损归并预览/执行与跨端双向同步合并
+│   ├── probe.mjs               # 三协议探针与对话工作台统一调度门面
+│   ├── providers/
+│   │   ├── openai.mjs          # OpenAI 协议适配器与余额/自定义余额查询
+│   │   ├── anthropic.mjs       # Anthropic 协议适配器（含 thinking / tool_use）
+│   │   ├── gemini.mjs          # Gemini 协议适配器（含 thought / functionCall）
+│   │   └── sse.mjs             # SSE 流消费、空闲超时控制、断流检测与工具定义
+│   ├── routes/
+│   │   ├── vault-routes.mjs    # 保险库认证、条目、分组、备份与主题清单路由
+│   │   ├── probe-routes.mjs    # 测速、流式探针、余额查询与本地沙箱路由
+│   │   └── lan-routes.mjs      # LAN Drop 启停、重绑、TLS 切换、设备吊销与同步路由
+│   ├── lan-drop.mjs            # 局域网 SPAKE2 (scrypt MHF) 密传、跨 IP 自动轮换与同步中转
+│   ├── self-signed-cert.mjs    # 零依赖临时 ECDSA P-256 X.509 v3 自签名证书与指纹生成
+│   └── sandbox-fs.mjs          # 受控本地沙箱工作区（扩展凭据黑名单 + O_NOFOLLOW TOCTOU 防护）
 ├── public/
-│   ├── index.html          # 主界面与弹窗模板
-│   ├── styles.css          # 四套建筑感静奢主题与手风琴/卡片样式
-│   ├── app.js              # 前端交互、命令面板、批量测速队列与防误关保护
+│   ├── index.html              # 主界面与弹窗模板
+│   ├── styles.css              # 四套建筑感静奢主题与手风琴/卡片样式
+│   ├── app.js                  # 前端交互、命令面板、批量测速队列与防误关保护
+│   ├── lan-drop.html/.css/.js  # 局域网快传浏览器页面（动态 SHA-384 SRI 与严格 CSP）
+│   ├── lan-crypto.js           # 纯 JS 零依赖 SHA-256 / scrypt / SPAKE2 P-256 / AES-256-GCM
 │   ├── probe.html / .css / .js # 独立 Probe Studio 多轮流式工作台与 HTML/SVG 沙箱
 │   └── app-icon.png / favicon.ico # 专属定制应用图标
 ├── desktop/
-│   ├── Launcher.cs         # Windows 原生 WebView2 桌面宿主（DWM 沉浸标题栏 + 子窗口 + 托盘）
-│   └── build-exe.ps1       # 自动生成 7 档分辨率 ICO + 一键编译 APIKeyVault.exe
-├── docs/screenshots/       # README 实机界面截图
-├── tests/                  # 零依赖 node:test 自动化测试（加密兼容 / 沙箱越权 / 备份恢复）
-├── start.bat               # Windows 快捷启动脚本
+│   ├── Launcher.cs             # Windows 原生 WebView2 桌面宿主（DWM 沉浸标题栏 + 子窗口 + 托盘）
+│   └── build-exe.ps1           # 自动生成 7 档分辨率 ICO + 一键编译 APIKeyVault.exe
+├── mobile-android/             # 原生 Android 客户端（Kotlin + WebView + OkHttp 证书指纹固定 + JUnit）
+├── docs/
+│   ├── LAN_PROTOCOL_v2.md      # LAN Drop v2.1 密码学协议规范与信任边界文档
+│   └── screenshots/            # README 实机界面截图
+├── tests/                      # 64 项零依赖 node:test 自动化测试（10 个测试文件）
+├── CHANGELOG.md                # 版本变更记录
+├── start.bat                   # Windows 快捷启动脚本
 ├── package.json
 └── LICENSE
 ```

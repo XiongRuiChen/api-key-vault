@@ -1,11 +1,18 @@
 import http from 'node:http';
+import https from 'node:https';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import '../public/lan-crypto.js';
+import { generateSelfSignedCert } from './self-signed-cert.mjs';
 
 const LanCrypto = globalThis.LanCrypto;
+
+// SPAKE2 PIN 内存困难函数默认配置（RFC 7914 scrypt，同时保留 legacy pbkdf2-sha256 回退）
+const DEFAULT_SPAKE2_MHF = 'scrypt';
+const DEFAULT_SCRYPT_PARAMS = Object.freeze({ N: 16384, r: 8, p: 1 });
+const LEGACY_PBKDF2_PARAMS = Object.freeze({ iterations: 20000 });
 
 // 常量配置
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB，容纳加密后的 5 MB 附件
@@ -20,8 +27,10 @@ const SSE_KEEPALIVE_MS = 25 * 1000;
 
 // PAKE 配对限流与防重放常量
 const PAIR_RATE_LIMIT_MAX_FAILS = 5;
+const GLOBAL_FAIL_THRESHOLD = 12; // 跨来源 IP 全局 15 分钟滑动窗口失败阈值，达到即自动轮换 PIN 与会话盐
 const PAIR_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 分钟窗口
 const PAIR_RATE_LIMIT_LOCK_MS = 15 * 60 * 1000; // 触发后封禁 15 分钟
+const MAX_AUDIT_EVENTS = 100;
 const PENDING_PAIR_TTL_MS = 30 * 1000; // 握手 pending 最长保留 30 秒
 const MAX_PENDING_PAIRS = 32;
 const REQUEST_TS_TOLERANCE_MS = 60 * 1000; // 请求时间戳允许 ±60 秒偏差
@@ -42,7 +51,7 @@ const STATIC_WHITELIST = new Map([
 ]);
 
 const STRICT_LAN_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*; base-uri 'none'; form-action 'none'";
 
 const LAN_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -279,11 +288,64 @@ function injectSriIntoHtml(html, sriMap) {
 }
 
 /**
- * 创建内存态局域网临时快传管理器
- * @param {{ publicDir: string }} options
+ * Node.js 原生 scrypt 适配器（与纯 JS RFC 7914 scrypt 逐字节一致，兼顾服务端性能）
  */
-export function createLanDropManager({ publicDir }) {
+function nativeScryptFn(passBytes, saltBytes, N, r, p, dkLen) {
+  const maxmem = Math.max(32 * 1024 * 1024, 128 * N * r * 2);
+  const passBuf = Buffer.from(passBytes.buffer, passBytes.byteOffset, passBytes.byteLength);
+  const saltBuf = Buffer.from(saltBytes.buffer, saltBytes.byteOffset, saltBytes.byteLength);
+  return new Uint8Array(crypto.scryptSync(passBuf, saltBuf, dkLen, { N, r, p, maxmem }));
+}
+
+/**
+ * 规范化 SPAKE2 MHF 配置
+ */
+function normalizeMhfConfig(mhf, mhfParams) {
+  const name = mhf ? String(mhf).trim() : DEFAULT_SPAKE2_MHF;
+  if (name === 'pbkdf2-sha256') {
+    const iterations = Number(mhfParams?.iterations) || LEGACY_PBKDF2_PARAMS.iterations;
+    return { mhf: 'pbkdf2-sha256', mhfParams: { iterations } };
+  }
+  if (name === 'scrypt') {
+    const N = Number(mhfParams?.N) || DEFAULT_SCRYPT_PARAMS.N;
+    const r = Number(mhfParams?.r) || DEFAULT_SCRYPT_PARAMS.r;
+    const p = Number(mhfParams?.p) || DEFAULT_SCRYPT_PARAMS.p;
+    return { mhf: 'scrypt', mhfParams: { N, r, p } };
+  }
+  throw httpError(`不支持的 SPAKE2 MHF 算法：${name}`, 400);
+}
+
+/**
+ * 创建内存态局域网临时快传管理器
+ * @param {{ publicDir: string, globalFailThreshold?: number, pairRateLimitMaxFails?: number, resolveClientIp?: (req: any) => string, onAudit?: (event: any) => void, mhf?: string, mhfParams?: object }} options
+ */
+export function createLanDropManager({
+  publicDir,
+  globalFailThreshold,
+  pairRateLimitMaxFails,
+  resolveClientIp,
+  onAudit,
+  mhf: defaultMhfOpt,
+  mhfParams: defaultMhfParamsOpt,
+}) {
   const resolvedPublicDir = path.resolve(publicDir);
+  const effectiveGlobalFailThreshold =
+    Number.isInteger(globalFailThreshold) && globalFailThreshold >= 1
+      ? globalFailThreshold
+      : GLOBAL_FAIL_THRESHOLD;
+  const effectivePairRateLimitMaxFails =
+    Number.isInteger(pairRateLimitMaxFails) && pairRateLimitMaxFails >= 1
+      ? pairRateLimitMaxFails
+      : PAIR_RATE_LIMIT_MAX_FAILS;
+  const clientIpResolver =
+    typeof resolveClientIp === 'function'
+      ? resolveClientIp
+      : (req) => String(req.socket?.remoteAddress || 'unknown');
+  const auditHook = typeof onAudit === 'function' ? onAudit : null;
+
+  const initialMhfCfg = normalizeMhfConfig(defaultMhfOpt, defaultMhfParamsOpt);
+  let activeMhf = initialMhfCfg.mhf;
+  let activeMhfParams = { ...initialMhfCfg.mhfParams };
 
   let lanServer = null;
   let running = false;
@@ -296,6 +358,22 @@ export function createLanDropManager({ publicDir }) {
   let startedAt = null;
   let cleanupTimer = null;
   let sriMap = new Map();
+
+  // 可选本地自签名 HTTPS 状态
+  let tlsEnabled = false;
+  let certFingerprint = null;
+  let activeCert = null;
+
+  // 跨 IP 全局配对失败保护与自动轮换统计
+  let globalPairFails = [];
+  let pinAutoRotatedCount = 0;
+  let lastAutoRotateAt = null;
+  let lastAutoRotateReason = null;
+  const auditEvents = [];
+
+  // 服务端当前会话 SPAKE2 标量 w 缓存（PIN 或会话盐变化时立即擦除）
+  let cachedWKey = null;
+  let cachedWBytes = null;
 
   // 内存暂存消息 Map<id, { meta, envelope }>
   const messages = new Map();
@@ -426,6 +504,97 @@ export function createLanDropManager({ publicDir }) {
         }
       }
     }
+    if (globalPairFails.length > 0) {
+      globalPairFails = globalPairFails.filter((ts) => now - ts < PAIR_RATE_LIMIT_WINDOW_MS);
+    }
+  }
+
+  /**
+   * 擦除服务端缓存的 SPAKE2 标量 w
+   */
+  function clearCachedW() {
+    if (cachedWBytes instanceof Uint8Array) {
+      cachedWBytes.fill(0);
+    }
+    cachedWBytes = null;
+    cachedWKey = null;
+  }
+
+  /**
+   * 派生（并按当前会话参数缓存）服务端 SPAKE2 标量 w（scrypt 走原生 crypto.scryptSync）
+   */
+  function deriveServerSpake2W(mhfName, mhfParamsObj) {
+    const cacheKey = `${pin}|${sessionSalt}|${mhfName}|${JSON.stringify(mhfParamsObj)}`;
+    if (cachedWKey === cacheKey && cachedWBytes instanceof Uint8Array) {
+      return cachedWBytes;
+    }
+    const wBytes = LanCrypto.spake2DeriveW(pin, sessionSalt, {
+      mhf: mhfName,
+      mhfParams: mhfParamsObj,
+      scryptFn: nativeScryptFn,
+    });
+    clearCachedW();
+    cachedWKey = cacheKey;
+    cachedWBytes = wBytes;
+    return wBytes;
+  }
+
+  /**
+   * 记录安全审计事件并触发外部回调（若有）
+   */
+  function recordAuditEvent(event) {
+    const record = { at: Date.now(), ...event };
+    auditEvents.push(record);
+    if (auditEvents.length > MAX_AUDIT_EVENTS) {
+      auditEvents.splice(0, auditEvents.length - MAX_AUDIT_EVENTS);
+    }
+    if (auditHook) {
+      try {
+        auditHook(record);
+      } catch {}
+    }
+    return record;
+  }
+
+  /**
+   * 获取审计事件历史快照
+   */
+  function getAuditEvents() {
+    return auditEvents.map((e) => ({ ...e }));
+  }
+
+  /**
+   * 跨 IP 分布式暴力猜解防护：达到全局阈值时立即自动轮换 PIN 与会话盐
+   */
+  function autoRotatePinOnGlobalThreshold(triggerIp, now) {
+    const previousPin = pin;
+    let nextPin = generatePin();
+    if (nextPin === previousPin) {
+      nextPin = generatePin();
+    }
+    pin = nextPin;
+    sessionSalt = generateSessionSalt();
+    pendingPairs.clear();
+    clearCachedW();
+    globalPairFails = [];
+
+    pinAutoRotatedCount += 1;
+    lastAutoRotateAt = now;
+    lastAutoRotateReason = 'global_pair_fail_threshold';
+
+    recordAuditEvent({
+      type: 'pin_auto_rotated',
+      reason: lastAutoRotateReason,
+      threshold: effectiveGlobalFailThreshold,
+      triggerIp,
+      pinAutoRotatedCount,
+      at: now,
+    });
+    broadcastSse('pin_auto_rotated', {
+      reason: lastAutoRotateReason,
+      at: now,
+      pinAutoRotatedCount,
+    });
   }
 
   /**
@@ -444,7 +613,7 @@ export function createLanDropManager({ publicDir }) {
    * 提取客户端 IP（用于限流与设备记录）
    */
   function getClientIp(req) {
-    return String(req.socket?.remoteAddress || 'unknown');
+    return String(clientIpResolver(req) || 'unknown');
   }
 
   /**
@@ -467,8 +636,8 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 记录一次配对失败并在达到阈值时触发 15 分钟封禁
-   * @returns {boolean} 若触发 429 限流并已发送响应返回 true，否则返回 false
+   * 记录一次配对失败：同时执行单 IP 15 分钟封禁与跨 IP 全局滑动窗口自动轮换 PIN 防护
+   * @returns {boolean} 若触发 429 限流/轮换并已发送响应返回 true，否则返回 false
    */
   function recordPairFailure(clientIp, res) {
     const now = Date.now();
@@ -480,9 +649,36 @@ export function createLanDropManager({ publicDir }) {
     entry.fails = entry.fails.filter((ts) => now - ts < PAIR_RATE_LIMIT_WINDOW_MS);
     entry.fails.push(now);
 
-    if (entry.fails.length >= PAIR_RATE_LIMIT_MAX_FAILS) {
+    let perIpBlocked = false;
+    if (entry.fails.length >= effectivePairRateLimitMaxFails) {
       entry.blockedUntil = now + PAIR_RATE_LIMIT_LOCK_MS;
       entry.fails = [];
+      perIpBlocked = true;
+    }
+
+    // 跨 IP 全局滑动 15 分钟窗口失败计数
+    globalPairFails = globalPairFails.filter((ts) => now - ts < PAIR_RATE_LIMIT_WINDOW_MS);
+    globalPairFails.push(now);
+
+    if (globalPairFails.length >= effectiveGlobalFailThreshold) {
+      autoRotatePinOnGlobalThreshold(clientIp, now);
+      const retryAfter = Math.ceil(PAIR_RATE_LIMIT_LOCK_MS / 1000);
+      sendJson(
+        res,
+        429,
+        {
+          ok: false,
+          error: '检测到跨来源多次配对失败，已自动轮换 6 位配对码与会话盐，请核对新配对码后重试',
+          pinRotated: true,
+          pinAutoRotatedCount,
+          retryAfterSeconds: retryAfter,
+        },
+        { 'Retry-After': String(retryAfter) },
+      );
+      return true;
+    }
+
+    if (perIpBlocked) {
       const retryAfter = Math.ceil(PAIR_RATE_LIMIT_LOCK_MS / 1000);
       sendJson(
         res,
@@ -603,7 +799,7 @@ export function createLanDropManager({ publicDir }) {
     const method = req.method || 'GET';
     let urlObj;
     try {
-      urlObj = new URL(req.url || '/', 'http://localhost');
+      urlObj = new URL(req.url || '/', tlsEnabled ? 'https://localhost' : 'http://localhost');
     } catch {
       return sendJson(res, 400, { ok: false, error: '非法请求路径' });
     }
@@ -630,6 +826,10 @@ export function createLanDropManager({ publicDir }) {
           running,
           protocolVersion: 2,
           authScheme: 'spake2-p256',
+          mhf: activeMhf,
+          mhfParams: { ...activeMhfParams },
+          tlsEnabled,
+          certFingerprint,
           sessionSalt,
           deviceName: os.hostname(),
           maxFileBytes: MAX_FILE_BYTES,
@@ -651,6 +851,22 @@ export function createLanDropManager({ publicDir }) {
           return sendJson(res, 400, { ok: false, error: '缺少客户端 SPAKE2 盲化公钥 pA' });
         }
 
+        // 支持默认 scrypt 与显式请求的 legacy pbkdf2-sha256 回退
+        let reqMhf = activeMhf;
+        let reqMhfParams = activeMhfParams;
+        if (typeof body.mhf === 'string' && body.mhf.trim()) {
+          const requestedMhf = body.mhf.trim();
+          if (requestedMhf === 'pbkdf2-sha256') {
+            reqMhf = 'pbkdf2-sha256';
+            reqMhfParams = { ...LEGACY_PBKDF2_PARAMS };
+          } else if (requestedMhf === 'scrypt') {
+            reqMhf = 'scrypt';
+            reqMhfParams = activeMhf === 'scrypt' ? { ...activeMhfParams } : { ...DEFAULT_SCRYPT_PARAMS };
+          } else {
+            return sendJson(res, 400, { ok: false, error: `不支持的 SPAKE2 MHF 算法：${requestedMhf}` });
+          }
+        }
+
         purgeExpired();
         if (pendingPairs.size >= MAX_PENDING_PAIRS) {
           return sendJson(res, 429, { ok: false, error: '当前配对请求过多，请稍后重试' });
@@ -658,7 +874,8 @@ export function createLanDropManager({ publicDir }) {
 
         let reply;
         try {
-          reply = LanCrypto.spake2ServerReply(pin, sessionSalt, pA);
+          const wBytes = deriveServerSpake2W(reqMhf, reqMhfParams);
+          reply = LanCrypto.spake2ServerReply(pin, sessionSalt, pA, { wBytes });
         } catch {
           if (recordPairFailure(clientIp, res)) return;
           return sendJson(res, 400, { ok: false, error: '无效的 SPAKE2 公钥点 pA' });
@@ -684,6 +901,8 @@ export function createLanDropManager({ publicDir }) {
           pB: reply.pBHex,
           cB: reply.cBHex,
           sessionSalt,
+          mhf: reqMhf,
+          mhfParams: { ...reqMhfParams },
         });
       }
 
@@ -990,12 +1209,24 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 监听指定单网卡 IPv4 地址
+   * 监听指定单网卡 IPv4 地址（支持可选本地自签名 HTTPS 模式）
    */
-  async function listenOnIp(targetIp) {
-    const srv = http.createServer((req, res) => {
-      handleLanRequest(req, res);
-    });
+  async function listenOnIp(targetIp, useTls = false) {
+    let certBundle = null;
+    let srv;
+    if (useTls) {
+      certBundle = generateSelfSignedCert(targetIp);
+      srv = https.createServer(
+        { key: certBundle.keyPem, cert: certBundle.certPem },
+        (req, res) => {
+          handleLanRequest(req, res);
+        },
+      );
+    } else {
+      srv = http.createServer((req, res) => {
+        handleLanRequest(req, res);
+      });
+    }
     srv.requestTimeout = 0;
 
     await new Promise((resolve, reject) => {
@@ -1012,7 +1243,7 @@ export function createLanDropManager({ publicDir }) {
       srv.listen(0, targetIp);
     });
 
-    return srv;
+    return { srv, certBundle };
   }
 
   /**
@@ -1111,6 +1342,10 @@ export function createLanDropManager({ publicDir }) {
         running: false,
         protocolVersion: 2,
         authScheme: 'spake2-p256',
+        mhf: activeMhf,
+        mhfParams: { ...activeMhfParams },
+        tlsEnabled: false,
+        certFingerprint: null,
         port: null,
         ip: selectedIp || ips[0]?.ip || null,
         bindIp: null,
@@ -1125,18 +1360,31 @@ export function createLanDropManager({ publicDir }) {
         connectedClients: 0,
         devices: [],
         pendingSync: null,
+        pinAutoRotatedCount,
+        lastAutoRotateAt,
+        lastAutoRotateReason,
+        globalFailCount: 0,
+        globalFailThreshold: effectiveGlobalFailThreshold,
       };
     }
 
     purgeExpired();
     const activeIp = bindIp || selectedIp || ips[0]?.ip || '127.0.0.1';
-    const url = `http://${activeIp}:${port}`;
-    const urlWithPin = `${url}/#pin=${encodeURIComponent(pin)}`;
+    const scheme = tlsEnabled ? 'https' : 'http';
+    const url = `${scheme}://${activeIp}:${port}`;
+    const urlWithPin =
+      tlsEnabled && certFingerprint
+        ? `${url}/#pin=${encodeURIComponent(pin)}&fp=${encodeURIComponent(certFingerprint)}`
+        : `${url}/#pin=${encodeURIComponent(pin)}`;
 
     return {
       running: true,
       protocolVersion: 2,
       authScheme: 'spake2-p256',
+      mhf: activeMhf,
+      mhfParams: { ...activeMhfParams },
+      tlsEnabled,
+      certFingerprint,
       port,
       ip: activeIp,
       bindIp: activeIp,
@@ -1158,25 +1406,46 @@ export function createLanDropManager({ publicDir }) {
             createdAt: pendingSync.createdAt,
           }
         : null,
+      pinAutoRotatedCount,
+      lastAutoRotateAt,
+      lastAutoRotateReason,
+      globalFailCount: globalPairFails.length,
+      globalFailThreshold: effectiveGlobalFailThreshold,
     };
   }
 
   /**
-   * 启动独立局域网快传 HTTP 服务（严格单网卡绑定）
+   * 启动独立局域网快传 HTTP / 可选 HTTPS 服务（严格单网卡绑定）
    */
-  async function start({ ip, bindIp: explicitBindIp, pin: customPin } = {}) {
+  async function start({
+    ip,
+    bindIp: explicitBindIp,
+    pin: customPin,
+    tls,
+    mhf: startMhf,
+    mhfParams: startMhfParams,
+  } = {}) {
     const requestedIp =
       (typeof explicitBindIp === 'string' && explicitBindIp.trim()) ||
       (typeof ip === 'string' && ip.trim()) ||
       null;
 
     if (running) {
-      if (requestedIp && requestedIp !== bindIp) {
-        return rebind(requestedIp);
+      const targetIp = requestedIp || bindIp;
+      const targetTls = typeof tls === 'boolean' ? tls : tlsEnabled;
+      if (targetIp !== bindIp || targetTls !== tlsEnabled) {
+        return rebind(targetIp, { tls: targetTls });
       }
       return getStatus();
     }
 
+    if (startMhf !== undefined || startMhfParams !== undefined) {
+      const nextMhfCfg = normalizeMhfConfig(startMhf, startMhfParams);
+      activeMhf = nextMhfCfg.mhf;
+      activeMhfParams = { ...nextMhfCfg.mhfParams };
+    }
+
+    const useTls = Boolean(tls);
     const trimmedPin = typeof customPin === 'string' ? customPin.trim() : '';
     const nextPin = trimmedPin.length >= 4 && trimmedPin.length <= 16 ? trimmedPin : generatePin();
     const nextSalt = generateSessionSalt();
@@ -1186,16 +1455,24 @@ export function createLanDropManager({ publicDir }) {
     const targetBindIp = requestedIp || ips[0]?.ip || '127.0.0.1';
 
     sriMap = computeSriMap(resolvedPublicDir);
-    const srv = await listenOnIp(targetBindIp);
+    const { srv, certBundle } = await listenOnIp(targetBindIp, useTls);
 
     const addr = srv.address();
     lanServer = srv;
     port = typeof addr === 'object' && addr ? addr.port : null;
     bindIp = targetBindIp;
     selectedIp = targetBindIp;
+    tlsEnabled = useTls;
+    activeCert = certBundle;
+    certFingerprint = certBundle ? certBundle.fingerprintSha256 : null;
     pin = nextPin;
     sessionSalt = nextSalt;
     roomKeyHex = nextRoomKey;
+    clearCachedW();
+    globalPairFails = [];
+    pinAutoRotatedCount = 0;
+    lastAutoRotateAt = null;
+    lastAutoRotateReason = null;
     running = true;
     startedAt = Date.now();
 
@@ -1208,9 +1485,9 @@ export function createLanDropManager({ publicDir }) {
   }
 
   /**
-   * 重新绑定 HTTP 监听到新的单网卡 IPv4 地址（保留现有消息与会话）
+   * 重新绑定监听到新的单网卡 IPv4 地址和/或切换 TLS 模式（保留现有消息与会话）
    */
-  async function rebind(newIp) {
+  async function rebind(newIp, opts = {}) {
     if (!running) {
       throw httpError('局域网快传服务未启动', 400);
     }
@@ -1218,11 +1495,12 @@ export function createLanDropManager({ publicDir }) {
     if (!targetIp) {
       throw httpError('无效的绑定 IP 地址', 400);
     }
-    if (targetIp === bindIp && lanServer) {
+    const targetTls = typeof opts?.tls === 'boolean' ? opts.tls : tlsEnabled;
+    if (targetIp === bindIp && targetTls === tlsEnabled && lanServer) {
       return getStatus();
     }
 
-    const newSrv = await listenOnIp(targetIp);
+    const { srv: newSrv, certBundle } = await listenOnIp(targetIp, targetTls);
     const oldSrv = lanServer;
     const newAddr = newSrv.address();
 
@@ -1231,9 +1509,22 @@ export function createLanDropManager({ publicDir }) {
     port = typeof newAddr === 'object' && newAddr ? newAddr.port : null;
     bindIp = targetIp;
     selectedIp = targetIp;
+    tlsEnabled = targetTls;
+    activeCert = certBundle;
+    certFingerprint = certBundle ? certBundle.fingerprintSha256 : null;
 
     await closeServerInstance(oldSrv);
     return getStatus();
+  }
+
+  /**
+   * 动态切换本地自签名 HTTPS 模式（在当前 bindIp 上无缝重建监听）
+   */
+  async function setTls(enabled) {
+    if (!running) {
+      throw httpError('局域网快传服务未启动', 400);
+    }
+    return rebind(bindIp, { tls: Boolean(enabled) });
   }
 
   /**
@@ -1247,6 +1538,7 @@ export function createLanDropManager({ publicDir }) {
     disconnectAllSseClients('pin_rotated');
     messages.clear();
     pairRateLimits.clear();
+    globalPairFails = [];
     pendingPairs.clear();
     sessions.clear();
     seenNonces.clear();
@@ -1254,6 +1546,7 @@ export function createLanDropManager({ publicDir }) {
     pendingSync = null;
     desktopPush = null;
     syncResults.clear();
+    clearCachedW();
 
     pin = generatePin();
     sessionSalt = generateSessionSalt();
@@ -1367,6 +1660,7 @@ export function createLanDropManager({ publicDir }) {
     disconnectAllSseClients('stopped');
     messages.clear();
     pairRateLimits.clear();
+    globalPairFails = [];
     pendingPairs.clear();
     sessions.clear();
     seenNonces.clear();
@@ -1374,11 +1668,18 @@ export function createLanDropManager({ publicDir }) {
     pendingSync = null;
     desktopPush = null;
     syncResults.clear();
+    clearCachedW();
 
     pin = null;
     sessionSalt = null;
     roomKeyHex = null;
     bindIp = null;
+    tlsEnabled = false;
+    certFingerprint = null;
+    activeCert = null;
+    pinAutoRotatedCount = 0;
+    lastAutoRotateAt = null;
+    lastAutoRotateReason = null;
     startedAt = null;
     port = null;
     running = false;
@@ -1394,8 +1695,10 @@ export function createLanDropManager({ publicDir }) {
     listLanIps,
     getStatus,
     getServerAddress,
+    getAuditEvents,
     start,
     rebind,
+    setTls,
     rotatePin,
     refreshPin: rotatePin,
     clearMessages,

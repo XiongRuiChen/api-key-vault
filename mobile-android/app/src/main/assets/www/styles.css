@@ -1021,6 +1021,12 @@ textarea:focus {
   color: var(--err);
 }
 
+.badge-pill.is-accent {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+  color: var(--accent-2);
+}
+
 .site-card-body {
   display: none;
   padding: 0 15px 15px;
@@ -1194,11 +1200,48 @@ textarea:focus {
   border-color: rgba(224, 122, 122, 0.25);
 }
 
+.connected-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .connected-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.lan-security-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.lan-fp-preview {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lan-fp-hint {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
 }
 
 .connected-info {

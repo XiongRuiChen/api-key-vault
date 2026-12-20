@@ -164,7 +164,7 @@
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             <polyline points="9 12 11 14 15 10"/>
           </svg>
-          <span>Android 原生离线引擎 · SPAKE2 (P-256) 防重放</span>
+          <span>Android 原生离线引擎 · SPAKE2 (P-256 · scrypt) 防重放</span>
         </div>
 
         <!-- 未配对视图 -->
@@ -187,8 +187,16 @@
 
           <form id="lan-connect-form" autocomplete="off">
             <div class="field">
-              <label for="lan-url-input">桌面端局域网地址（免填 http://）</label>
-              <input id="lan-url-input" type="text" class="mono" placeholder="192.168.1.175:7265" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+              <label for="lan-url-input">桌面端局域网地址（默认 http://，支持 https://）</label>
+              <input id="lan-url-input" type="text" class="mono" placeholder="192.168.1.175:7265 或 https://..." inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+            </div>
+            <div id="lan-fp-field" class="field hidden">
+              <div class="field-label-row">
+                <label for="lan-fp-input">HTTPS 证书 SHA-256 指纹</label>
+                <span id="lan-fp-status-pill" class="badge-pill is-warn">需固定指纹</span>
+              </div>
+              <input id="lan-fp-input" type="text" class="mono" placeholder="扫码自动填入，或粘贴 64 位 SHA-256 指纹" autocapitalize="off" autocorrect="off" spellcheck="false">
+              <div id="lan-fp-hint" class="lan-fp-hint">使用自签名 HTTPS 地址时，请扫描桌面端二维码或粘贴 SHA-256 证书指纹以完成固定校验。</div>
             </div>
             <div class="field">
               <label for="lan-pin-input">6 位动态 PIN 码</label>
@@ -201,15 +209,22 @@
 
         <!-- 已配对视图 -->
         <div id="lan-connected-wrap" class="hidden">
-          <div class="glass-panel section-card connected-bar">
-            <div class="connected-info">
-              <span class="pulse-dot"></span>
-              <div class="connected-text">
-                <div class="connected-title">已加密连接桌面端</div>
-                <div id="lan-connected-url" class="connected-url mono">http://192.168.x.x</div>
+          <div class="glass-panel section-card connected-card">
+            <div class="connected-bar">
+              <div class="connected-info">
+                <span class="pulse-dot"></span>
+                <div class="connected-text">
+                  <div class="connected-title">已加密连接桌面端</div>
+                  <div id="lan-connected-url" class="connected-url mono">http://192.168.x.x</div>
+                </div>
               </div>
+              <button type="button" id="btn-lan-disconnect" class="btn btn-sm btn-ghost">断开</button>
             </div>
-            <button type="button" id="btn-lan-disconnect" class="btn btn-sm btn-ghost">断开</button>
+            <div id="lan-security-badges" class="lan-security-badges" aria-live="polite">
+              <span id="lan-proto-badge" class="badge-pill is-accent">SPAKE2 · scrypt</span>
+              <span id="lan-tls-badge" class="badge-pill is-ok hidden">HTTPS 指纹锁定</span>
+              <span id="lan-fp-preview" class="lan-fp-preview mono hidden"></span>
+            </div>
           </div>
 
           <!-- 双向加密同步卡片 -->

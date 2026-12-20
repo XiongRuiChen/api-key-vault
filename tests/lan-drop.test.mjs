@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -677,5 +678,411 @@ test('LAN v2 双向加密同步：SPAKE2 配对 + roomKey 加密提案 -> 桌面
     await manager.stop();
     vault.lock();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * 辅助：发送支持指定 localAddress / HTTP 或 HTTPS 的 JSON 请求（并返回 TLS peer 证书指纹）
+ */
+function rawRequestJson({ protocol = 'http:', host = '127.0.0.1', port, path: reqPath, method = 'GET', headers = {}, bodyObj, localAddress }) {
+  return new Promise((resolve, reject) => {
+    const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : '';
+    const reqHeaders = { ...headers };
+    if (bodyObj !== undefined) {
+      reqHeaders['Content-Type'] = 'application/json';
+      reqHeaders['Content-Length'] = Buffer.byteLength(bodyStr);
+    }
+    const mod = protocol === 'https:' ? https : http;
+    const reqOpts = {
+      host,
+      port,
+      path: reqPath,
+      method,
+      headers: reqHeaders,
+      agent: false,
+    };
+    if (localAddress) reqOpts.localAddress = localAddress;
+    if (protocol === 'https:') reqOpts.rejectUnauthorized = false;
+
+    const req = mod.request(reqOpts, (res) => {
+      const peerCert = protocol === 'https:' && res.socket?.getPeerCertificate
+        ? res.socket.getPeerCertificate(true)
+        : null;
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
+      res.on('end', () => {
+        let json = null;
+        try {
+          json = JSON.parse(raw);
+        } catch {}
+        resolve({
+          statusCode: res.statusCode,
+          headers: res.headers,
+          json,
+          raw,
+          peerFingerprint: peerCert ? peerCert.fingerprint256 : null,
+        });
+      });
+    });
+    req.on('error', reject);
+    if (bodyObj !== undefined) {
+      req.write(bodyStr);
+    }
+    req.end();
+  });
+}
+
+test('LAN Drop v0.1.7：默认 scrypt MHF 广播与配对、异步客户端初始化及 legacy pbkdf2-sha256 回退互通', async () => {
+  const manager = createLanDropManager({ publicDir: PUBLIC_DIR });
+  try {
+    const status = await manager.start({ bindIp: '127.0.0.1' });
+    assert.equal(status.mhf, 'scrypt');
+    assert.deepEqual(status.mhfParams, { N: 16384, r: 8, p: 1 });
+    assert.equal(status.tlsEnabled, false);
+    assert.equal(status.certFingerprint, null);
+
+    const base = `http://127.0.0.1:${status.port}`;
+
+    // 1. /api/lan/info 正确声明 scrypt MHF 参数
+    const infoRes = await fetch(`${base}/api/lan/info`);
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.equal(info.mhf, 'scrypt');
+    assert.deepEqual(info.mhfParams, { N: 16384, r: 8, p: 1 });
+    assert.equal(info.tlsEnabled, false);
+    assert.equal(info.certFingerprint, null);
+
+    // 2. 使用异步 scrypt SPAKE2 完成配对（服务端原生 crypto.scryptSync <-> 客户端纯 JS scryptAsync）
+    const asyncState = await LanCrypto.spake2ClientInitAsync(status.pin, info.sessionSalt, {
+      mhf: info.mhf,
+      mhfParams: info.mhfParams,
+    });
+    const scryptStartRes = await fetch(`${base}/api/lan/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'ScryptPhone', pA: asyncState.pAHex, mhf: 'scrypt' }),
+    });
+    assert.equal(scryptStartRes.status, 200);
+    const scryptStart = await scryptStartRes.json();
+    assert.equal(scryptStart.mhf, 'scrypt');
+    assert.deepEqual(scryptStart.mhfParams, { N: 16384, r: 8, p: 1 });
+
+    const scryptClientFinish = LanCrypto.spake2ClientFinish(
+      asyncState,
+      scryptStart.sessionSalt,
+      scryptStart.pB,
+      scryptStart.cB,
+    );
+    const scryptFinishRes = await fetch(`${base}/api/lan/pair/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairId: scryptStart.pairId, cA: scryptClientFinish.cAHex }),
+    });
+    assert.equal(scryptFinishRes.status, 200);
+    const scryptFinish = await scryptFinishRes.json();
+    const unwrappedScrypt = LanCrypto.decryptWithRawKey(scryptClientFinish.wrapKeyHex, scryptFinish.wrappedRoomKey);
+    assert.equal(unwrappedScrypt.roomKeyHex, status.roomKeyHex);
+
+    // 3. legacy 客户端显式请求 pbkdf2-sha256 回退配对同样可解包一致的 roomKeyHex
+    const legacyState = LanCrypto.spake2ClientInit(status.pin, info.sessionSalt, { mhf: 'pbkdf2-sha256' });
+    const legacyStartRes = await fetch(`${base}/api/lan/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'LegacyClient', pA: legacyState.pAHex, mhf: 'pbkdf2-sha256' }),
+    });
+    assert.equal(legacyStartRes.status, 200);
+    const legacyStart = await legacyStartRes.json();
+    assert.equal(legacyStart.mhf, 'pbkdf2-sha256');
+    assert.deepEqual(legacyStart.mhfParams, { iterations: 20000 });
+
+    const legacyFinish = LanCrypto.spake2ClientFinish(
+      legacyState,
+      legacyStart.sessionSalt,
+      legacyStart.pB,
+      legacyStart.cB,
+    );
+    const legacyFinishRes = await fetch(`${base}/api/lan/pair/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairId: legacyStart.pairId, cA: legacyFinish.cAHex }),
+    });
+    assert.equal(legacyFinishRes.status, 200);
+    const legacyFinishJson = await legacyFinishRes.json();
+    const unwrappedLegacy = LanCrypto.decryptWithRawKey(legacyFinish.wrapKeyHex, legacyFinishJson.wrappedRoomKey);
+    assert.equal(unwrappedLegacy.roomKeyHex, status.roomKeyHex);
+
+    // 4. 未知 MHF 算法必须被拒绝（HTTP 400）
+    const badMhfRes = await fetch(`${base}/api/lan/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'BadMhf', pA: asyncState.pAHex, mhf: 'argon99' }),
+    });
+    assert.equal(badMhfRes.status, 400);
+  } finally {
+    await manager.stop();
+  }
+});
+
+test('LAN Drop v0.1.7：跨 IP 分布式暴力猜解防护（全局 12 次失败自动轮换 PIN + sessionSalt、清空 pendingPairs 并记录审计事件）', async () => {
+  const capturedAudits = [];
+  const manager = createLanDropManager({
+    publicDir: PUBLIC_DIR,
+    globalFailThreshold: 12,
+    onAudit: (ev) => capturedAudits.push(ev),
+  });
+
+  try {
+    const initial = await manager.start({ bindIp: '127.0.0.1' });
+    assert.equal(initial.pinAutoRotatedCount, 0);
+    assert.equal(initial.lastAutoRotateAt, null);
+    assert.equal(initial.lastAutoRotateReason, null);
+    assert.equal(initial.globalFailCount, 0);
+    assert.equal(initial.globalFailThreshold, 12);
+
+    const oldPin = initial.pin;
+    const oldSalt = initial.sessionSalt;
+
+    // 在第 4 个独立来源 IP 上建立一个尚未完成的合法 pendingPair，用于验证自动轮换时被一并清空
+    const inflightClient = LanCrypto.spake2ClientInit(oldPin, oldSalt);
+    const inflightStart = await rawRequestJson({
+      port: initial.port,
+      path: '/api/lan/pair/start',
+      method: 'POST',
+      localAddress: '127.0.0.4',
+      bodyObj: { deviceName: 'InflightDevice', pA: inflightClient.pAHex },
+    });
+    assert.equal(inflightStart.statusCode, 200);
+    const inflightFinishCalc = LanCrypto.spake2ClientFinish(
+      inflightClient,
+      inflightStart.json.sessionSalt,
+      inflightStart.json.pB,
+      inflightStart.json.cB,
+    );
+
+    // 3 个独立客户端 IP（127.0.0.1 / 127.0.0.2 / 127.0.0.3）各失败 4 次（均未触发单 IP 5 次封禁），合计达到全局 12 次阈值
+    const attackerIps = ['127.0.0.1', '127.0.0.2', '127.0.0.3'];
+    const wrongInit = LanCrypto.spake2ClientInit('000000', oldSalt);
+    let totalFails = 0;
+
+    for (const attackerIp of attackerIps) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        totalFails += 1;
+        const startRes = await rawRequestJson({
+          port: initial.port,
+          path: '/api/lan/pair/start',
+          method: 'POST',
+          localAddress: attackerIp,
+          bodyObj: { deviceName: `Bot-${attackerIp}`, pA: wrongInit.pAHex },
+        });
+        assert.equal(startRes.statusCode, 200, `IP ${attackerIp} 第 ${attempt + 1} 次 start 应成功`);
+
+        const finishRes = await rawRequestJson({
+          port: initial.port,
+          path: '/api/lan/pair/finish',
+          method: 'POST',
+          localAddress: attackerIp,
+          bodyObj: { pairId: startRes.json.pairId, cA: 'ff'.repeat(32) },
+        });
+
+        if (totalFails < 12) {
+          assert.equal(finishRes.statusCode, 401, `全局第 ${totalFails} 次失败应返回 401`);
+          assert.equal(finishRes.json.pinRotated, undefined);
+        } else {
+          // 第 12 次全局失败必须立即触发自动轮换并返回 429 + pinRotated: true
+          assert.equal(finishRes.statusCode, 429);
+          assert.equal(finishRes.json.ok, false);
+          assert.equal(finishRes.json.pinRotated, true);
+          assert.equal(finishRes.json.pinAutoRotatedCount, 1);
+          assert.ok(finishRes.json.error.length > 0);
+        }
+      }
+    }
+
+    // 校验状态中 PIN、sessionSalt 已立即轮换且计数器、时间戳、原因、审计事件均已记录
+    const afterStatus = manager.getStatus();
+    assert.match(afterStatus.pin, /^\d{6}$/);
+    assert.notEqual(afterStatus.pin, oldPin);
+    assert.notEqual(afterStatus.sessionSalt, oldSalt);
+    assert.equal(afterStatus.pinAutoRotatedCount, 1);
+    assert.equal(typeof afterStatus.lastAutoRotateAt, 'number');
+    assert.ok(afterStatus.lastAutoRotateAt > 0);
+    assert.equal(afterStatus.lastAutoRotateReason, 'global_pair_fail_threshold');
+    assert.equal(afterStatus.globalFailCount, 0);
+
+    assert.equal(capturedAudits.length, 1);
+    assert.equal(capturedAudits[0].type, 'pin_auto_rotated');
+    assert.equal(capturedAudits[0].reason, 'global_pair_fail_threshold');
+    assert.equal(capturedAudits[0].threshold, 12);
+    assert.equal(capturedAudits[0].pinAutoRotatedCount, 1);
+    assert.equal(manager.getAuditEvents().length, 1);
+
+    // 之前挂起的 pendingPair 已被清空，提交合法 cA 也必须返回 401
+    const stalePendingRes = await rawRequestJson({
+      port: initial.port,
+      path: '/api/lan/pair/finish',
+      method: 'POST',
+      localAddress: '127.0.0.4',
+      bodyObj: { pairId: inflightStart.json.pairId, cA: inflightFinishCalc.cAHex },
+    });
+    assert.equal(stalePendingRes.statusCode, 401);
+
+    // 使用新 PIN 与新 sessionSalt 从干净 IP 可正常配对成功
+    const freshClient = LanCrypto.spake2ClientInit(afterStatus.pin, afterStatus.sessionSalt);
+    const freshStart = await rawRequestJson({
+      port: initial.port,
+      path: '/api/lan/pair/start',
+      method: 'POST',
+      localAddress: '127.0.0.5',
+      bodyObj: { deviceName: 'LegitAfterRotate', pA: freshClient.pAHex },
+    });
+    assert.equal(freshStart.statusCode, 200);
+    const freshFinishCalc = LanCrypto.spake2ClientFinish(
+      freshClient,
+      freshStart.json.sessionSalt,
+      freshStart.json.pB,
+      freshStart.json.cB,
+    );
+    const freshFinish = await rawRequestJson({
+      port: initial.port,
+      path: '/api/lan/pair/finish',
+      method: 'POST',
+      localAddress: '127.0.0.5',
+      bodyObj: { pairId: freshStart.json.pairId, cA: freshFinishCalc.cAHex },
+    });
+    assert.equal(freshFinish.statusCode, 200);
+    assert.equal(freshFinish.json.ok, true);
+  } finally {
+    await manager.stop();
+  }
+});
+
+test('LAN Drop v0.1.7：可选本地自签名 HTTPS 模式（TLS 配对、加密收发、指纹校验与 setTls 动态切换）', async () => {
+  const manager = createLanDropManager({ publicDir: PUBLIC_DIR });
+  try {
+    // 1. 以 tls: true 启动本地自签名 HTTPS 服务
+    const status = await manager.start({ bindIp: '127.0.0.1', tls: true });
+    assert.equal(status.running, true);
+    assert.equal(status.tlsEnabled, true);
+    assert.match(status.url, /^https:\/\/127\.0\.0\.1:\d+$/);
+    assert.match(status.certFingerprint, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+    assert.equal(
+      status.urlWithPin,
+      `${status.url}/#pin=${encodeURIComponent(status.pin)}&fp=${encodeURIComponent(status.certFingerprint)}`,
+    );
+
+    // 2. 通过真实 HTTPS 连接请求 /api/lan/info 并核对 TLS 证书指纹与返回字段一致
+    const infoRes = await rawRequestJson({
+      protocol: 'https:',
+      port: status.port,
+      path: '/api/lan/info',
+      method: 'GET',
+    });
+    assert.equal(infoRes.statusCode, 200);
+    assert.equal(infoRes.peerFingerprint, status.certFingerprint);
+    assert.equal(infoRes.json.tlsEnabled, true);
+    assert.equal(infoRes.json.certFingerprint, status.certFingerprint);
+    assert.equal(infoRes.json.mhf, 'scrypt');
+    assert.deepEqual(infoRes.json.mhfParams, { N: 16384, r: 8, p: 1 });
+
+    // 3. 在 HTTPS 通道上完成 SPAKE2 配对并解包 256-bit roomKey
+    const clientState = LanCrypto.spake2ClientInit(status.pin, infoRes.json.sessionSalt);
+    const startRes = await rawRequestJson({
+      protocol: 'https:',
+      port: status.port,
+      path: '/api/lan/pair/start',
+      method: 'POST',
+      bodyObj: { deviceName: 'HttpsPhone', pA: clientState.pAHex },
+    });
+    assert.equal(startRes.statusCode, 200);
+
+    const clientFinish = LanCrypto.spake2ClientFinish(
+      clientState,
+      startRes.json.sessionSalt,
+      startRes.json.pB,
+      startRes.json.cB,
+    );
+    const finishRes = await rawRequestJson({
+      protocol: 'https:',
+      port: status.port,
+      path: '/api/lan/pair/finish',
+      method: 'POST',
+      bodyObj: { pairId: startRes.json.pairId, cA: clientFinish.cAHex },
+    });
+    assert.equal(finishRes.statusCode, 200);
+    const unwrapped = LanCrypto.decryptWithRawKey(clientFinish.wrapKeyHex, finishRes.json.wrappedRoomKey);
+    assert.equal(unwrapped.roomKeyHex, status.roomKeyHex);
+
+    const session = {
+      sessionId: finishRes.json.sessionId,
+      authKeyHex: clientFinish.authKeyHex,
+      roomKeyHex: unwrapped.roomKeyHex,
+    };
+
+    const signedHttpsRequest = (method, reqPath, bodyObj) => {
+      const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : '';
+      const ts = String(Date.now());
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const sig = LanCrypto.signLanRequest(session.authKeyHex, method, reqPath, ts, nonce, bodyStr);
+      return rawRequestJson({
+        protocol: 'https:',
+        port: manager.getStatus().port,
+        path: reqPath,
+        method,
+        headers: {
+          'X-Lan-Session': session.sessionId,
+          'X-Lan-Ts': ts,
+          'X-Lan-Nonce': nonce,
+          'X-Lan-Sig': sig,
+        },
+        bodyObj,
+      });
+    };
+
+    // 4. 在 HTTPS 上投递并消费端到端加密消息
+    const envelope = LanCrypto.encryptWithRawKey(session.roomKeyHex, { text: 'sk-https-e2ee-secret-v017' });
+    const postRes = await signedHttpsRequest('POST', '/api/lan/messages', {
+      envelope,
+      sender: 'HttpsPhone',
+      burnAfterRead: true,
+      ttlSeconds: 300,
+    });
+    assert.equal(postRes.statusCode, 201);
+    assert.equal(postRes.peerFingerprint, status.certFingerprint);
+
+    const consumeRes = await signedHttpsRequest('POST', `/api/lan/messages/${postRes.json.message.id}/consume`);
+    assert.equal(consumeRes.statusCode, 200);
+    const decrypted = LanCrypto.decryptWithRawKey(session.roomKeyHex, consumeRes.json.envelope);
+    assert.equal(decrypted.text, 'sk-https-e2ee-secret-v017');
+
+    // 5. 动态 setTls(false) 切回 HTTP，既有会话保持有效
+    const httpStatus = await manager.setTls(false);
+    assert.equal(httpStatus.tlsEnabled, false);
+    assert.equal(httpStatus.certFingerprint, null);
+    assert.match(httpStatus.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(httpStatus.urlWithPin, `${httpStatus.url}/#pin=${encodeURIComponent(httpStatus.pin)}`);
+
+    const { res: httpListRes } = await signedFetch(httpStatus.url, session, 'GET', '/api/lan/messages');
+    assert.equal(httpListRes.status, 200);
+
+    // 6. 动态 setTls(true) 切回 HTTPS，生成全新自签名证书并可继续握手
+    const tlsAgainStatus = await manager.setTls(true);
+    assert.equal(tlsAgainStatus.tlsEnabled, true);
+    assert.match(tlsAgainStatus.url, /^https:\/\/127\.0\.0\.1:\d+$/);
+    assert.match(tlsAgainStatus.certFingerprint, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+    assert.notEqual(tlsAgainStatus.certFingerprint, status.certFingerprint);
+
+    const infoAgain = await rawRequestJson({
+      protocol: 'https:',
+      port: tlsAgainStatus.port,
+      path: '/api/lan/info',
+      method: 'GET',
+    });
+    assert.equal(infoAgain.statusCode, 200);
+    assert.equal(infoAgain.peerFingerprint, tlsAgainStatus.certFingerprint);
+  } finally {
+    await manager.stop();
   }
 });

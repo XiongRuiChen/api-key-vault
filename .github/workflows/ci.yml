@@ -25,12 +25,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Syntax check src/*.mjs
+      - name: Syntax check src/**/*.mjs
         shell: bash
         run: |
-          for file in src/*.mjs; do
-            node --check "$file"
-          done
+          find src -name '*.mjs' -print0 | xargs -0 -n1 node --check
 
       - name: Run tests
         run: npm test

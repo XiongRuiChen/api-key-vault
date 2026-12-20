@@ -764,7 +764,8 @@
         <div class="modal-title-group">
           <div class="lan-title-row">
             <h2>局域网密传 · LAN Drop</h2>
-            <span class="lan-proto-badge">SPAKE2 (P-256) · 防重放</span>
+            <span id="lan-proto-badge" class="lan-proto-badge" title="RFC 9382 SPAKE2 (P-256) · scrypt · 防重放">SPAKE2 · scrypt</span>
+            <span id="lan-tls-badge" class="lan-tls-badge hidden" title="当前已启用本地自签名 HTTPS（TLS）传输通道">HTTPS · 自签 TLS</span>
           </div>
           <p class="modal-sub">浏览器端 AES-256-GCM 端到端加密 · 单网卡隔离 · 阅后即焚 · 纯内存不落盘</p>
         </div>
@@ -784,6 +785,17 @@
           <div class="lan-field">
             <label for="lan-ip-select">局域网单网卡 IP（运行中切换自动热重绑）</label>
             <select id="lan-ip-select" class="lan-native-select"></select>
+          </div>
+
+          <div class="lan-tls-toggle-row">
+            <div class="lan-tls-toggle-copy">
+              <label class="lan-tls-toggle-label" for="lan-tls-toggle">本地自签 HTTPS（TLS）</label>
+              <span class="lan-tls-toggle-hint">生成临时 ECDSA P-256 证书加密传输，扫码可核验指纹</span>
+            </div>
+            <label class="lan-switch" title="切换本地自签 HTTPS（TLS）模式">
+              <input type="checkbox" id="lan-tls-toggle" />
+              <span class="lan-switch-slider" aria-hidden="true"></span>
+            </label>
           </div>
 
           <div id="lan-running-controls" class="lan-running-controls hidden">
@@ -813,13 +825,25 @@
                 <button type="button" id="btn-lan-rotate" class="btn btn-xs btn-glass" title="刷新配对码并清空现有会话">换一个</button>
               </div>
               <div id="lan-pin-code" class="lan-pin-code mono">------</div>
+              <div id="lan-fail-telemetry" class="lan-fail-telemetry mono hidden" role="status"></div>
+            </div>
+
+            <div id="lan-cert-card" class="lan-cert-card hidden" role="region" aria-label="本地自签 TLS 证书指纹">
+              <div class="lan-cert-head">
+                <div class="lan-cert-title-wrap">
+                  <span class="lan-cert-label">SHA-256 证书指纹</span>
+                  <span class="lan-tls-pill mono">HTTPS · 自签 TLS</span>
+                </div>
+                <button type="button" id="btn-lan-copy-fp" class="btn btn-xs btn-glass" title="复制 SHA-256 证书指纹">复制指纹</button>
+              </div>
+              <div id="lan-cert-fp" class="lan-cert-fp mono" title="在手机或浏览器端核对此 SHA-256 指纹以确认无中间人篡改">-</div>
             </div>
 
             <div class="lan-qr-card">
               <div id="lan-qr-box" class="lan-qr-box" aria-label="手机扫码直连二维码"></div>
               <label class="lan-check-row">
                 <input type="checkbox" id="lan-qr-with-pin" checked />
-                <span>二维码附带 #pin（扫码自动解锁，# 片段不发往服务端）</span>
+                <span>二维码附带 #pin（HTTPS 模式同时附带 #fp 指纹，# 片段不发往服务端）</span>
               </label>
               <div class="lan-url-row">
                 <input type="text" id="lan-url-input" class="mono lan-url-input" readonly />
@@ -874,6 +898,16 @@
             <div class="lan-idle-icon"><svg class="ic"><use href="#i-radio"/></svg></div>
             <h3>手机 / 局域网电脑安全互传 API Key</h3>
             <p>默认完全关闭零端口监听。点击左侧「开启局域网密传」后，用手机扫码即可端到端加密传输 API Key、配置片段、图片或小文件（最大 5 MB）。</p>
+          </div>
+          <div id="lan-tls-embed-notice" class="lan-idle-placeholder hidden" role="region" aria-label="本地自签 HTTPS 独立窗口说明">
+            <div class="lan-idle-icon"><svg class="ic"><use href="#i-radio"/></svg></div>
+            <h3>本地自签 HTTPS（TLS）已就绪</h3>
+            <p>为防止浏览器或 WebView2 拦截未受系统根信任的自签名 iframe，HTTPS 模式下建议使用 Android 扫码自动锁定证书指纹，或在独立浏览器标签中打开并核对 SHA-256 指纹。左侧双向同步审批、推送与设备吊销仍可直接使用。</p>
+            <div id="lan-tls-embed-fp" class="lan-cert-fp mono" style="max-width:440px;margin:8px auto 14px;word-break:break-all;">-</div>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+              <button type="button" id="btn-lan-open-https" class="btn btn-primary">在独立浏览器打开 HTTPS 页面</button>
+              <button type="button" id="btn-lan-force-embed" class="btn btn-glass">仍尝试内嵌加载</button>
+            </div>
           </div>
           <iframe id="lan-drop-iframe" class="lan-drop-iframe hidden" title="局域网密传收发面板"></iframe>
         </section>

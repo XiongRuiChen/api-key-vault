@@ -22,14 +22,14 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 
 **API Key Vault** is a **local-first, encrypted workspace** I built from scratch with **zero npm runtime dependencies**! Every key is encrypted with your master password right on your own machine—wrapped in four gorgeous frosted-glass themes, a native Windows 11 WebView2 desktop client with live theme-synced titlebars, a native Android companion app, multi-protocol live chat probing, and balance checking! *Whoosh~* Everything stays neat, fast, and locked tight!
 
-### Security Model & Scope (v0.1.6)
+### Security Model & Scope (v0.1.7)
 
 | Layer | Implementation | Explicit Boundary |
 | :--- | :--- | :--- |
 | **Encryption at Rest** | Native `scrypt` (Node OpenSSL / BouncyCastle `N=65536, r=8, p=1`) + `AES-256-GCM` + `AAD v2` | Zero plaintext on disk; while unlocked, decrypted entries reside in process memory and cannot defend against an already root/admin-compromised OS dumping live memory |
-| **LAN Cross-Device Sync** | RFC 9382 **SPAKE2 (P-256)** pairing + 256-bit random `roomKey` + per-request `HMAC-SHA256` & nonce anti-replay + single-NIC binding (see [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)) | Off by default, RAM-only relay, per-device session revocation; browser UI loads over LAN HTTP (with SHA-384 SRI & strict CSP), so the offline-bundled Android app is recommended for highest-sensitivity keys |
+| **LAN Cross-Device Sync** | RFC 9382 **SPAKE2 (P-256)** pairing (upgraded to RFC 7914 `scrypt(N=16384, r=8, p=1)` PIN MHF with explicit `pbkdf2-sha256` fallback) + 256-bit random `roomKey` + per-request `HMAC-SHA256` & nonce anti-replay + per-IP 5-fail/15-min lockout & cross-IP 12-fail automatic PIN/salt rotation + single-NIC binding + optional local ECDSA P-256 self-signed HTTPS with QR `#pin=...&fp=...` verification (Android OkHttp constant-time leaf-cert SHA-256 pinning restricted to private LAN hosts with redirects disabled; see [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)) | Off by default, RAM-only relay, per-device session revocation; browser UI over HTTP uses SHA-384 SRI & strict CSP and requires manual fingerprint comparison when self-signed HTTPS is enabled; the offline-bundled Android app with native cert pinning is recommended for highest-sensitivity keys |
 | **Android Biometrics** | Prefers hardware-backed strong `AndroidKeyStore`; unsupported devices explicitly warn and require user confirmation before enabling app-level fallback | Transparent security mode badge; never silently downgrades |
-| **AI File Sandbox** | Path/symlink race checks + credential blacklist + human diff approval for writes/deletes + `.akv-backups` rollback | Directory-level confinement, not OS-level container virtualization |
+| **AI File Sandbox** | Component-wise path/symlink checks + `O_NOFOLLOW` & `dev/ino` TOCTOU defense across read/write/delete + expanded credential denylist (`.env*`, private keys/certs, `.kube/config`, `.docker/config.json`, `database*`, `application-prod.*`, `.npmrc`/`.netrc`/`.pypirc`, etc.) + human diff approval for writes/deletes + isolated `.akv-backups` rollback | Directory-level confinement, not OS-level container virtualization |
 
 ---
 
@@ -101,8 +101,8 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 - Windows native desktop `.exe`: Windows 10/11 (uses built-in WebView2 Runtime; `.NET Framework 4.x` `csc.exe` is only needed if building from source)
 
 ### Option 1: Download Portable Windows / Android Releases (Recommended)
-1. **Windows Desktop**: Download the latest `APIKeyVault-v0.1.6-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest), extract it anywhere, and double-click **`APIKeyVault.exe`**.
-2. **Android Mobile App**: Download `APIKeyVault-v0.1.6-android.apk` from the same Release page for stably signed in-place updates, biometric unlock, SPAKE2 (P-256) LAN bidirectional encrypted vault sync, and 100% `vault.enc.json` compatibility with Desktop.
+1. **Windows Desktop**: Download the latest `APIKeyVault-v0.1.7-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest), extract it anywhere, and double-click **`APIKeyVault.exe`**.
+2. **Android Mobile App**: Download `APIKeyVault-v0.1.7-android.apk` from the same Release page for stably signed in-place updates, biometric unlock, SPAKE2 (P-256 + `scrypt` MHF) LAN bidirectional encrypted vault sync, private-LAN HTTPS certificate fingerprint pinning, and 100% `vault.enc.json` compatibility with Desktop.
 3. Right-click the Windows system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
 > Upgrading: keep your existing `data/` folder and overwrite the remaining files; legacy vaults automatically upgrade their `scrypt` parameters to `N=65536` on next unlock.
 
@@ -121,11 +121,12 @@ npm run build:exe
 ```
 This script generates the HD multi-size icon, fetches the official `Microsoft.Web.WebView2` assemblies into `desktop/lib/`, and compiles **`APIKeyVault.exe`** in the project root.
 
-### Run Automated Tests (Zero-Dep `node:test`)
+### Run Automated Tests (Zero-Dep `node:test` + Android JUnit)
 ```bash
 npm test
 ```
-Runs the built-in test suite covering crypto compatibility (including legacy `N=16384` auto-upgrade), sandbox boundary & symlink-escape checks, and backup/restore + unlock rate-limiting verification.
+- **Node.js Server & Protocol Suite (64 zero-dep `node:test` cases across 10 files)**: Covers crypto compatibility (including legacy `N=16384` auto-upgrade & v2 AAD), RFC 7914 `scrypt` official vectors 1/2/3 & Node native parity, RFC 9382 SPAKE2 official test vectors, LAN Drop v2.1 (single-NIC binding, cross-IP 12-fail automatic PIN rotation, ephemeral self-signed X.509 v3 HTTPS & `setTls`), tri-protocol SSE streaming & HTTP 400 smart fallbacks, expanded sandbox denylist & `delete` TOCTOU defense, server auth/anti-rebinding guards, and sync snapshot rollback.
+- **Android Native JUnit Suite (18 tests, automated via `./gradlew testDebugUnitTest` in CI)**: Includes `VaultCryptoTest` (7 tests), `NetworkPolicyTest` (5 tests), and `Spake2VectorTest` (6 tests covering RFC 7914 vectors and `LanCertPinning` private-LAN HTTPS pinning enforcement).
 
 ---
 
@@ -134,23 +135,43 @@ Runs the built-in test suite covering crypto compatibility (including legacy `N=
 ```text
 api-key-vault/
 ├── src/
-│   ├── server.mjs          # Zero-dep local HTTP server, security guards, SSE proxy & REST API
-│   ├── crypto.mjs          # scrypt KDF + AES-256-GCM encryption
-│   ├── vault.mjs           # Encrypted vault, multi-key, custom groups & lossless merge
-│   ├── probe.mjs           # OpenAI/Anthropic/Gemini model fetch, multi-turn SSE & balance
-│   └── sandbox-fs.mjs      # Strictly bounded local workspace file tools
+│   ├── server.mjs              # Zero-dep local HTTP server entrypoint, security guards & route dispatch
+│   ├── crypto.mjs              # scrypt KDF + AES-256-GCM encryption (AAD v2)
+│   ├── vault.mjs               # Encrypted vault facade (state, entry CRUD, groups & backoff lock)
+│   ├── vault/
+│   │   ├── backup-store.mjs    # Atomic persistence, encrypted/plaintext backups & sync rollback snapshots
+│   │   └── sync-merge.mjs      # Lossless site-merge preview/apply & cross-device bidirectional sync merge
+│   ├── probe.mjs               # Unified tri-protocol probing & chat workbench facade
+│   ├── providers/
+│   │   ├── openai.mjs          # OpenAI protocol adapter & standard/custom balance queries
+│   │   ├── anthropic.mjs       # Anthropic protocol adapter (thinking / tool_use)
+│   │   ├── gemini.mjs          # Gemini protocol adapter (thought / functionCall)
+│   │   └── sse.mjs             # SSE stream parsing, idle timeout, drop detection & tool definitions
+│   ├── routes/
+│   │   ├── vault-routes.mjs    # Vault auth, entries, groups, backup & web manifest routes
+│   │   ├── probe-routes.mjs    # Connectivity test, streaming probe, balance & local sandbox routes
+│   │   └── lan-routes.mjs      # LAN Drop lifecycle, rebind, TLS toggle, device revoke & sync routes
+│   ├── lan-drop.mjs            # Ephemeral LAN Drop (SPAKE2 + scrypt MHF, cross-IP auto-rotate & sync)
+│   ├── self-signed-cert.mjs    # Zero-dep ephemeral ECDSA P-256 X.509 v3 cert & SHA-256 fingerprint
+│   └── sandbox-fs.mjs          # Strictly bounded workspace tools (expanded denylist + O_NOFOLLOW TOCTOU)
 ├── public/
-│   ├── index.html          # Main UI & modal templates
-│   ├── styles.css          # 4 editorial luxury themes, accordion & card layouts
-│   ├── app.js              # Frontend state, Command Palette, batch queues & modal guards
+│   ├── index.html              # Main UI & modal templates
+│   ├── styles.css              # 4 editorial luxury themes, accordion & card layouts
+│   ├── app.js                  # Frontend state, Command Palette, batch queues & modal guards
+│   ├── lan-drop.html/.css/.js  # Browser LAN Drop UI (dynamic SHA-384 SRI & strict CSP)
+│   ├── lan-crypto.js           # Zero-dep pure JS SHA-256 / scrypt / SPAKE2 P-256 / AES-256-GCM
 │   ├── probe.html / .css / .js # Standalone Probe Studio & live HTML/SVG sandbox
 │   └── app-icon.png / favicon.ico # Custom multi-size application icon
 ├── desktop/
-│   ├── Launcher.cs         # Native Windows WebView2 host (DWM titlebar sync + child windows + tray)
-│   └── build-exe.ps1       # 7-size ICO generator & APIKeyVault.exe compiler
-├── docs/screenshots/       # Showcase screenshots for README
-├── tests/                  # Zero-dep node:test suite (crypto / sandbox / backup & restore)
-├── start.bat               # Windows quick launcher
+│   ├── Launcher.cs             # Native Windows WebView2 host (DWM titlebar sync + child windows + tray)
+│   └── build-exe.ps1           # 7-size ICO generator & APIKeyVault.exe compiler
+├── mobile-android/             # Native Android companion (Kotlin + WebView + OkHttp cert pinning + JUnit)
+├── docs/
+│   ├── LAN_PROTOCOL_v2.md      # LAN Drop v2.1 cryptographic protocol specification & trust boundaries
+│   └── screenshots/            # Showcase screenshots for README
+├── tests/                      # 64 zero-dep node:test cases (10 test files)
+├── CHANGELOG.md                # Release changelog
+├── start.bat                   # Windows quick launcher
 ├── package.json
 └── LICENSE
 ```

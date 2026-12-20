@@ -336,6 +336,7 @@
       var body = opts.body != null ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : '';
       var timeoutMs = Number(opts.timeoutMs) || 20000;
       var allowInsecureHttp = Boolean(opts.allowInsecureHttp);
+      var pinnedCertSha256 = typeof opts.pinnedCertSha256 === 'string' ? opts.pinnedCertSha256.trim() : '';
 
       var nativeFn = null;
       if (this.isNative()) {
@@ -378,6 +379,9 @@
             };
             if (allowInsecureHttp) {
               payloadObj.allowInsecureHttp = true;
+            }
+            if (pinnedCertSha256 && /^https:\/\//i.test(url)) {
+              payloadObj.pinnedCertSha256 = pinnedCertSha256;
             }
             var payload = JSON.stringify(payloadObj);
             var returnedId = nativeFn(payload);
@@ -588,6 +592,10 @@
     lan: {
       paired: false,
       baseUrl: '',
+      pinnedCertSha256: '',
+      tlsEnabled: false,
+      mhf: '',
+      mhfParams: null,
       sessionSalt: '',
       sessionId: '',
       authKeyHex: '',
@@ -639,10 +647,18 @@
     btnScanQr: document.getElementById('btn-scan-qr'),
     lanConnectForm: document.getElementById('lan-connect-form'),
     lanUrlInput: document.getElementById('lan-url-input'),
+    lanFpField: document.getElementById('lan-fp-field'),
+    lanFpInput: document.getElementById('lan-fp-input'),
+    lanFpStatusPill: document.getElementById('lan-fp-status-pill'),
+    lanFpHint: document.getElementById('lan-fp-hint'),
     lanPinInput: document.getElementById('lan-pin-input'),
     lanConnectError: document.getElementById('lan-connect-error'),
     btnLanConnect: document.getElementById('btn-lan-connect'),
     lanConnectedUrl: document.getElementById('lan-connected-url'),
+    lanSecurityBadges: document.getElementById('lan-security-badges'),
+    lanProtoBadge: document.getElementById('lan-proto-badge'),
+    lanTlsBadge: document.getElementById('lan-tls-badge'),
+    lanFpPreview: document.getElementById('lan-fp-preview'),
     btnLanDisconnect: document.getElementById('btn-lan-disconnect'),
     syncStatusBadge: document.getElementById('sync-status-badge'),
     desktopPushBox: document.getElementById('desktop-push-box'),
@@ -1775,10 +1791,39 @@
   }
 
   // ==================== Tab 2: 局域网同步与密传 ====================
+  var LAN_TLS_PIN_ERROR_MSG = 'HTTPS 证书指纹校验未通过，已阻断连接，请重新核对桌面端二维码';
+
+  // 规范化并校验 SHA-256 证书指纹（支持 URL 编码、冒号分隔或纯 64 位十六进制，返回大写冒号格式）
+  function normalizeSha256Fingerprint(rawFp) {
+    if (rawFp == null) return '';
+    var text = String(rawFp).trim();
+    if (!text) return '';
+    try {
+      text = decodeURIComponent(text);
+    } catch (_) {}
+    text = text.trim().replace(/^sha-?256\s*:\s*/i, '');
+    var hex = text.replace(/[:\s-]/g, '').toUpperCase();
+    if (!/^[0-9A-F]{64}$/.test(hex)) {
+      return '';
+    }
+    var pairs = [];
+    for (var i = 0; i < 64; i += 2) {
+      pairs.push(hex.slice(i, i + 2));
+    }
+    return pairs.join(':');
+  }
+
+  // 生成紧凑的 SHA-256 指纹截断预览（首尾各 4 字节）
+  function formatTruncatedFingerprint(fp) {
+    var norm = normalizeSha256Fingerprint(fp);
+    if (!norm) return '';
+    return norm.slice(0, 11) + '…' + norm.slice(-11);
+  }
+
   function parseQrPayload(rawText) {
     var text = String(rawText || '').trim();
     if (!text) return null;
-    // 尝试 JSON 格式（兼容 { url, pin } 与原生包装 { ok, data }）
+    // 尝试 JSON 格式（兼容 { url, pin, fp } 与原生包装 { ok, data }）
     if (text.startsWith('{')) {
       try {
         var obj = JSON.parse(text);
@@ -1786,24 +1831,116 @@
           return parseQrPayload(obj.data);
         }
         if (obj && obj.url) {
-          return { url: String(obj.url).replace(/\/+$/, ''), pin: String(obj.pin || '') };
+          var inner = parseQrPayload(String(obj.url));
+          var rawJsonFp = String(obj.fp || obj.certFingerprint || obj.pinnedCertSha256 || (inner && inner.rawFp) || '').trim();
+          var decodedJsonFp = rawJsonFp;
+          try { decodedJsonFp = decodeURIComponent(rawJsonFp); } catch (_) {}
+          return {
+            url: (inner && inner.url) || String(obj.url).replace(/\/+$/, ''),
+            pin: String(obj.pin || (inner && inner.pin) || '').trim(),
+            fp: normalizeSha256Fingerprint(decodedJsonFp),
+            rawFp: decodedJsonFp
+          };
         }
       } catch (_) {}
     }
-    // 兼容不含协议前缀的 192.168.x.x:port/#pin=123456
+    // 保留显式 https:// 或 http:// 前缀，裸地址默认补全 http://
     var normalized = /^https?:\/\//i.test(text) ? text : ('http://' + text);
-    // 解析 http://192.168.x.x:port/#pin=123456 或 ?pin=123456
+    // 解析 http(s)://192.168.x.x:port/#pin=123456&fp=... 或 ?pin=123456&fp=...
     try {
       var u = new URL(normalized);
       if (!u.hostname) return null;
-      var pin = u.searchParams.get('pin') || '';
+      var hashStr = u.hash ? u.hash.replace(/^#/, '') : '';
+      var hashParams = new URLSearchParams(hashStr);
+      var pin = u.searchParams.get('pin') || hashParams.get('pin') || '';
       if (!pin && u.hash) {
-        var m = u.hash.match(/pin=([0-9A-Za-z_-]{4,16})/i);
+        var m = u.hash.match(/(?:^#|&)pin=([0-9A-Za-z_-]{4,16})/i);
         if (m) pin = m[1];
       }
-      return { url: u.origin, pin: pin };
+      var rawFp = u.searchParams.get('fp') || hashParams.get('fp') || '';
+      if (!rawFp && u.hash) {
+        var fm = u.hash.match(/(?:^#|&)fp=([^&]+)/i);
+        if (fm) rawFp = fm[1];
+      }
+      var decodedFp = String(rawFp || '').trim();
+      if (decodedFp) {
+        try { decodedFp = decodeURIComponent(decodedFp); } catch (_) {}
+      }
+      return {
+        url: u.origin,
+        pin: String(pin || '').trim(),
+        fp: normalizeSha256Fingerprint(decodedFp),
+        rawFp: decodedFp
+      };
     } catch (_) {
       return null;
+    }
+  }
+
+  // 根据当前地址协议与指纹输入实时同步 HTTPS 证书指纹提示区
+  function syncLanFpFieldState() {
+    if (!dom.lanUrlInput || !dom.lanFpField) return;
+    var rawUrl = String(dom.lanUrlInput.value || '').trim();
+    var isHttps = /^https:\/\//i.test(rawUrl);
+    if (!isHttps) {
+      dom.lanFpField.classList.add('hidden');
+      if (!state.lan.paired) {
+        state.lan.pinnedCertSha256 = '';
+      }
+      return;
+    }
+    dom.lanFpField.classList.remove('hidden');
+    var rawFp = dom.lanFpInput ? String(dom.lanFpInput.value || '').trim() : '';
+    var normFp = normalizeSha256Fingerprint(rawFp);
+    if (dom.lanFpStatusPill) {
+      if (!rawFp) {
+        dom.lanFpStatusPill.textContent = '需固定指纹';
+        dom.lanFpStatusPill.className = 'badge-pill is-warn';
+      } else if (normFp) {
+        dom.lanFpStatusPill.textContent = '已固定指纹';
+        dom.lanFpStatusPill.className = 'badge-pill is-ok';
+      } else {
+        dom.lanFpStatusPill.textContent = '格式无效';
+        dom.lanFpStatusPill.className = 'badge-pill is-err';
+      }
+    }
+    if (dom.lanFpHint) {
+      if (!rawFp) {
+        dom.lanFpHint.textContent = '使用自签名 HTTPS 地址时，请扫描桌面端二维码或粘贴 SHA-256 证书指纹以完成固定校验。';
+      } else if (normFp) {
+        dom.lanFpHint.textContent = '已绑定 SHA-256 指纹：' + formatTruncatedFingerprint(normFp);
+      } else {
+        dom.lanFpHint.textContent = '指纹格式无效，需为 64 位十六进制字符（支持冒号分隔），请核对桌面端二维码。';
+      }
+    }
+  }
+
+  // 渲染已连接面板中的协议与安全状态徽章（SPAKE2 MHF + HTTPS 指纹锁定）
+  function renderLanSecurityBadges() {
+    if (dom.lanProtoBadge) {
+      var mhf = String(state.lan.mhf || '').trim().toLowerCase();
+      if (mhf === 'pbkdf2-sha256') {
+        dom.lanProtoBadge.textContent = 'SPAKE2 · PBKDF2';
+        dom.lanProtoBadge.className = 'badge-pill';
+      } else {
+        dom.lanProtoBadge.textContent = 'SPAKE2 · scrypt';
+        dom.lanProtoBadge.className = 'badge-pill is-accent';
+      }
+    }
+    var hasPinnedTls = Boolean(state.lan.tlsEnabled && state.lan.pinnedCertSha256);
+    if (dom.lanTlsBadge) {
+      dom.lanTlsBadge.classList.toggle('hidden', !hasPinnedTls);
+    }
+    if (dom.lanFpPreview) {
+      if (hasPinnedTls) {
+        dom.lanFpPreview.textContent = 'SHA-256 ' + formatTruncatedFingerprint(state.lan.pinnedCertSha256);
+        dom.lanFpPreview.title = state.lan.pinnedCertSha256;
+        dom.lanFpPreview.classList.remove('hidden');
+      } else {
+        dom.lanFpPreview.textContent = '';
+        dom.lanFpPreview.title = '';
+        dom.lanFpPreview.classList.add('hidden');
+      }
     }
   }
 
@@ -1816,11 +1953,19 @@
       return;
     }
     dom.lanUrlInput.value = parsed.url;
+    if (/^https:\/\//i.test(parsed.url) && parsed.fp) {
+      state.lan.pinnedCertSha256 = parsed.fp;
+      if (dom.lanFpInput) dom.lanFpInput.value = parsed.fp;
+    } else {
+      state.lan.pinnedCertSha256 = '';
+      if (dom.lanFpInput) dom.lanFpInput.value = parsed.rawFp && /^https:\/\//i.test(parsed.url) ? parsed.rawFp : '';
+    }
+    syncLanFpFieldState();
     if (parsed.pin) {
       dom.lanPinInput.value = parsed.pin;
-      await connectLan(parsed.url, parsed.pin);
+      await connectLan(parsed.url, parsed.pin, parsed.fp || parsed.rawFp || '');
     } else {
-      showToast('已填入地址，请输入 6 位 PIN 码', 'ok');
+      showToast(parsed.fp ? '已填入地址与证书指纹，请输入 6 位 PIN 码' : '已填入地址，请输入 6 位 PIN 码', 'ok');
       dom.lanPinInput.focus();
     }
   }
@@ -1897,9 +2042,64 @@
     }
   }
 
-  // ==================== 局域网 v2 请求与防重放签名封装 ====================
+  // ==================== 局域网 v2.1 请求与防重放签名封装 ====================
+  function parseLanJsonBody(res) {
+    if (!res || !res.body) return null;
+    try {
+      return JSON.parse(res.body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // 判断桥接返回是否为局域网 HTTPS 证书指纹或 TLS 校验拦截错误
+  function isLanTlsPinningError(res, targetUrl) {
+    if (!res || res.ok) return false;
+    var url = String(targetUrl || state.lan.baseUrl || '');
+    var isHttps = /^https:\/\//i.test(url);
+    var errStr = String(res.error || '');
+    if (res.policyBlocked) {
+      if (isHttps || !url || /https|tls|ssl|指纹|证书/i.test(errStr)) {
+        return true;
+      }
+      return false;
+    }
+    if (!errStr) return false;
+    if (/SSLPeerUnverifiedException|SSLHandshakeException|CertificateException|CertPathValidatorException|Hostname .+ not verified|证书.*指纹|指纹.*不匹配|X\.509|Trust anchor|PKIX|SHA-256 证书指纹/i.test(errStr)) {
+      return true;
+    }
+    if (isHttps && res.status === 0 && /\b(ssl|tls|cert|certificate|handshake|unverified|pinning)\b/i.test(errStr)) {
+      return true;
+    }
+    return false;
+  }
+
+  // 检测 HTTP 429 + pinRotated 自动轮换响应并提示用户
+  function checkPinRotatedResponse(res) {
+    if (!res || res.status !== 429) return '';
+    var parsed = parseLanJsonBody(res);
+    if (parsed && parsed.pinRotated === true) {
+      if (dom.lanPinInput) {
+        dom.lanPinInput.value = '';
+        dom.lanPinInput.focus();
+      }
+      showToast('桌面端已自动轮换 PIN 码，请重新核对', 'err');
+      return '因配对失败次数过多，桌面端已自动轮换 6 位 PIN 码，请重新查看桌面端新 PIN 或重新扫码';
+    }
+    return '';
+  }
+
   function lanFetch(url, opts) {
     var reqOpts = Object.assign({ url: url, method: 'GET', timeoutMs: 8000 }, opts || {});
+    var targetUrl = String(reqOpts.url || '');
+    var pinnedFp = typeof reqOpts.pinnedCertSha256 === 'string'
+      ? reqOpts.pinnedCertSha256.trim()
+      : (state.lan.pinnedCertSha256 || '');
+    if (/^https:\/\//i.test(targetUrl) && pinnedFp) {
+      reqOpts.pinnedCertSha256 = pinnedFp;
+    } else {
+      delete reqOpts.pinnedCertSha256;
+    }
     return bridge.lanHttpRequest(reqOpts);
   }
 
@@ -1929,12 +2129,21 @@
       'X-Lan-Sig': sig
     });
 
-    var res = await lanFetch(state.lan.baseUrl + pathWithQuery, {
+    var targetUrl = state.lan.baseUrl + pathWithQuery;
+    var res = await lanFetch(targetUrl, {
       method: method,
       headers: headers,
       body: bodyStr,
       timeoutMs: reqOpts.timeoutMs || 10000
     });
+
+    if (res && isLanTlsPinningError(res, targetUrl)) {
+      disconnectLan(true);
+      showToast(LAN_TLS_PIN_ERROR_MSG, 'err');
+      res.tlsBlocked = true;
+      res.error = LAN_TLS_PIN_ERROR_MSG;
+      return res;
+    }
 
     if (res && res.status === 401) {
       disconnectLan(true);
@@ -1944,7 +2153,10 @@
     return res;
   }
 
-  function extractLanError(res, fallbackMsg) {
+  function extractLanError(res, fallbackMsg, targetUrl) {
+    if (isLanTlsPinningError(res, targetUrl)) {
+      return LAN_TLS_PIN_ERROR_MSG;
+    }
     if (res && res.body) {
       try {
         var parsed = JSON.parse(res.body);
@@ -1954,11 +2166,11 @@
     return (res && res.error) || fallbackMsg || '请求失败';
   }
 
-  async function connectLan(rawUrl, rawPin) {
+  async function connectLan(rawUrl, rawPin, rawFp) {
     dom.lanConnectError.classList.add('hidden');
     var inputUrl = String(rawUrl || '').trim();
     var pin = String(rawPin || '').trim();
-    // 支持直接粘贴带 #pin= 的完整地址，自动提取地址与 PIN
+    // 支持直接粘贴带 #pin=...&fp=... 的完整地址，自动提取地址、PIN 与证书指纹
     var parsedPaste = parseQrPayload(inputUrl);
     var baseUrl = (parsedPaste && parsedPaste.url ? parsedPaste.url : inputUrl).replace(/\/+$/, '');
     if (!pin && parsedPaste && parsedPaste.pin) {
@@ -1973,7 +2185,7 @@
     if (!/^https?:\/\//i.test(baseUrl)) baseUrl = 'http://' + baseUrl;
     try {
       var checkU = new URL(baseUrl);
-      if (!checkU.port) {
+      if (!checkU.port && !/:\d+(?:\/|$)/.test(baseUrl)) {
         dom.lanConnectError.textContent = '请在 IP 后附上桌面端显示的端口，例如 ' + checkU.hostname + ':7265';
         dom.lanConnectError.classList.remove('hidden');
         return;
@@ -1984,40 +2196,97 @@
       dom.lanConnectError.classList.remove('hidden');
       return;
     }
+
+    var isHttps = /^https:\/\//i.test(baseUrl);
+    var pinnedFp = '';
+    if (isHttps) {
+      var candidateFp = String(
+        rawFp ||
+        (parsedPaste && (parsedPaste.fp || parsedPaste.rawFp)) ||
+        (dom.lanFpInput && dom.lanFpInput.value) ||
+        ''
+      ).trim();
+      if (!candidateFp) {
+        if (dom.lanUrlInput) dom.lanUrlInput.value = baseUrl;
+        syncLanFpFieldState();
+        dom.lanConnectError.textContent = '使用 HTTPS 局域网地址时，请扫描桌面端二维码（或粘贴 64 位 SHA-256 证书指纹）以固定自签名证书';
+        dom.lanConnectError.classList.remove('hidden');
+        return;
+      }
+      pinnedFp = normalizeSha256Fingerprint(candidateFp);
+      if (!pinnedFp) {
+        if (dom.lanUrlInput) dom.lanUrlInput.value = baseUrl;
+        if (dom.lanFpInput) dom.lanFpInput.value = candidateFp;
+        syncLanFpFieldState();
+        dom.lanConnectError.textContent = 'SHA-256 证书指纹格式无效，需为 64 位十六进制字符（支持冒号分隔），请重新核对桌面端二维码';
+        dom.lanConnectError.classList.remove('hidden');
+        return;
+      }
+      if (dom.lanFpInput) dom.lanFpInput.value = pinnedFp;
+      state.lan.pinnedCertSha256 = pinnedFp;
+    } else {
+      // 切换回普通 HTTP 地址时立即清除历史证书指纹固定状态
+      state.lan.pinnedCertSha256 = '';
+      if (dom.lanFpInput) dom.lanFpInput.value = '';
+    }
+    if (dom.lanUrlInput) dom.lanUrlInput.value = baseUrl;
+    syncLanFpFieldState();
+
     if (!pin) {
       dom.lanConnectError.textContent = '请输入 6 位动态 PIN 码';
       dom.lanConnectError.classList.remove('hidden');
       return;
     }
 
-    // 记忆最近使用的局域网地址（去掉 http:// 方便阅读）
+    // 记忆最近使用的局域网地址（仅去掉 http://，显式保留 https:// 前缀）
     try { localStorage.setItem('akv_mobile_last_lan_url', baseUrl.replace(/^http:\/\//i, '')); } catch (_) {}
 
     dom.btnLanConnect.disabled = true;
-    dom.btnLanConnect.textContent = '正在执行 SPAKE2 密钥协商...';
+    dom.btnLanConnect.textContent = isHttps ? '正在校验 HTTPS 证书指纹...' : '正在连接桌面端...';
 
     try {
-      // 1. 获取桌面端会话盐值
-      var infoRes = await lanFetch(baseUrl + '/api/lan/info', { method: 'GET', timeoutMs: 8000 });
+      // 1. 获取桌面端会话盐值与 MHF 协商参数
+      var infoRes = await lanFetch(baseUrl + '/api/lan/info', {
+        method: 'GET',
+        timeoutMs: 8000,
+        pinnedCertSha256: pinnedFp
+      });
       if (!infoRes.ok || !infoRes.body) {
-        throw new Error(extractLanError(infoRes, '无法连接桌面端局域网服务，请确认在同一 Wi-Fi'));
+        throw new Error(extractLanError(infoRes, '无法连接桌面端局域网服务，请确认在同一 Wi-Fi', baseUrl));
       }
       var info = JSON.parse(infoRes.body);
       if (!info || !info.ok || !info.sessionSalt) {
         throw new Error('桌面端返回握手信息异常');
       }
 
-      // 2. SPAKE2 客户端初始化并发起配对阶段一
-      var spakeState = window.LanCrypto.spake2ClientInit(pin, info.sessionSalt);
+      var resolvedMhf = (typeof info.mhf === 'string' && info.mhf.trim()) ? info.mhf.trim() : 'pbkdf2-sha256';
+      var resolvedMhfParams = (info.mhfParams && typeof info.mhfParams === 'object') ? info.mhfParams : undefined;
+
+      // 2. 使用异步 MHF（v2.1 默认 scrypt）初始化 SPAKE2 客户端并发起配对阶段一
+      dom.btnLanConnect.textContent = resolvedMhf === 'scrypt' ? '正在执行 scrypt 握手...' : '正在执行 SPAKE2 密钥协商...';
+      // 让出一帧确保 WebView 渲染状态提示
+      await new Promise(function (resolve) { setTimeout(resolve, 16); });
+
+      var spakeState = await window.LanCrypto.spake2ClientInitAsync(pin, info.sessionSalt, {
+        mhf: resolvedMhf,
+        mhfParams: resolvedMhfParams
+      });
       var deviceName = (state.deviceInfo && state.deviceInfo.model) || 'Android';
+      var startPayload = { deviceName: deviceName, pA: spakeState.pAHex };
+      if (info.mhf) {
+        startPayload.mhf = info.mhf;
+      }
       var startRes = await lanFetch(baseUrl + '/api/lan/pair/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceName: deviceName, pA: spakeState.pAHex }),
-        timeoutMs: 10000
+        body: JSON.stringify(startPayload),
+        timeoutMs: 10000,
+        pinnedCertSha256: pinnedFp
       });
       if (!startRes.ok || !startRes.body) {
-        throw new Error(extractLanError(startRes, 'SPAKE2 配对初始化失败'));
+        var startRotatedMsg = checkPinRotatedResponse(startRes);
+        if (startRotatedMsg) throw new Error(startRotatedMsg);
+        throw new Error(extractLanError(startRes, 'SPAKE2 配对初始化失败', baseUrl));
       }
       var startData = JSON.parse(startRes.body);
       if (!startData || !startData.ok || !startData.pairId || !startData.pB || !startData.cB) {
@@ -2031,10 +2300,13 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pairId: startData.pairId, cA: finishLocal.cAHex }),
-        timeoutMs: 10000
+        timeoutMs: 10000,
+        pinnedCertSha256: pinnedFp
       });
       if (!finishRes.ok || !finishRes.body) {
-        throw new Error(extractLanError(finishRes, 'PIN 校验失败或配对已过期'));
+        var finishRotatedMsg = checkPinRotatedResponse(finishRes);
+        if (finishRotatedMsg) throw new Error(finishRotatedMsg);
+        throw new Error(extractLanError(finishRes, 'PIN 校验失败或配对已过期', baseUrl));
       }
       var finishData = JSON.parse(finishRes.body);
       if (!finishData || !finishData.ok || !finishData.sessionId || !finishData.wrappedRoomKey) {
@@ -2051,6 +2323,10 @@
 
       state.lan.paired = true;
       state.lan.baseUrl = baseUrl;
+      state.lan.pinnedCertSha256 = isHttps ? pinnedFp : '';
+      state.lan.tlsEnabled = isHttps;
+      state.lan.mhf = (startData && startData.mhf) || resolvedMhf;
+      state.lan.mhfParams = (startData && startData.mhfParams) || resolvedMhfParams || null;
       state.lan.sessionSalt = activeSalt;
       state.lan.sessionId = finishData.sessionId;
       state.lan.authKeyHex = finishLocal.authKeyHex;
@@ -2060,7 +2336,7 @@
 
       // 立即使用签名请求拉取初始消息列表
       var msgRes = await lanSignedFetch('/api/lan/messages', { method: 'GET', timeoutMs: 8000 });
-      if (msgRes && msgRes.sessionRevoked) {
+      if (msgRes && (msgRes.sessionRevoked || msgRes.tlsBlocked)) {
         return;
       }
       if (msgRes && msgRes.ok && msgRes.body) {
@@ -2085,11 +2361,15 @@
       dom.lanPairCard.classList.add('hidden');
       dom.lanConnectedWrap.classList.remove('hidden');
       dom.lanConnectedUrl.textContent = baseUrl;
+      renderLanSecurityBadges();
       renderSyncUndoControl();
       renderLanInbox();
       startLanPolling();
-      showToast('已完成 SPAKE2 密钥协商并建立端到端加密通道', 'ok');
+      showToast(isHttps ? '已完成 HTTPS 指纹校验与 SPAKE2 密钥协商' : '已完成 SPAKE2 密钥协商并建立端到端加密通道', 'ok');
     } catch (err) {
+      if (!state.lan.paired) {
+        state.lan.pinnedCertSha256 = '';
+      }
       dom.lanConnectError.textContent = err.message || '连接失败';
       dom.lanConnectError.classList.remove('hidden');
     } finally {
@@ -2109,12 +2389,20 @@
     state.lan.syncCancelled = true;
     state.lan.syncActive = false;
     state.lan.paired = false;
+    state.lan.pinnedCertSha256 = '';
+    state.lan.tlsEnabled = false;
+    state.lan.mhf = '';
+    state.lan.mhfParams = null;
     state.lan.sessionSalt = '';
     state.lan.sessionId = '';
     state.lan.authKeyHex = '';
     state.lan.roomKeyBytes = null;
     state.lan.messages = [];
     state.lan.decryptedMap.clear();
+
+    if (dom.lanFpInput) dom.lanFpInput.value = '';
+    syncLanFpFieldState();
+    renderLanSecurityBadges();
 
     dom.syncProgressBox.classList.add('hidden');
     if (dom.desktopPushBox) dom.desktopPushBox.classList.add('hidden');
@@ -2170,7 +2458,7 @@
         method: 'POST',
         timeoutMs: 15000
       });
-      if (res && res.sessionRevoked) return;
+      if (res && (res.sessionRevoked || res.tlsBlocked)) return;
       if (!res.ok || !res.body) {
         throw new Error(extractLanError(res, '推送已过期或已被接收'));
       }
@@ -2258,7 +2546,7 @@
         timeoutMs: 15000
       });
 
-      if (proposeRes && proposeRes.sessionRevoked) return;
+      if (proposeRes && (proposeRes.sessionRevoked || proposeRes.tlsBlocked)) return;
       if (!proposeRes.ok || !proposeRes.body) {
         throw new Error('提交同步提案失败：' + extractLanError(proposeRes, 'HTTP ' + proposeRes.status));
       }
@@ -2283,7 +2571,7 @@
           method: 'GET',
           timeoutMs: 8000
         });
-        if (pollRes && pollRes.sessionRevoked) return;
+        if (pollRes && (pollRes.sessionRevoked || pollRes.tlsBlocked)) return;
         if (pollRes.status === 404) {
           throw new Error('桌面端已拒绝本次同步请求或会话已过期');
         }
@@ -2412,7 +2700,7 @@
         }),
         timeoutMs: 20000
       });
-      if (res && res.sessionRevoked) return;
+      if (res && (res.sessionRevoked || res.tlsBlocked)) return;
       if (!res.ok) throw new Error(extractLanError(res, 'HTTP ' + res.status));
       dom.lanMsgInput.value = '';
       pendingLanAttachment = null;
@@ -2436,7 +2724,7 @@
         method: 'POST',
         timeoutMs: 20000
       });
-      if (res && res.sessionRevoked) return;
+      if (res && (res.sessionRevoked || res.tlsBlocked)) return;
       if (!res.ok || !res.body) throw new Error(extractLanError(res, '消息已过期或被销毁'));
       var data = JSON.parse(res.body);
       var plain = window.LanCrypto.decryptWithRawKey(state.lan.roomKeyBytes, data.envelope);
@@ -3316,9 +3604,36 @@
       if (savedLanUrl) dom.lanUrlInput.value = savedLanUrl;
     } catch (_) {}
     dom.btnScanQr.addEventListener('click', handleScanQr);
+    if (dom.lanUrlInput) {
+      dom.lanUrlInput.addEventListener('input', function () {
+        var rawVal = String(dom.lanUrlInput.value || '').trim();
+        // 支持直接粘贴完整的 #pin=...&fp=... 链接或二维码 JSON，自动拆分填充
+        if ((rawVal.indexOf('#') !== -1 || rawVal.indexOf('?') !== -1 || rawVal.startsWith('{')) &&
+            /(?:pin=|fp=|"url")/i.test(rawVal)) {
+          var parsedInput = parseQrPayload(rawVal);
+          if (parsedInput && parsedInput.url) {
+            dom.lanUrlInput.value = parsedInput.url;
+            if (parsedInput.pin && dom.lanPinInput) {
+              dom.lanPinInput.value = parsedInput.pin;
+            }
+            if (dom.lanFpInput) {
+              dom.lanFpInput.value = /^https:\/\//i.test(parsedInput.url)
+                ? (parsedInput.fp || parsedInput.rawFp || '')
+                : '';
+            }
+          }
+        } else if (!/^https:\/\//i.test(rawVal) && dom.lanFpInput && dom.lanFpInput.value) {
+          dom.lanFpInput.value = '';
+        }
+        syncLanFpFieldState();
+      });
+    }
+    if (dom.lanFpInput) {
+      dom.lanFpInput.addEventListener('input', syncLanFpFieldState);
+    }
     dom.lanConnectForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      connectLan(dom.lanUrlInput.value, dom.lanPinInput.value);
+      connectLan(dom.lanUrlInput.value, dom.lanPinInput.value, dom.lanFpInput ? dom.lanFpInput.value : '');
     });
     dom.btnLanDisconnect.addEventListener('click', function () { disconnectLan(false); });
     dom.btnStartSync.addEventListener('click', runTwoWaySync);
@@ -3715,6 +4030,7 @@
         dom.lanUrlInput.value = savedLan;
       }
     } catch (_) {}
+    syncLanFpFieldState();
     initAutoLockWatcher();
     refreshAuthView();
   }

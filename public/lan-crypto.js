@@ -1,4 +1,4 @@
-/* 局域网端到端加密模块：纯 JS 实现 SHA-256、PBKDF2-HMAC-SHA256 与 AES-256-GCM
+/* 局域网端到端加密模块：纯 JS 实现 SHA-256、PBKDF2-HMAC-SHA256、RFC 7914 scrypt 与 AES-256-GCM
  * 兼容浏览器经典脚本（挂载 globalThis.LanCrypto）与 Node.js（module.exports），
  * 在非 HTTPS 的局域网 HTTP 环境下也能提供与 WebCrypto / Node crypto 完全一致的加密能力。
  */
@@ -6,6 +6,10 @@
   'use strict';
 
   var PBKDF2_ITERATIONS = 20000;
+  var SCRYPT_DEFAULT_N = 16384;
+  var SCRYPT_DEFAULT_R = 8;
+  var SCRYPT_DEFAULT_P = 1;
+  var SPAKE2_SCRYPT_DOMAIN_PREFIX = 'akv-spake2-w-v2:';
   var KEY_LENGTH = 32;
   var SALT_LENGTH = 16;
   var IV_LENGTH = 12;
@@ -443,6 +447,287 @@
     }
 
     return derived.subarray(0, keyLen);
+  }
+
+  // ==================== RFC 7914 scrypt 内存困难密钥派生 ====================
+
+  var SCRYPT_MAX_MEM_BYTES = 128 * 1024 * 1024;
+  var SPAKE2_SCRYPT_MIN_N = 1024;
+  var SPAKE2_SCRYPT_MAX_N = 65536;
+  var SPAKE2_SCRYPT_MAX_R = 16;
+  var SPAKE2_SCRYPT_MAX_P = 4;
+  var SPAKE2_SCRYPT_MAX_MEM_BYTES = 64 * 1024 * 1024;
+  var SPAKE2_PBKDF2_MIN_ITERS = 1000;
+  var SPAKE2_PBKDF2_MAX_ITERS = 200000;
+
+  // 校验 scrypt 参数合法性（RFC 7914 Section 6 + 客户端内存防 DoS 上限）
+  function validateScryptParams(N, r, p, dkLen) {
+    if (typeof N !== 'number' || !isFinite(N) || Math.floor(N) !== N || N < 2 || N > 0x40000000 || (N & (N - 1)) !== 0) {
+      throw new Error('scrypt 参数 N 必须为大于 1 的 2 的幂');
+    }
+    if (typeof r !== 'number' || !isFinite(r) || Math.floor(r) !== r || r < 1) {
+      throw new Error('scrypt 参数 r 必须为正整数');
+    }
+    if (typeof p !== 'number' || !isFinite(p) || Math.floor(p) !== p || p < 1) {
+      throw new Error('scrypt 参数 p 必须为正整数');
+    }
+    if (r * p >= 0x40000000) {
+      throw new Error('scrypt 参数 r * p 超出 RFC 7914 上限');
+    }
+    if (128 * N * r > SCRYPT_MAX_MEM_BYTES) {
+      throw new Error('scrypt 内存估算超出安全上限（最大 128 MiB）');
+    }
+    if (typeof dkLen !== 'number' || !isFinite(dkLen) || Math.floor(dkLen) !== dkLen || dkLen < 0) {
+      throw new Error('scrypt 输出长度 dkLen 必须为非负整数');
+    }
+  }
+
+  // RFC 7914 Section 3：Salsa20/8 Core（原地处理 16 个 32 位小端字）
+  function salsa20_8(B, offset) {
+    var b0  = B[offset],      b1  = B[offset + 1],  b2  = B[offset + 2],  b3  = B[offset + 3];
+    var b4  = B[offset + 4],  b5  = B[offset + 5],  b6  = B[offset + 6],  b7  = B[offset + 7];
+    var b8  = B[offset + 8],  b9  = B[offset + 9],  b10 = B[offset + 10], b11 = B[offset + 11];
+    var b12 = B[offset + 12], b13 = B[offset + 13], b14 = B[offset + 14], b15 = B[offset + 15];
+
+    var x0 = b0,   x1 = b1,   x2 = b2,   x3 = b3;
+    var x4 = b4,   x5 = b5,   x6 = b6,   x7 = b7;
+    var x8 = b8,   x9 = b9,   x10 = b10, x11 = b11;
+    var x12 = b12, x13 = b13, x14 = b14, x15 = b15;
+    var t;
+
+    for (var i = 8; i > 0; i -= 2) {
+      // 列轮（Column round）
+      t = (x0 + x12) | 0;  x4  ^= (t << 7)  | (t >>> 25);
+      t = (x4 + x0)  | 0;  x8  ^= (t << 9)  | (t >>> 23);
+      t = (x8 + x4)  | 0;  x12 ^= (t << 13) | (t >>> 19);
+      t = (x12 + x8) | 0;  x0  ^= (t << 18) | (t >>> 14);
+
+      t = (x5 + x1)  | 0;  x9  ^= (t << 7)  | (t >>> 25);
+      t = (x9 + x5)  | 0;  x13 ^= (t << 9)  | (t >>> 23);
+      t = (x13 + x9) | 0;  x1  ^= (t << 13) | (t >>> 19);
+      t = (x1 + x13) | 0;  x5  ^= (t << 18) | (t >>> 14);
+
+      t = (x10 + x6)  | 0; x14 ^= (t << 7)  | (t >>> 25);
+      t = (x14 + x10) | 0; x2  ^= (t << 9)  | (t >>> 23);
+      t = (x2 + x14)  | 0; x6  ^= (t << 13) | (t >>> 19);
+      t = (x6 + x2)   | 0; x10 ^= (t << 18) | (t >>> 14);
+
+      t = (x15 + x11) | 0; x3  ^= (t << 7)  | (t >>> 25);
+      t = (x3 + x15)  | 0; x7  ^= (t << 9)  | (t >>> 23);
+      t = (x7 + x3)   | 0; x11 ^= (t << 13) | (t >>> 19);
+      t = (x11 + x7)  | 0; x15 ^= (t << 18) | (t >>> 14);
+
+      // 行轮（Row round）
+      t = (x0 + x3)  | 0;  x1  ^= (t << 7)  | (t >>> 25);
+      t = (x1 + x0)  | 0;  x2  ^= (t << 9)  | (t >>> 23);
+      t = (x2 + x1)  | 0;  x3  ^= (t << 13) | (t >>> 19);
+      t = (x3 + x2)  | 0;  x0  ^= (t << 18) | (t >>> 14);
+
+      t = (x5 + x4)  | 0;  x6  ^= (t << 7)  | (t >>> 25);
+      t = (x6 + x5)  | 0;  x7  ^= (t << 9)  | (t >>> 23);
+      t = (x7 + x6)  | 0;  x4  ^= (t << 13) | (t >>> 19);
+      t = (x4 + x7)  | 0;  x5  ^= (t << 18) | (t >>> 14);
+
+      t = (x10 + x9)  | 0; x11 ^= (t << 7)  | (t >>> 25);
+      t = (x11 + x10) | 0; x8  ^= (t << 9)  | (t >>> 23);
+      t = (x8 + x11)  | 0; x9  ^= (t << 13) | (t >>> 19);
+      t = (x9 + x8)   | 0; x10 ^= (t << 18) | (t >>> 14);
+
+      t = (x15 + x14) | 0; x12 ^= (t << 7)  | (t >>> 25);
+      t = (x12 + x15) | 0; x13 ^= (t << 9)  | (t >>> 23);
+      t = (x13 + x12) | 0; x14 ^= (t << 13) | (t >>> 19);
+      t = (x14 + x13) | 0; x15 ^= (t << 18) | (t >>> 14);
+    }
+
+    B[offset]      = (b0  + x0)  >>> 0;
+    B[offset + 1]  = (b1  + x1)  >>> 0;
+    B[offset + 2]  = (b2  + x2)  >>> 0;
+    B[offset + 3]  = (b3  + x3)  >>> 0;
+    B[offset + 4]  = (b4  + x4)  >>> 0;
+    B[offset + 5]  = (b5  + x5)  >>> 0;
+    B[offset + 6]  = (b6  + x6)  >>> 0;
+    B[offset + 7]  = (b7  + x7)  >>> 0;
+    B[offset + 8]  = (b8  + x8)  >>> 0;
+    B[offset + 9]  = (b9  + x9)  >>> 0;
+    B[offset + 10] = (b10 + x10) >>> 0;
+    B[offset + 11] = (b11 + x11) >>> 0;
+    B[offset + 12] = (b12 + x12) >>> 0;
+    B[offset + 13] = (b13 + x13) >>> 0;
+    B[offset + 14] = (b14 + x14) >>> 0;
+    B[offset + 15] = (b15 + x15) >>> 0;
+  }
+
+  // RFC 7914 Section 4：scryptBlockMix（将 2r 个 64 字节块混合并按偶/奇重排）
+  function scryptBlockMix(src, dst, r, tmp16) {
+    var twoR = r * 2;
+    var lastOff = (twoR - 1) * 16;
+    var k;
+    for (k = 0; k < 16; k++) {
+      tmp16[k] = src[lastOff + k];
+    }
+    for (var i = 0; i < twoR; i++) {
+      var srcOff = i * 16;
+      for (k = 0; k < 16; k++) {
+        tmp16[k] ^= src[srcOff + k];
+      }
+      salsa20_8(tmp16, 0);
+      var dstBlock = (i & 1) === 0 ? (i >>> 1) : (r + (i >>> 1));
+      var dstOff = dstBlock * 16;
+      for (k = 0; k < 16; k++) {
+        dst[dstOff + k] = tmp16[k];
+      }
+    }
+  }
+
+  // 将小端字节块读取为 Uint32Array
+  function readLeWords(bytes, byteOffset, outWords, wordCount) {
+    for (var i = 0; i < wordCount; i++) {
+      var o = byteOffset + (i << 2);
+      outWords[i] = (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
+    }
+  }
+
+  // 将 Uint32Array 写回小端字节块
+  function writeLeWords(words, outBytes, byteOffset, wordCount) {
+    for (var i = 0; i < wordCount; i++) {
+      var w = words[i];
+      var o = byteOffset + (i << 2);
+      outBytes[o] = w & 0xff;
+      outBytes[o + 1] = (w >>> 8) & 0xff;
+      outBytes[o + 2] = (w >>> 16) & 0xff;
+      outBytes[o + 3] = (w >>> 24) & 0xff;
+    }
+  }
+
+  // RFC 7914 Section 5：scryptROMix 同步实现
+  function scryptROMix(B, bOffset, r, N, V, X, Y, tmp16) {
+    var blockWords = 32 * r;
+    var mask = N - 1;
+    var lastBlockWordIdx = (2 * r - 1) * 16;
+    readLeWords(B, bOffset, X, blockWords);
+
+    var cur = X;
+    var next = Y;
+    var tmp;
+    for (var i = 0; i < N; i++) {
+      V.set(cur, i * blockWords);
+      scryptBlockMix(cur, next, r, tmp16);
+      tmp = cur; cur = next; next = tmp;
+    }
+
+    for (var m = 0; m < N; m++) {
+      var j = (cur[lastBlockWordIdx] >>> 0) & mask;
+      var vOff = j * blockWords;
+      for (var k = 0; k < blockWords; k++) {
+        cur[k] ^= V[vOff + k];
+      }
+      scryptBlockMix(cur, next, r, tmp16);
+      tmp = cur; cur = next; next = tmp;
+    }
+
+    writeLeWords(cur, B, bOffset, blockWords);
+  }
+
+  // RFC 7914 Section 6：纯 JS 同步 scrypt(password, salt, N, r, p, dkLen)
+  function scrypt(passwordInput, saltInput, N, r, p, dkLen) {
+    validateScryptParams(N, r, p, dkLen);
+    var passwordBytes = passwordInput instanceof Uint8Array ? passwordInput : utf8Encode(String(passwordInput));
+    var saltBytes = saltInput instanceof Uint8Array ? saltInput : utf8Encode(String(saltInput));
+    if (dkLen === 0) return new Uint8Array(0);
+
+    var blockBytes = 128 * r;
+    var blockWords = 32 * r;
+    var B = pbkdf2Sha256(passwordBytes, saltBytes, 1, p * blockBytes);
+
+    var V = new Uint32Array(N * blockWords);
+    var X = new Uint32Array(blockWords);
+    var Y = new Uint32Array(blockWords);
+    var tmp16 = new Uint32Array(16);
+
+    try {
+      for (var i = 0; i < p; i++) {
+        scryptROMix(B, i * blockBytes, r, N, V, X, Y, tmp16);
+      }
+      return pbkdf2Sha256(passwordBytes, B, 1, dkLen);
+    } finally {
+      V.fill(0);
+      X.fill(0);
+      Y.fill(0);
+      tmp16.fill(0);
+      B.fill(0);
+    }
+  }
+
+  // 让出事件循环一帧（避免浏览器主线程在移动端大 N 派生时卡顿）
+  function yieldEventLoop() {
+    return new Promise(function (resolve) {
+      if (typeof setTimeout === 'function') {
+        setTimeout(resolve, 0);
+      } else {
+        resolve();
+      }
+    });
+  }
+
+  // RFC 7914 Section 6：纯 JS 异步 scrypt（分片让出主线程，输出与同步 scrypt 逐字节一致）
+  async function scryptAsync(passwordInput, saltInput, N, r, p, dkLen) {
+    validateScryptParams(N, r, p, dkLen);
+    var passwordBytes = passwordInput instanceof Uint8Array ? passwordInput : utf8Encode(String(passwordInput));
+    var saltBytes = saltInput instanceof Uint8Array ? saltInput : utf8Encode(String(saltInput));
+    if (dkLen === 0) return new Uint8Array(0);
+
+    var blockBytes = 128 * r;
+    var blockWords = 32 * r;
+    var mask = N - 1;
+    var lastBlockWordIdx = (2 * r - 1) * 16;
+    var chunkSize = 1024;
+    var B = pbkdf2Sha256(passwordBytes, saltBytes, 1, p * blockBytes);
+
+    var V = new Uint32Array(N * blockWords);
+    var X = new Uint32Array(blockWords);
+    var Y = new Uint32Array(blockWords);
+    var tmp16 = new Uint32Array(16);
+
+    try {
+      for (var lane = 0; lane < p; lane++) {
+        var bOffset = lane * blockBytes;
+        readLeWords(B, bOffset, X, blockWords);
+        var cur = X;
+        var next = Y;
+        var tmp;
+
+        for (var i = 0; i < N; i++) {
+          V.set(cur, i * blockWords);
+          scryptBlockMix(cur, next, r, tmp16);
+          tmp = cur; cur = next; next = tmp;
+          if ((i & (chunkSize - 1)) === chunkSize - 1) {
+            await yieldEventLoop();
+          }
+        }
+
+        for (var m = 0; m < N; m++) {
+          var j = (cur[lastBlockWordIdx] >>> 0) & mask;
+          var vOff = j * blockWords;
+          for (var k = 0; k < blockWords; k++) {
+            cur[k] ^= V[vOff + k];
+          }
+          scryptBlockMix(cur, next, r, tmp16);
+          tmp = cur; cur = next; next = tmp;
+          if ((m & (chunkSize - 1)) === chunkSize - 1) {
+            await yieldEventLoop();
+          }
+        }
+
+        writeLeWords(cur, B, bOffset, blockWords);
+      }
+      return pbkdf2Sha256(passwordBytes, B, 1, dkLen);
+    } finally {
+      V.fill(0);
+      X.fill(0);
+      Y.fill(0);
+      tmp16.fill(0);
+      B.fill(0);
+    }
   }
 
   // ==================== AES-256 实现（FIPS 197） ====================
@@ -1221,19 +1506,108 @@
     return (rnd % (P256_N - BIGINT_1)) + BIGINT_1;
   }
 
-  function deriveSpake2W(pin, sessionSalt) {
+  // 解析 SPAKE2 PIN 派生参数（默认使用 RFC 7914 scrypt，兼容旧版 pbkdf2-sha256）
+  function resolveSpake2MhfOpts(opts) {
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var mhf = o.mhf ? String(o.mhf) : 'scrypt';
+    var mp = o.mhfParams && typeof o.mhfParams === 'object' ? o.mhfParams : {};
+    if (mhf === 'pbkdf2-sha256') {
+      var rawIters = o.iterations !== undefined ? o.iterations : mp.iterations;
+      var iterations = rawIters !== undefined ? Number(rawIters) : PBKDF2_ITERATIONS;
+      if (!isFinite(iterations) || Math.floor(iterations) !== iterations || iterations < SPAKE2_PBKDF2_MIN_ITERS || iterations > SPAKE2_PBKDF2_MAX_ITERS) {
+        throw new Error('SPAKE2 PBKDF2 迭代次数超出安全范围（' + SPAKE2_PBKDF2_MIN_ITERS + '-' + SPAKE2_PBKDF2_MAX_ITERS + '）');
+      }
+      return {
+        mhf: 'pbkdf2-sha256',
+        iterations: iterations
+      };
+    }
+    if (mhf === 'scrypt') {
+      var rawN = o.N !== undefined ? o.N : mp.N;
+      var rawR = o.r !== undefined ? o.r : mp.r;
+      var rawP = o.p !== undefined ? o.p : mp.p;
+      var N = rawN !== undefined ? Number(rawN) : SCRYPT_DEFAULT_N;
+      var r = rawR !== undefined ? Number(rawR) : SCRYPT_DEFAULT_R;
+      var p = rawP !== undefined ? Number(rawP) : SCRYPT_DEFAULT_P;
+      if (!isFinite(N) || Math.floor(N) !== N || N < SPAKE2_SCRYPT_MIN_N || N > SPAKE2_SCRYPT_MAX_N || (N & (N - 1)) !== 0) {
+        throw new Error('SPAKE2 scrypt 参数 N 超出安全范围（' + SPAKE2_SCRYPT_MIN_N + '-' + SPAKE2_SCRYPT_MAX_N + ' 且为 2 的幂）');
+      }
+      if (!isFinite(r) || Math.floor(r) !== r || r < 1 || r > SPAKE2_SCRYPT_MAX_R) {
+        throw new Error('SPAKE2 scrypt 参数 r 超出安全范围（1-' + SPAKE2_SCRYPT_MAX_R + '）');
+      }
+      if (!isFinite(p) || Math.floor(p) !== p || p < 1 || p > SPAKE2_SCRYPT_MAX_P) {
+        throw new Error('SPAKE2 scrypt 参数 p 超出安全范围（1-' + SPAKE2_SCRYPT_MAX_P + '）');
+      }
+      if (128 * N * r > SPAKE2_SCRYPT_MAX_MEM_BYTES) {
+        throw new Error('SPAKE2 scrypt 内存预算超出客户端安全上限（最大 64 MiB）');
+      }
+      return {
+        mhf: 'scrypt',
+        N: N,
+        r: r,
+        p: p,
+        scryptFn: typeof o.scryptFn === 'function' ? o.scryptFn : null
+      };
+    }
+    throw new Error('不支持的 SPAKE2 MHF 算法：' + mhf);
+  }
+
+  // 将 32 字节原始派生结果归约到 P-256 群阶 [1, N-1]
+  function reduceWBytesToScalar(rawBytes) {
+    var bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+    var w = bytesToBigInt(bytes) % P256_N;
+    if (w === BIGINT_0) {
+      w = BIGINT_1;
+    }
+    return w;
+  }
+
+  // 派生 SPAKE2 标量 w（32 字节大端 Uint8Array）：默认 scrypt(N=16384,r=8,p=1) + 域分离盐，兼容 pbkdf2-sha256
+  function spake2DeriveW(pin, sessionSalt, opts) {
     if (pin === undefined || pin === null || String(pin).length === 0) {
       throw new Error('PIN 码不能为空');
     }
     if (sessionSalt === undefined || sessionSalt === null || String(sessionSalt).length === 0) {
       throw new Error('会话盐值不能为空');
     }
-    var wBytes = pbkdf2Sha256(utf8Encode(String(pin)), utf8Encode(String(sessionSalt)), PBKDF2_ITERATIONS, 32);
-    var w = bytesToBigInt(wBytes) % P256_N;
-    if (w === BIGINT_0) {
-      w = BIGINT_1;
+    var cfg = resolveSpake2MhfOpts(opts);
+    var pinBytes = utf8Encode(String(pin));
+    var wBytes;
+    if (cfg.mhf === 'pbkdf2-sha256') {
+      wBytes = pbkdf2Sha256(pinBytes, utf8Encode(String(sessionSalt)), cfg.iterations, 32);
+    } else {
+      var scryptSalt = utf8Encode(SPAKE2_SCRYPT_DOMAIN_PREFIX + String(sessionSalt));
+      wBytes = cfg.scryptFn
+        ? cfg.scryptFn(pinBytes, scryptSalt, cfg.N, cfg.r, cfg.p, 32)
+        : scrypt(pinBytes, scryptSalt, cfg.N, cfg.r, cfg.p, 32);
     }
-    return w;
+    return bigIntToBytes32(reduceWBytesToScalar(wBytes));
+  }
+
+  // 异步派生 SPAKE2 标量 w（32 字节大端 Uint8Array，适用于移动端浏览器非阻塞解算）
+  async function spake2DeriveWAsync(pin, sessionSalt, opts) {
+    if (pin === undefined || pin === null || String(pin).length === 0) {
+      throw new Error('PIN 码不能为空');
+    }
+    if (sessionSalt === undefined || sessionSalt === null || String(sessionSalt).length === 0) {
+      throw new Error('会话盐值不能为空');
+    }
+    var cfg = resolveSpake2MhfOpts(opts);
+    var pinBytes = utf8Encode(String(pin));
+    var wBytes;
+    if (cfg.mhf === 'pbkdf2-sha256') {
+      wBytes = pbkdf2Sha256(pinBytes, utf8Encode(String(sessionSalt)), cfg.iterations, 32);
+    } else {
+      var scryptSalt = utf8Encode(SPAKE2_SCRYPT_DOMAIN_PREFIX + String(sessionSalt));
+      wBytes = cfg.scryptFn
+        ? await cfg.scryptFn(pinBytes, scryptSalt, cfg.N, cfg.r, cfg.p, 32)
+        : await scryptAsync(pinBytes, scryptSalt, cfg.N, cfg.r, cfg.p, 32);
+    }
+    return bigIntToBytes32(reduceWBytesToScalar(wBytes));
+  }
+
+  function deriveSpake2W(pin, sessionSalt, opts) {
+    return bytesToBigInt(spake2DeriveW(pin, sessionSalt, opts));
   }
 
   // 8 字节小端长度前缀编码（RFC 9382 Section 4）
@@ -1370,8 +1744,24 @@
   }
 
   // 客户端发起 SPAKE2：生成随机标量 x 与盲化公钥 pA = x*G + w*M
-  function spake2ClientInit(pin, sessionSalt) {
-    var w = deriveSpake2W(pin, sessionSalt);
+  function spake2ClientInit(pin, sessionSalt, opts) {
+    var w = deriveSpake2W(pin, sessionSalt, opts);
+    var x = randomScalarP256();
+    var pA = pointAdd(scalarMul(x, P256_G), scalarMul(w, SPAKE2_M));
+    if (!pA) {
+      throw new Error('SPAKE2 客户端盲化点生成异常');
+    }
+    return {
+      xHex: bigIntToHex32(x),
+      wHex: bigIntToHex32(w),
+      pAHex: bytesToHex(encodePoint(pA))
+    };
+  }
+
+  // 客户端异步发起 SPAKE2（使用异步 scrypt，避免阻塞前端 UI）
+  async function spake2ClientInitAsync(pin, sessionSalt, opts) {
+    var wBytes = await spake2DeriveWAsync(pin, sessionSalt, opts);
+    var w = bytesToBigInt(wBytes);
     var x = randomScalarP256();
     var pA = pointAdd(scalarMul(x, P256_G), scalarMul(w, SPAKE2_M));
     if (!pA) {
@@ -1385,9 +1775,16 @@
   }
 
   // 服务端响应 SPAKE2：校验 pA，计算 pB = y*G + w*N、共享点 Z = y*(pA - w*M) 与派生密钥
-  function spake2ServerReply(pin, sessionSalt, pAHex) {
+  function spake2ServerReply(pin, sessionSalt, pAHex, opts) {
     var pA = decodePoint(pAHex);
-    var w = deriveSpake2W(pin, sessionSalt);
+    var w;
+    if (opts && opts.wBytes instanceof Uint8Array && opts.wBytes.length === 32) {
+      w = reduceWBytesToScalar(opts.wBytes);
+    } else if (opts && typeof opts.wHex === 'string' && opts.wHex.length === 64) {
+      w = reduceWBytesToScalar(hexToBytes(opts.wHex));
+    } else {
+      w = deriveSpake2W(pin, sessionSalt, opts);
+    }
     var y = randomScalarP256();
     var pB = pointAdd(scalarMul(y, P256_G), scalarMul(w, SPAKE2_N));
     var unblindedA = pointSub(pA, scalarMul(w, SPAKE2_M));
@@ -1477,6 +1874,13 @@
     hmacSha256: hmacSha256,
     hkdfSha256: hkdfSha256,
     pbkdf2Sha256: pbkdf2Sha256,
+    scrypt: scrypt,
+    scryptAsync: scryptAsync,
+    SCRYPT_DEFAULT_PARAMS: {
+      N: SCRYPT_DEFAULT_N,
+      r: SCRYPT_DEFAULT_R,
+      p: SCRYPT_DEFAULT_P
+    },
     aesGcmEncrypt: aes256GcmEncrypt,
     aesGcmDecrypt: aes256GcmDecrypt,
     deriveKey: deriveSessionKey,
@@ -1491,7 +1895,10 @@
     // v2 高熵密钥加密与 SPAKE2 PAKE 协议
     encryptWithRawKey: encryptWithRawKey,
     decryptWithRawKey: decryptWithRawKey,
+    spake2DeriveW: spake2DeriveW,
+    spake2DeriveWAsync: spake2DeriveWAsync,
     spake2ClientInit: spake2ClientInit,
+    spake2ClientInitAsync: spake2ClientInitAsync,
     spake2ServerReply: spake2ServerReply,
     spake2ClientFinish: spake2ClientFinish,
     spake2Rfc9382Eval: spake2Rfc9382Eval,

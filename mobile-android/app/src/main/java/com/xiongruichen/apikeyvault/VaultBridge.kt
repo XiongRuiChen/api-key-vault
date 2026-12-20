@@ -26,10 +26,19 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URI
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * WebView 原生能力桥接层，注册名称为 VaultNative
@@ -251,6 +260,11 @@ class VaultBridge(
                 }
 
                 val allowInsecureHttp = reqObj.optBoolean("allowInsecureHttp", false)
+                val pinnedCertSha256 = if (reqObj.has("pinnedCertSha256") && !reqObj.isNull("pinnedCertSha256")) {
+                    reqObj.optString("pinnedCertSha256", "").trim()
+                } else {
+                    ""
+                }
                 val policy = if (lanOnly) {
                     NetworkPolicy.checkLanUrlPolicy(url)
                 } else {
@@ -259,6 +273,10 @@ class VaultBridge(
                 if (!policy.allowed) {
                     policyBlocked = true
                     throw IllegalArgumentException(policy.reason ?: NetworkPolicy.BLOCKED_PUBLIC_HTTP_REASON)
+                }
+                if (pinnedCertSha256.isNotEmpty() && !LanCertPinning.isEligibleLanHttpsUrl(url)) {
+                    policyBlocked = true
+                    throw IllegalArgumentException("安全策略拦截：仅允许对私有局域网 HTTPS 主机启用证书指纹固定")
                 }
 
                 val method = reqObj.optString("method", "GET").trim().uppercase()
@@ -301,7 +319,7 @@ class VaultBridge(
                     requestBuilder.method(method, requestBody)
                 }
 
-                val activeClient = if (customTimeoutMs in 1000L..300000L) {
+                val timeoutClient = if (customTimeoutMs in 1000L..300000L) {
                     httpClient.newBuilder()
                         .connectTimeout(minOf(customTimeoutMs, CONNECT_TIMEOUT_SEC * 1000L), TimeUnit.MILLISECONDS)
                         .readTimeout(customTimeoutMs, TimeUnit.MILLISECONDS)
@@ -309,6 +327,11 @@ class VaultBridge(
                         .build()
                 } else {
                     httpClient
+                }
+                val activeClient = if (pinnedCertSha256.isNotEmpty()) {
+                    LanCertPinning.buildPinnedLanClient(timeoutClient, url, pinnedCertSha256)
+                } else {
+                    timeoutClient
                 }
 
                 activeClient.newCall(requestBuilder.build()).execute().use { response ->
@@ -687,5 +710,188 @@ class VaultBridge(
         pendingClipboardClear?.let { mainHandler.removeCallbacks(it) }
         pendingClipboardClear = null
         ioExecutor.shutdownNow()
+    }
+}
+
+/**
+ * 私有局域网 HTTPS 证书 SHA-256 指纹固定工具
+ * 仅允许用于私有局域网 https:// 主机，公网 HTTPS 始终强制使用系统受信任证书存储
+ */
+object LanCertPinning {
+
+    private const val SHA256_BYTES = 32
+    private const val SHA256_HEX_LEN = 64
+
+    /**
+     * 解析并校验 SHA-256 证书指纹字符串（支持冒号分隔或纯十六进制，大小写不敏感）
+     * @return 32 字节原始 SHA-256 摘要
+     */
+    fun parseSha256Fingerprint(rawFingerprint: String): ByteArray {
+        val hex = rawFingerprint
+            .trim()
+            .replace(":", "")
+            .replace(" ", "")
+        if (hex.length != SHA256_HEX_LEN) {
+            throw IllegalArgumentException("无效的 SHA-256 证书指纹长度：需为 64 位十六进制字符")
+        }
+        val bytes = ByteArray(SHA256_BYTES)
+        for (i in 0 until SHA256_BYTES) {
+            val hi = Character.digit(hex[i * 2], 16)
+            val lo = Character.digit(hex[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) {
+                throw IllegalArgumentException("无效的 SHA-256 证书指纹：包含非十六进制字符")
+            }
+            bytes[i] = ((hi shl 4) or lo).toByte()
+        }
+        return bytes
+    }
+
+    /**
+     * 计算 X.509 证书 DER 编码字节的 SHA-256 摘要（32 字节）
+     */
+    fun computeCertSha256(cert: X509Certificate): ByteArray {
+        return MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+    }
+
+    /**
+     * 将 32 字节 SHA-256 摘要格式化为大写冒号分隔字符串（如 AA:BB:...）
+     */
+    fun formatSha256ColonHex(digest: ByteArray): String {
+        val hexChars = "0123456789ABCDEF"
+        val sb = StringBuilder(digest.size * 3)
+        for (i in digest.indices) {
+            if (i > 0) sb.append(':')
+            val v = digest[i].toInt() and 0xFF
+            sb.append(hexChars[v ushr 4])
+            sb.append(hexChars[v and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    /**
+     * 校验目标 URL 是否允许启用局域网证书指纹固定：
+     * 仅允许 https:// 协议且主机严格属于私有局域网（NetworkPolicy.isPrivateLanHost）
+     */
+    fun isEligibleLanHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "https") return false
+        val host = uri.host?.trim().orEmpty()
+        if (host.isEmpty()) return false
+        return NetworkPolicy.isPrivateLanHost(host)
+    }
+
+    /**
+     * 使用恒定时间比对（MessageDigest.isEqual）校验叶子证书指纹是否与预期一致
+     */
+    fun matchesCertificate(cert: X509Certificate, pinnedCertSha256: String): Boolean {
+        val expectedDigest = parseSha256Fingerprint(pinnedCertSha256)
+        val actualDigest = computeCertSha256(cert)
+        return MessageDigest.isEqual(actualDigest, expectedDigest)
+    }
+
+    /**
+     * 校验服务端证书链首张叶子证书指纹，不匹配或证书链为空时抛出 SSLPeerUnverifiedException
+     */
+    @Throws(SSLPeerUnverifiedException::class)
+    fun verifyCertificateChain(chain: Array<out X509Certificate>?, pinnedCertSha256: String) {
+        val expectedDigest = parseSha256Fingerprint(pinnedCertSha256)
+        if (chain.isNullOrEmpty()) {
+            throw SSLPeerUnverifiedException("服务端未提供有效 X.509 证书链")
+        }
+        val actualDigest = try {
+            computeCertSha256(chain[0])
+        } catch (e: Exception) {
+            throw SSLPeerUnverifiedException("无法计算服务端证书 SHA-256 指纹：${e.message}")
+        }
+        if (!MessageDigest.isEqual(actualDigest, expectedDigest)) {
+            throw SSLPeerUnverifiedException("局域网 HTTPS 证书 SHA-256 指纹不匹配")
+        }
+    }
+
+    /**
+     * 创建仅信任指定 SHA-256 指纹叶子证书的 X509TrustManager
+     */
+    fun createTrustManager(pinnedCertSha256: String): X509TrustManager {
+        val expectedDigest = parseSha256Fingerprint(pinnedCertSha256)
+        return object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw CertificateException("局域网证书固定模式不支持客户端证书认证")
+            }
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                if (chain.isNullOrEmpty()) {
+                    throw CertificateException(
+                        "服务端未提供有效 X.509 证书链",
+                        SSLPeerUnverifiedException("服务端未提供有效 X.509 证书链")
+                    )
+                }
+                val actualDigest = computeCertSha256(chain[0])
+                if (!MessageDigest.isEqual(actualDigest, expectedDigest)) {
+                    throw CertificateException(
+                        "局域网 HTTPS 证书 SHA-256 指纹不匹配",
+                        SSLPeerUnverifiedException("局域网 HTTPS 证书 SHA-256 指纹不匹配")
+                    )
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+    }
+
+    /**
+     * 创建与指纹固定配套的 HostnameVerifier：
+     * 再次确认目标主机属于私有局域网，并用恒定时间比对 TLS 会话对端叶子证书指纹
+     */
+    fun createHostnameVerifier(pinnedCertSha256: String): HostnameVerifier {
+        val expectedDigest = parseSha256Fingerprint(pinnedCertSha256)
+        return HostnameVerifier { hostname, session ->
+            if (!NetworkPolicy.isPrivateLanHost(hostname ?: "")) {
+                return@HostnameVerifier false
+            }
+            val peerCerts = try {
+                session?.peerCertificates
+            } catch (_: SSLPeerUnverifiedException) {
+                null
+            }
+            val leaf = peerCerts?.firstOrNull() as? X509Certificate ?: return@HostnameVerifier false
+            val actualDigest = try {
+                computeCertSha256(leaf)
+            } catch (_: Exception) {
+                return@HostnameVerifier false
+            }
+            MessageDigest.isEqual(actualDigest, expectedDigest)
+        }
+    }
+
+    /**
+     * 为私有局域网 HTTPS 请求构建短生命周期指纹固定 OkHttpClient
+     * 严禁对公网主机或非 https:// 地址启用自定义 TrustManager；同时关闭重定向防止跳向公网
+     */
+    fun buildPinnedLanClient(
+        baseClient: OkHttpClient,
+        url: String,
+        pinnedCertSha256: String
+    ): OkHttpClient {
+        if (!isEligibleLanHttpsUrl(url)) {
+            throw IllegalArgumentException("安全策略拦截：仅允许对私有局域网 HTTPS 主机启用证书指纹固定")
+        }
+        val trustManager = createTrustManager(pinnedCertSha256)
+        val hostnameVerifier = createHostnameVerifier(pinnedCertSha256)
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustManager), null)
+        }
+        return baseClient.newBuilder()
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier(hostnameVerifier)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     }
 }

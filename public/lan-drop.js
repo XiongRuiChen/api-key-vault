@@ -47,12 +47,18 @@
 
   var isEmbedded = window.parent !== window;
 
-  /* 立即从 URL Hash 提取扫码带来的 PIN 并擦除历史记录 */
-  var autoPinFromHash = extractAndStripPinHash();
+  /* 立即从 URL Hash 提取扫码带来的 PIN 与可选证书指纹 fp，并擦除历史记录 */
+  var initialHashParams = extractAndStripHashParams();
+  var autoPinFromHash = initialHashParams.pin;
+  var hashFpFromUrl = initialHashParams.fp;
 
   /* 运行时内存态（会话密钥与 256-bit 房间密钥绝不写入持久化存储） */
   var state = {
     sessionSalt: '',
+    mhf: 'scrypt',
+    mhfParams: null,
+    tlsEnabled: false,
+    certFingerprint: '',
     hostDeviceName: '',
     maxFileBytes: DEFAULT_MAX_FILE_BYTES,
     defaultTtlSeconds: 600,
@@ -78,6 +84,14 @@
 
   /* DOM 引用缓存 */
   var dom = {
+    securityNotice: document.getElementById('security-notice'),
+    securityMhfText: document.getElementById('security-mhf-text'),
+    securityTlsBadge: document.getElementById('security-tls-badge'),
+    securityBoundaryNote: document.getElementById('security-boundary-note'),
+    securityFpBox: document.getElementById('security-fp-box'),
+    securityFpStatus: document.getElementById('security-fp-status'),
+    securityFpValue: document.getElementById('security-fp-value'),
+
     unlockView: document.getElementById('unlock-view'),
     workspaceView: document.getElementById('workspace-view'),
     infoBanner: document.getElementById('info-banner'),
@@ -88,6 +102,7 @@
     senderInput: document.getElementById('sender-input'),
     unlockError: document.getElementById('unlock-error'),
     btnUnlock: document.getElementById('btn-unlock'),
+    btnUnlockLabel: document.getElementById('btn-unlock-label'),
     btnDisconnect: document.getElementById('btn-disconnect'),
     btnLockInline: document.getElementById('btn-lock-inline'),
     themeDots: document.getElementById('theme-dots'),
@@ -96,6 +111,9 @@
     connLabel: document.getElementById('conn-label'),
     workspaceSender: document.getElementById('workspace-sender'),
     shutdownBanner: document.getElementById('shutdown-banner'),
+    pinRotatedBanner: document.getElementById('pin-rotated-banner'),
+    pinRotatedBannerText: document.getElementById('pin-rotated-banner-text'),
+    btnRepairRotated: document.getElementById('btn-repair-rotated'),
 
     maxSizeBadge: document.getElementById('max-size-badge'),
     composerForm: document.getElementById('composer-form'),
@@ -132,15 +150,84 @@
       .replace(/'/g, '&#39;');
   }
 
-  function extractAndStripPinHash() {
+  function extractAndStripHashParams() {
     var rawHash = window.location.hash || '';
-    if (!rawHash) return '';
-    var match = rawHash.match(/(?:^#|&)pin=([0-9A-Za-z_-]{4,16})/i);
-    if (!match) return '';
-    try {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    } catch (_) {}
-    return match[1];
+    if (!rawHash || rawHash === '#') return { pin: '', fp: '' };
+    var params = new URLSearchParams(rawHash.slice(1));
+    var rawPin = params.get('pin') || '';
+    var rawFp = params.get('fp') || '';
+    var pin = /^[0-9A-Za-z_-]{4,16}$/.test(rawPin) ? rawPin : '';
+    var fp = rawFp.trim();
+    if (pin || fp) {
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch (_) {}
+    }
+    return { pin: pin, fp: fp };
+  }
+
+  function normalizeFingerprint(fp) {
+    return String(fp || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
+  }
+
+  function renderSecurityNotice() {
+    var mhfLabel = state.mhf === 'pbkdf2-sha256' ? 'pbkdf2-sha256' : (state.mhf || 'scrypt');
+    if (dom.securityMhfText) {
+      dom.securityMhfText.textContent = 'RFC 9382 SPAKE2 · ' + mhfLabel;
+    }
+
+    var isHttps = window.location.protocol === 'https:';
+    var serverFp = String(state.certFingerprint || '').trim();
+    var normHashFp = normalizeFingerprint(hashFpFromUrl);
+    var normServerFp = normalizeFingerprint(serverFp);
+    var hasHashFp = normHashFp.length > 0;
+    var fpMatched = Boolean(isHttps && hasHashFp && normServerFp && normHashFp === normServerFp);
+    var fpMismatched = Boolean(hasHashFp && (!isHttps || !normServerFp || normHashFp !== normServerFp));
+
+    if (dom.securityNotice) {
+      dom.securityNotice.classList.toggle('is-tls', isHttps && !fpMismatched);
+      dom.securityNotice.classList.toggle('is-fp-mismatch', fpMismatched);
+    }
+
+    if (dom.securityTlsBadge) {
+      dom.securityTlsBadge.classList.toggle('hidden', !isHttps);
+    }
+
+    if (dom.securityBoundaryNote) {
+      if (fpMismatched) {
+        dom.securityBoundaryNote.textContent =
+          '安全警告：二维码携带的证书指纹与当前连接不一致（或连接被降级为 HTTP），可能存在中间人篡改，请立即核对桌面端 SHA-256 证书指纹！';
+      } else if (isHttps) {
+        dom.securityBoundaryNote.textContent =
+          '本地自签 HTTPS 已启用（浏览器 JS 无法直接读取底层 TLS 证书，请在浏览器地址栏证书详情中核对 SHA-256 指纹与桌面端一致；高敏传输推荐使用支持原生证书指纹锁定的 Android 客户端）。';
+      } else {
+        dom.securityBoundaryNote.textContent =
+          '浏览器端脚本通过局域网 HTTP 加载（可防被动监听；传输高敏主密钥建议优先使用内置离线资源的 Android 原生客户端，或在桌面端开启本地自签 HTTPS）。';
+      }
+    }
+
+    if (dom.securityFpBox && dom.securityFpValue && dom.securityFpStatus) {
+      var showFpBox = (isHttps && Boolean(serverFp)) || fpMismatched;
+      dom.securityFpBox.classList.toggle('hidden', !showFpBox);
+      dom.securityFpBox.classList.toggle('is-mismatch', fpMismatched);
+      if (showFpBox) {
+        dom.securityFpValue.textContent = serverFp || '未检测到服务端 TLS 证书指纹';
+        if (hasHashFp) {
+          dom.securityFpStatus.classList.remove('hidden', 'is-match', 'is-mismatch');
+          if (fpMatched) {
+            dom.securityFpStatus.textContent = '二维码证书指纹一致';
+            dom.securityFpStatus.classList.add('is-match');
+          } else {
+            dom.securityFpStatus.textContent = '二维码证书指纹不一致';
+            dom.securityFpStatus.classList.add('is-mismatch');
+          }
+        } else {
+          dom.securityFpStatus.classList.add('hidden');
+        }
+      }
+    }
+
+    return { isHttps: isHttps, isFpMismatch: fpMismatched };
   }
 
   function detectDefaultSender() {
@@ -407,6 +494,30 @@
     return res;
   }
 
+  function applyLanInfo(data) {
+    state.sessionSalt = String(data.sessionSalt || '');
+    state.mhf = String(data.mhf || 'scrypt');
+    state.mhfParams = data.mhfParams && typeof data.mhfParams === 'object' ? data.mhfParams : null;
+    state.tlsEnabled = Boolean(data.tlsEnabled);
+    state.certFingerprint = typeof data.certFingerprint === 'string' ? data.certFingerprint.trim() : '';
+    state.hostDeviceName = String(data.deviceName || '');
+    state.maxFileBytes = Number(data.maxFileBytes) || DEFAULT_MAX_FILE_BYTES;
+    state.defaultTtlSeconds = Number(data.ttlSeconds) || 600;
+    dom.maxSizeBadge.textContent = '最大 ' + formatBytes(state.maxFileBytes);
+    return renderSecurityNotice();
+  }
+
+  async function refreshLanSessionMeta() {
+    try {
+      var res = await fetch('/api/lan/info', { cache: 'no-store' });
+      if (!res.ok) return;
+      var data = await res.json().catch(function () { return null; });
+      if (data && data.ok && data.sessionSalt) {
+        applyLanInfo(data);
+      }
+    } catch (_) {}
+  }
+
   async function fetchLanInfo() {
     setInfoBanner('正在连接局域网服务…', false, false);
     dom.btnUnlock.disabled = true;
@@ -419,20 +530,21 @@
       if (!data || !data.ok || !data.sessionSalt) {
         throw new Error('未获取到有效的局域网会话参数');
       }
-      state.sessionSalt = String(data.sessionSalt);
-      state.hostDeviceName = String(data.deviceName || '');
-      state.maxFileBytes = Number(data.maxFileBytes) || DEFAULT_MAX_FILE_BYTES;
-      state.defaultTtlSeconds = Number(data.ttlSeconds) || 600;
-      dom.maxSizeBadge.textContent = '最大 ' + formatBytes(state.maxFileBytes);
+      var secCheck = applyLanInfo(data);
       setInfoBanner('', false, false);
       dom.btnUnlock.disabled = false;
 
-      /* 若扫码链接携带 PIN，拉取盐值后立即自动执行 SPAKE2 配对 */
+      /* 若扫码链接携带 PIN，核对证书指纹无异常后立即自动执行 SPAKE2 配对 */
       if (autoPinFromHash) {
         var pinToUse = autoPinFromHash;
         autoPinFromHash = '';
-        dom.pinInput.value = pinToUse;
-        await authenticateWithPin(pinToUse);
+        if (secCheck.isFpMismatch) {
+          showUnlockError('警告：二维码证书指纹与当前服务不一致，已中止自动配对，请先核对桌面端 SHA-256 证书指纹。');
+          showToast('二维码证书指纹不一致，已中止自动配对', 'err');
+        } else {
+          dom.pinInput.value = pinToUse;
+          await authenticateWithPin(pinToUse);
+        }
       } else {
         dom.pinInput.focus();
       }
@@ -440,6 +552,17 @@
       setInfoBanner(err.message || '无法连接局域网快传服务，请确认与主机在同一 Wi-Fi', true, true);
       dom.btnUnlock.disabled = true;
     }
+  }
+
+  function handlePinAutoRotatedFailure(serverErr) {
+    var msg =
+      (serverErr && String(serverErr)) ||
+      '桌面端检测到连续配对失败，已自动轮换 6 位配对码与会话盐，请重新扫码或输入桌面端的新 6 位配对码';
+    showUnlockError(msg);
+    showToast('桌面端已自动轮换配对码，请重新扫码或输入新 6 位 PIN', 'err');
+    dom.pinInput.value = '';
+    dom.pinInput.focus();
+    refreshLanSessionMeta();
   }
 
   async function authenticateWithPin(rawPin) {
@@ -454,7 +577,8 @@
     }
     if (
       !window.LanCrypto ||
-      typeof window.LanCrypto.spake2ClientInit !== 'function' ||
+      (typeof window.LanCrypto.spake2ClientInitAsync !== 'function' &&
+        typeof window.LanCrypto.spake2ClientInit !== 'function') ||
       typeof window.LanCrypto.spake2ClientFinish !== 'function' ||
       typeof window.LanCrypto.encryptWithRawKey !== 'function' ||
       typeof window.LanCrypto.decryptWithRawKey !== 'function' ||
@@ -467,25 +591,41 @@
     showUnlockError('');
     saveSender(dom.senderInput.value);
     dom.btnUnlock.disabled = true;
+    if (dom.btnUnlockLabel) {
+      dom.btnUnlockLabel.textContent = '正在执行 SPAKE2 安全配对…';
+    }
 
     try {
-      /* 1. SPAKE2 客户端初始化，生成盲化公钥 pA */
-      var clientState = window.LanCrypto.spake2ClientInit(pin, state.sessionSalt);
+      /* 1. SPAKE2 客户端异步初始化（默认 scrypt 非阻塞派生标量 w），生成盲化公钥 pA */
+      var activeMhf = state.mhf || 'scrypt';
+      var initOpts = { mhf: activeMhf };
+      if (state.mhfParams) {
+        initOpts.mhfParams = state.mhfParams;
+      }
+      var clientState =
+        typeof window.LanCrypto.spake2ClientInitAsync === 'function'
+          ? await window.LanCrypto.spake2ClientInitAsync(pin, state.sessionSalt, initOpts)
+          : window.LanCrypto.spake2ClientInit(pin, state.sessionSalt, initOpts);
 
-      /* 2. 发送 pA 至服务端开启握手 */
+      /* 2. 发送 pA 与协商的 MHF 至服务端开启握手 */
       var startRes = await fetch('/api/lan/pair/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           deviceName: state.sender,
-          pA: clientState.pAHex
+          pA: clientState.pAHex,
+          mhf: activeMhf
         }),
         cache: 'no-store'
       });
 
       var startData = await startRes.json().catch(function () { return null; });
       if (startRes.status === 429) {
-        showUnlockError((startData && startData.error) || '配对失败次数过多，已临时限流，请稍后再试');
+        if (startData && startData.pinRotated) {
+          handlePinAutoRotatedFailure(startData.error);
+        } else {
+          showUnlockError((startData && startData.error) || '配对失败次数过多，已临时限流，请稍后再试');
+        }
         return;
       }
       if (!startRes.ok || !startData || !startData.ok || !startData.pairId || !startData.pB || !startData.cB) {
@@ -525,7 +665,11 @@
         return;
       }
       if (finishRes.status === 429) {
-        showUnlockError((finishData && finishData.error) || '配对失败次数过多，已临时限流，请稍后再试');
+        if (finishData && finishData.pinRotated) {
+          handlePinAutoRotatedFailure(finishData.error);
+        } else {
+          showUnlockError((finishData && finishData.error) || '配对失败次数过多，已临时限流，请稍后再试');
+        }
         return;
       }
       if (!finishRes.ok || !finishData || !finishData.ok || !finishData.sessionId || !finishData.wrappedRoomKey) {
@@ -571,6 +715,9 @@
       showUnlockError(err.message || '连接失败，请检查局域网状态');
     } finally {
       dom.btnUnlock.disabled = false;
+      if (dom.btnUnlockLabel) {
+        dom.btnUnlockLabel.textContent = '验证并建立加密连接';
+      }
     }
   }
 
@@ -579,6 +726,7 @@
     dom.workspaceView.classList.remove('hidden');
     dom.btnDisconnect.classList.remove('hidden');
     dom.shutdownBanner.classList.add('hidden');
+    if (dom.pinRotatedBanner) dom.pinRotatedBanner.classList.add('hidden');
     dom.workspaceSender.value = state.sender;
     setComposerDisabled(false);
     renderInbox();
@@ -601,6 +749,7 @@
 
     dom.workspaceView.classList.add('hidden');
     dom.btnDisconnect.classList.add('hidden');
+    if (dom.pinRotatedBanner) dom.pinRotatedBanner.classList.add('hidden');
     dom.unlockView.classList.remove('hidden');
     if (showAsError && noticeText) {
       showUnlockError(noticeText);
@@ -739,6 +888,16 @@
 
     es.addEventListener('revoked', function () {
       lockSession('会话已失效或已被桌面端吊销，请重新配对', true);
+    });
+
+    es.addEventListener('pin_auto_rotated', function () {
+      var msg = '桌面端检测到跨 IP 连续配对失败，已自动轮换 6 位配对码与会话盐，如需重新接入请重新扫码或输入新的 6 位配对码。';
+      showToast('桌面端已自动轮换配对码，请重新扫码或输入新 PIN', 'err');
+      if (dom.pinRotatedBanner && dom.pinRotatedBannerText) {
+        dom.pinRotatedBannerText.textContent = msg;
+        dom.pinRotatedBanner.classList.remove('hidden');
+      }
+      refreshLanSessionMeta();
     });
 
     es.addEventListener('shutdown', function (ev) {
@@ -1317,6 +1476,12 @@
     dom.btnLockInline.addEventListener('click', function () {
       lockSession('已锁定会话并清除内存密钥');
     });
+    if (dom.btnRepairRotated) {
+      dom.btnRepairRotated.addEventListener('click', function () {
+        lockSession('桌面端已自动轮换 6 位配对码，请重新扫码或输入桌面端的新 6 位配对码', true);
+        refreshLanSessionMeta();
+      });
+    }
 
     /* 昵称变更持久化 */
     dom.workspaceSender.addEventListener('change', function () {
