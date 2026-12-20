@@ -2666,8 +2666,8 @@
     }
   }
 
-  async function handleProbeSubmit(e) {
-    e.preventDefault();
+  async function handleProbeSubmit(e, overridePrompt) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     var entry = findEntry(dom.probeSiteSelect.value);
     if (!entry) {
       showToast('请先选择一个站点', 'err');
@@ -2676,14 +2676,23 @@
     var apiKey = dom.probeKeySelect.value;
     var protocol = dom.probeProtocolSelect.value;
     var model = dom.probeModelInput.value.trim();
-    var prompt = dom.probePromptInput.value.trim();
+    var prompt = typeof overridePrompt === 'string' ? overridePrompt.trim() : dom.probePromptInput.value.trim();
     if (!model || !prompt) {
       showToast('请填写测试模型与提示词', 'err');
       return;
     }
 
+    var maxTokensEl = document.getElementById('probe-max-tokens');
+    var reasoningEl = document.getElementById('probe-reasoning-effort');
+    var maxTokens = Math.max(64, Math.min(131072, Number(maxTokensEl && maxTokensEl.value) || 16384));
+    var reasoningEffort = reasoningEl ? String(reasoningEl.value || '').trim().toLowerCase() : '';
+    var reasoningBox = document.getElementById('probe-reasoning-box');
+    var reasoningSummary = document.getElementById('probe-reasoning-summary');
+    var reasoningTextEl = document.getElementById('probe-reasoning-text');
+    var btnContinue = document.getElementById('btn-probe-continue');
+
     dom.btnProbeSend.disabled = true;
-    dom.btnProbeSend.textContent = '正在探测...';
+    dom.btnProbeSend.textContent = '正在探测（长思考最长等待 180 秒）...';
 
     try {
       var urls = buildProtocolUrls(entry.baseUrl, protocol, model);
@@ -2692,14 +2701,25 @@
 
       if (protocol === 'openai') {
         if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
-        bodyObj = { model: model, messages: [{ role: 'user', content: prompt }], max_tokens: 256, stream: false };
+        bodyObj = { model: model, messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens, stream: false };
+        if (reasoningEffort) bodyObj.reasoning_effort = reasoningEffort;
       } else if (protocol === 'anthropic') {
         if (apiKey) headers['x-api-key'] = apiKey;
         headers['anthropic-version'] = '2023-06-01';
-        bodyObj = { model: model, max_tokens: 256, messages: [{ role: 'user', content: prompt }], stream: false };
+        bodyObj = { model: model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }], stream: false };
+        if (reasoningEffort) {
+          var antBudgetMap = { low: 2048, medium: 8192, high: 24576 };
+          var antBudget = Math.min(antBudgetMap[reasoningEffort] || 8192, Math.max(1024, maxTokens - 1024));
+          if (maxTokens <= antBudget) bodyObj.max_tokens = antBudget + 4096;
+          bodyObj.thinking = { type: 'enabled', budget_tokens: antBudget };
+        }
       } else {
         if (apiKey) headers['x-goog-api-key'] = apiKey;
-        bodyObj = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 256 } };
+        bodyObj = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: maxTokens } };
+        if (reasoningEffort) {
+          var gemBudgetMap = { low: 1024, medium: 4096, high: 16384 };
+          bodyObj.generationConfig.thinkingConfig = { thinkingBudget: gemBudgetMap[reasoningEffort] || 4096 };
+        }
       }
 
       var res = await httpRequestWithPolicyConfirm({
@@ -2707,7 +2727,7 @@
         method: 'POST',
         headers: headers,
         body: JSON.stringify(bodyObj),
-        timeoutMs: 30000
+        timeoutMs: 180000
       });
 
       dom.probeResultCard.classList.remove('hidden');
@@ -2717,27 +2737,47 @@
 
       if (!res.ok) {
         dom.probeTokensBar.classList.add('hidden');
+        if (reasoningBox) reasoningBox.classList.add('hidden');
+        if (btnContinue) btnContinue.classList.add('hidden');
         dom.probeHintBox.textContent = res.status ? diagnoseHttpStatus(res.status, res.body) : (res.error || '网络连接失败');
         dom.probeHintBox.classList.remove('hidden');
         state.probeLastReply = res.body || res.error || '';
+        state.probeLastReasoning = '';
         dom.probeReplyText.textContent = state.probeLastReply.slice(0, 1200);
         return;
       }
 
-      dom.probeHintBox.classList.add('hidden');
       var replyText = '';
+      var reasoningText = '';
+      var finishReason = '';
       var tokenSummary = '';
       try {
         var json = JSON.parse(res.body);
         if (protocol === 'openai') {
           var choice = json.choices && json.choices[0];
-          replyText = (choice && choice.message && (choice.message.content || choice.message.reasoning_content)) || res.body;
+          var msg = choice && choice.message;
+          finishReason = String((choice && choice.finish_reason) || '');
+          if (msg) {
+            replyText = String(msg.content || '');
+            reasoningText = String(msg.reasoning_content || msg.reasoning || msg.thinking || '');
+          } else {
+            replyText = res.body;
+          }
           if (json.usage) {
             tokenSummary = 'Tokens: 输入 ' + (json.usage.prompt_tokens || 0) + ' / 输出 ' + (json.usage.completion_tokens || 0) + ' / 总计 ' + (json.usage.total_tokens || 0);
           }
         } else if (protocol === 'anthropic') {
+          finishReason = String(json.stop_reason || '');
           if (Array.isArray(json.content)) {
-            replyText = json.content.map(function (b) { return b.text || ''; }).join('');
+            var texts = [];
+            var thoughts = [];
+            json.content.forEach(function (b) {
+              if (!b) return;
+              if (b.type === 'thinking' && b.thinking) thoughts.push(String(b.thinking));
+              else if (b.text) texts.push(String(b.text));
+            });
+            replyText = texts.join('');
+            reasoningText = thoughts.join('');
           } else {
             replyText = res.body;
           }
@@ -2746,8 +2786,21 @@
           }
         } else {
           var cand = json.candidates && json.candidates[0];
+          finishReason = String((cand && cand.finishReason) || '');
           var parts = cand && cand.content && cand.content.parts;
-          replyText = Array.isArray(parts) ? parts.map(function (pt) { return pt.text || ''; }).join('') : res.body;
+          if (Array.isArray(parts)) {
+            var gTexts = [];
+            var gThoughts = [];
+            parts.forEach(function (pt) {
+              if (!pt || !pt.text) return;
+              if (pt.thought) gThoughts.push(String(pt.text));
+              else gTexts.push(String(pt.text));
+            });
+            replyText = gTexts.join('');
+            reasoningText = gThoughts.join('');
+          } else {
+            replyText = res.body;
+          }
           if (json.usageMetadata) {
             tokenSummary = 'Tokens: 输入 ' + (json.usageMetadata.promptTokenCount || 0) + ' / 输出 ' + (json.usageMetadata.candidatesTokenCount || 0);
           }
@@ -2756,13 +2809,55 @@
         replyText = res.body || '(空响应)';
       }
 
+      var isTruncated = ['length', 'max_tokens', 'MAX_TOKENS'].indexOf(finishReason) !== -1;
+      if (isTruncated && !replyText.trim() && reasoningText.trim()) {
+        dom.probeHintBox.textContent = '思考阶段耗尽了 max_tokens 上限 (' + finishReason + ')，正文为空。可点击「带着思路续写」直接承接推导输出正文，或调高最大 Token。';
+        dom.probeHintBox.classList.remove('hidden');
+      } else if (isTruncated) {
+        dom.probeHintBox.textContent = '回复已达到最大 Token 上限 (' + finishReason + ') 被截断，可点击「继续生成」或调高最大 Token。';
+        dom.probeHintBox.classList.remove('hidden');
+      } else {
+        dom.probeHintBox.classList.add('hidden');
+      }
+
+      if (reasoningBox && reasoningSummary && reasoningTextEl) {
+        if (reasoningText.trim()) {
+          reasoningSummary.textContent = '思考过程 (' + reasoningText.length + ' 字)';
+          reasoningTextEl.textContent = reasoningText;
+          reasoningBox.classList.remove('hidden');
+          reasoningBox.open = !replyText.trim();
+        } else {
+          reasoningBox.classList.add('hidden');
+          reasoningTextEl.textContent = '';
+        }
+      }
+
+      if (btnContinue) {
+        if (isTruncated || (!replyText.trim() && reasoningText.trim())) {
+          btnContinue.textContent = !replyText.trim() && reasoningText.trim() ? '带着思路续写' : '继续生成';
+          btnContinue.classList.remove('hidden');
+          btnContinue.onclick = function () {
+            if (!replyText.trim() && reasoningText.trim()) {
+              var excerpt = reasoningText.length > 2600 ? '...' + reasoningText.slice(-2600) : reasoningText;
+              handleProbeSubmit(null, '上一轮回复在思考阶段达到输出上限，未能输出正文。你已完成的核心推导如下：\n\n<reasoning_excerpt>\n' + excerpt + '\n</reasoning_excerpt>\n\n请不要从头重新思考，直接基于上述推导立即输出最终完整正文。');
+            } else {
+              var tail = replyText.slice(-1200);
+              handleProbeSubmit(null, '请直接从下面截断处继续输出剩余完整内容，不要重复已输出部分：\n\n' + tail);
+            }
+          };
+        } else {
+          btnContinue.classList.add('hidden');
+        }
+      }
+
       if (tokenSummary) {
-        dom.probeTokensBar.textContent = tokenSummary;
+        dom.probeTokensBar.textContent = tokenSummary + (finishReason ? ' · ' + finishReason : '');
         dom.probeTokensBar.classList.remove('hidden');
       } else {
         dom.probeTokensBar.classList.add('hidden');
       }
-      state.probeLastReply = replyText;
+      state.probeLastReply = replyText || reasoningText;
+      state.probeLastReasoning = reasoningText;
       dom.probeReplyText.textContent = replyText;
     } catch (err) {
       showToast('探测异常：' + err.message, 'err');

@@ -2114,3 +2114,27 @@ textarea:focus {
   border-color: rgba(224, 176, 112, 0.42);
   color: var(--warn);
 }
+
+
+/* 移动端探针思考链折叠区与操作行 */
+.probe-reasoning {
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(165, 138, 118, 0.08);
+  padding: 8px 10px;
+}
+.probe-reasoning summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+}
+.probe-reasoning[open] summary {
+  margin-bottom: 8px;
+}
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

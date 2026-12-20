@@ -339,6 +339,22 @@
               </div>
             </div>
 
+            <div class="field-grid-2">
+              <div class="field">
+                <label for="probe-max-tokens">最大 Token</label>
+                <input id="probe-max-tokens" type="number" min="64" max="131072" step="1024" value="16384" class="mono">
+              </div>
+              <div class="field">
+                <label for="probe-reasoning-effort">思考强度</label>
+                <select id="probe-reasoning-effort">
+                  <option value="">默认</option>
+                  <option value="low">低</option>
+                  <option value="medium">中</option>
+                  <option value="high">高</option>
+                </select>
+              </div>
+            </div>
+
             <div class="field">
               <label for="probe-prompt-input">测试提示词</label>
               <textarea id="probe-prompt-input" rows="3" placeholder="输入测试内容...">请只回复 "OK" 两个字母，不要输出其他内容。</textarea>
@@ -360,10 +376,17 @@
               <span id="probe-status-badge" class="status-badge">HTTP 200</span>
               <span id="probe-latency-badge" class="meta-pill mono">0 ms</span>
             </div>
-            <button type="button" id="btn-probe-copy" class="btn btn-sm btn-ghost">复制回复</button>
+            <div class="inline-actions">
+              <button type="button" id="btn-probe-continue" class="btn btn-sm btn-secondary hidden">继续生成</button>
+              <button type="button" id="btn-probe-copy" class="btn btn-sm btn-ghost">复制回复</button>
+            </div>
           </div>
           <div id="probe-tokens-bar" class="probe-tokens mono hidden"></div>
           <div id="probe-hint-box" class="probe-hint hidden"></div>
+          <details id="probe-reasoning-box" class="probe-reasoning hidden">
+            <summary id="probe-reasoning-summary">思考过程 (0 字)</summary>
+            <pre id="probe-reasoning-text" class="probe-reply"></pre>
+          </details>
           <pre id="probe-reply-text" class="probe-reply"></pre>
         </div>
       </section>

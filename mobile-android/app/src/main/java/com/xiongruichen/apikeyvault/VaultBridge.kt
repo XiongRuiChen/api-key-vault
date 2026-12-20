@@ -301,10 +301,11 @@ class VaultBridge(
                     requestBuilder.method(method, requestBody)
                 }
 
-                val activeClient = if (customTimeoutMs in 1000L..60000L) {
+                val activeClient = if (customTimeoutMs in 1000L..300000L) {
                     httpClient.newBuilder()
                         .connectTimeout(minOf(customTimeoutMs, CONNECT_TIMEOUT_SEC * 1000L), TimeUnit.MILLISECONDS)
                         .readTimeout(customTimeoutMs, TimeUnit.MILLISECONDS)
+                        .writeTimeout(maxOf(WRITE_TIMEOUT_SEC * 1000L, minOf(customTimeoutMs, 60000L)), TimeUnit.MILLISECONDS)
                         .build()
                 } else {
                     httpClient
