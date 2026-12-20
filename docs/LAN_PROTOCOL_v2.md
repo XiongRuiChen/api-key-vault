@@ -75,35 +75,32 @@ pB = y * G + w * N
 K  = y * (pA - w * M)       # 客户端对称计算：K = x * (pB - w * N)
 ```
 
-按照 RFC 9382 Section 4 定义，使用 8 字节小端无符号整数长度前缀 `len64le(X)` 拼接完整上下文转录 `TT`：
+按照 RFC 9382 Section 3.3 定义，使用 8 字节小端无符号整数长度前缀 `len64le(X)` 拼接完整转录 `TT`（不含额外 `Context` 字段，也不额外拼入固定点 `M` / `N`；在 LAN Drop v2 中，`A = UTF8("akv-lan-client")`，`B = UTF8("akv-lan-desktop")`）：
 
 ```text
-TT = len64le(Context)
-  || len64le(idProver)
-  || len64le(idVerifier)
-  || len64le(M_uncompressed)
-  || len64le(N_uncompressed)
-  || len64le(pA_uncompressed)
-  || len64le(pB_uncompressed)
-  || len64le(K_uncompressed)
-  || len64le(w_32bytes)
+TT = len64le(A)  || A
+  || len64le(B)  || B
+  || len64le(pA) || pA          # 65 字节 SEC1 未压缩点 04 || X || Y
+  || len64le(pB) || pB          # 65 字节 SEC1 未压缩点 04 || X || Y
+  || len64le(K)  || K           # 65 字节 SEC1 未压缩点 04 || X || Y
+  || len64le(w)  || w           # 32 字节大端标量
 ```
 
-随后按 RFC 9382 密钥调度规则派生加密根密钥 `Ke`、认证根密钥 `Ka` 与双向确认密钥 `KcA` / `KcB`：
+随后按 RFC 9382 Section 4 密钥调度规则派生加密根密钥 `Ke`、认证根密钥 `Ka` 与双向确认密钥 `KcA` / `KcB`（其中 `sessionSalt` 作为密钥确认阶段的关联数据 `AAD` 传入）：
 
 ```text
 Ke || Ka   = SHA-256(TT)                                              # Ke = 前 16 字节，Ka = 后 16 字节
-KcA || KcB = HKDF-SHA256(IKM = Ka, salt = nil, info = "ConfirmationKeys" || sessionSalt, L = 32)
+KcA || KcB = HKDF-SHA256(IKM = Ka, salt = nil, info = "ConfirmationKeys" || UTF8(sessionSalt), L = 32)
                                                                       # KcA = 前 16 字节，KcB = 后 16 字节
-cA         = HMAC-SHA256(KcA, pB_uncompressed)                        # 客户端密钥确认标签
-cB         = HMAC-SHA256(KcB, pA_uncompressed)                        # 服务端密钥确认标签
+cA         = HMAC-SHA256(KcA, TT)                                     # 客户端密钥确认标签（与 RFC 9382 Appendix B 一致）
+cB         = HMAC-SHA256(KcB, TT)                                     # 服务端密钥确认标签（与 RFC 9382 Appendix B 一致）
 ```
 
-其中 `HKDF-SHA256(IKM, salt, info, L)` 严格遵循 RFC 5869（`PRK = HKDF-Extract(salt, IKM)`，`OKM = HKDF-Expand(PRK, info, L)`；`salt = nil` 时按 RFC 5869 使用 32 字节全零盐）。
+其中 `HKDF-SHA256(IKM, salt, info, L)` 严格遵循 RFC 5869（`PRK = HKDF-Extract(salt, IKM)`，`OKM = HKDF-Expand(PRK, info, L)`；`salt = nil` 时按 RFC 5869 使用 32 字节全零盐）。`Ka`、`KcA`、`KcB` 仅用于本次握手密钥确认，不用于任何后续业务数据加密。
 
-### 2.4 应用会话密钥派生
+### 2.4 应用会话密钥派生（RFC 9382 密钥调度之后）
 
-在双方完成密钥确认后，使用 `Ke` 结合 `sessionSalt` 通过独立域分离标签派生两个互不复用的 256-bit 应用会话密钥：
+在双方完成 RFC 9382 密钥调度与 `cA` / `cB` 双向确认后，应用层再使用输出共享密钥 `Ke` 结合 `sessionSalt` 通过独立域分离标签派生两个互不复用的 256-bit 会话密钥：
 
 ```text
 authKey = HKDF-SHA256(IKM = Ke, salt = sessionSalt, info = "akv-lan-drop-v2-auth", L = 32)
