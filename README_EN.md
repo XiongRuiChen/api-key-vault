@@ -20,7 +20,16 @@
 Tried a dozen different AI API relays and now your API keys are scattered across browser tabs, sticky notes, and chat histories?!
 **Ha—! Never again!**
 
-**API Key Vault** is a **local-first, encrypted workspace** I built from scratch with **zero npm runtime dependencies**! Every key is encrypted with your master password right on your own machine—wrapped in four gorgeous frosted-glass themes, a native Windows 11 WebView2 desktop client with live theme-synced titlebars, multi-protocol live chat probing, and balance checking! *Whoosh~* Everything stays neat, fast, and locked tight!
+**API Key Vault** is a **local-first, encrypted workspace** I built from scratch with **zero npm runtime dependencies**! Every key is encrypted with your master password right on your own machine—wrapped in four gorgeous frosted-glass themes, a native Windows 11 WebView2 desktop client with live theme-synced titlebars, a native Android companion app, multi-protocol live chat probing, and balance checking! *Whoosh~* Everything stays neat, fast, and locked tight!
+
+### Security Model & Scope (v0.1.6)
+
+| Layer | Implementation | Explicit Boundary |
+| :--- | :--- | :--- |
+| **Encryption at Rest** | Native `scrypt` (Node OpenSSL / BouncyCastle `N=65536, r=8, p=1`) + `AES-256-GCM` + `AAD v2` | Zero plaintext on disk; while unlocked, decrypted entries reside in process memory and cannot defend against an already root/admin-compromised OS dumping live memory |
+| **LAN Cross-Device Sync** | RFC 9382 **SPAKE2 (P-256)** pairing + 256-bit random `roomKey` + per-request `HMAC-SHA256` & nonce anti-replay + single-NIC binding | Off by default, RAM-only relay, per-device session revocation; browser UI loads over LAN HTTP (with SHA-384 SRI & strict CSP), so the offline-bundled Android app is recommended for highest-sensitivity keys |
+| **Android Biometrics** | Prefers hardware-backed strong `AndroidKeyStore`; unsupported devices explicitly warn and require user confirmation before enabling app-level fallback | Transparent security mode badge; never silently downgrades |
+| **AI File Sandbox** | Path/symlink race checks + credential blacklist + human diff approval for writes/deletes + `.akv-backups` rollback | Directory-level confinement, not OS-level container virtualization |
 
 ---
 

@@ -222,3 +222,113 @@ test('lock() 会彻底清空内存中的 syncHistory', () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('主密码含中文、日文与复杂 Unicode 符号时加解密与验密完全准确', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-unicode-pass-'));
+  try {
+    const unicodePass = '密钥金库#キー🔐2026·αβγ!';
+    const vault = new VaultManager(dataDir);
+    vault.setup(unicodePass);
+
+    vault.createEntry({
+      name: 'Unicode 测试站点',
+      baseUrl: 'https://unicode.example/v1',
+      apiKey: 'sk-unicode-secret-值-999',
+      group: '测试',
+    });
+    vault.lock();
+
+    const reopened = new VaultManager(dataDir);
+    assert.throws(() => reopened.unlock('密钥金库#キー🔐2026·αβγ?'), (err) => err.statusCode === 401);
+    reopened.unlock(unicodePass);
+    assert.doesNotThrow(() => reopened.verifyMasterPassword(unicodePass));
+    assert.throws(() => reopened.verifyMasterPassword('wrong-unicode-密码'), (err) => err.statusCode === 401 || err.statusCode === 403);
+
+    const list = reopened.listEntries();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].apiKey, 'sk-unicode-secret-值-999');
+    reopened.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('大容量保险库压测：500 条中转站记录原子落盘、重启解密与完整校验', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-large-vault-'));
+  try {
+    const pass = 'LargeVaultStress#2026';
+    const vault = new VaultManager(dataDir);
+    vault.setup(pass);
+
+    const batch = [];
+    for (let i = 0; i < 500; i += 1) {
+      batch.push({
+        id: `stress-entry-${i}`,
+        name: `Stress Relay #${i}`,
+        baseUrl: `https://relay-${i}.example.com/v1`,
+        apiKey: `sk-stress-${String(i).padStart(4, '0')}-${'x'.repeat(32)}`,
+        group: i % 2 === 0 ? '主力' : '备用',
+        models: ['gpt-4o', 'claude-3-7-sonnet', 'gemini-2.5-pro'],
+        notes: `批量压测备注 ${i}`,
+      });
+    }
+
+    const res = vault.mergeRemoteSnapshot(batch, ['主力', '备用'], {}, { source: 'StressBatch' });
+    assert.equal(res.added, 500);
+    assert.equal(vault.listEntries().length, 500);
+    vault.lock();
+
+    const reopened = new VaultManager(dataDir);
+    reopened.unlock(pass);
+    const entries = reopened.listEntries();
+    assert.equal(entries.length, 500);
+    const sample = entries.find((e) => e.id === 'stress-entry-499');
+    assert.ok(sample);
+    assert.equal(sample.apiKey, `sk-stress-0499-${'x'.repeat(32)}`);
+    reopened.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('并发错误解锁尝试下状态一致且触发退避限流，冷却后正确密码可正常解锁', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-race-unlock-'));
+  try {
+    const pass = 'RaceSafePass#2026';
+    const vault = new VaultManager(dataDir);
+    vault.setup(pass);
+    vault.createEntry({
+      name: 'Race Relay',
+      baseUrl: 'https://race.example/v1',
+      apiKey: 'sk-race-ok',
+      group: '主力',
+    });
+    vault.lock();
+
+    const attempts = await Promise.all(
+      Array.from({ length: 6 }, (_, idx) =>
+        Promise.resolve().then(() => {
+          try {
+            vault.unlock(`wrong-pass-${idx}`);
+            return { ok: true };
+          } catch (err) {
+            return { ok: false, statusCode: err.statusCode };
+          }
+        }),
+      ),
+    );
+
+    assert.equal(attempts.every((a) => !a.ok), true);
+    assert.equal(attempts.some((a) => a.statusCode === 429), true);
+    assert.equal(vault.isUnlocked(), false);
+
+    // 模拟冷却时间过后使用正确密码解锁
+    vault.lockoutUntil = 0;
+    vault.unlock(pass);
+    assert.equal(vault.isUnlocked(), true);
+    assert.equal(vault.listEntries().length, 1);
+    vault.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
