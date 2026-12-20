@@ -608,7 +608,7 @@
         <p>支持流式 TTFT 测速、思考过程折叠、拖拽上传代码或图片附件、自动捕获并运行 HTML / SVG，以及可选开启本地沙箱目录让模型直接读写文件。</p>
         <div class="welcome-prompts">
           <button type="button" class="welcome-chip" data-quick-prompt='请只回复 "OK" 两个字母，不要输出其他内容。'>⚡ 极速连通性测试 (OK)</button>
-          <button type="button" class="welcome-chip" data-quick-prompt="请用单个完整的 HTML 文件画一只正在骑自行车的鹈鹕（包含精细的 SVG 矢量造型与流畅的踩踏板、车轮滚动和海风微交互动画），直接放在 \`\`\`html 代码块里。">鹈鹕骑自行车基准测试</button>
+          <button type="button" class="welcome-chip" data-quick-prompt="请用单个完整的 HTML 文件画一只正在骑自行车的鹈鹕（包含精细的 SVG 矢量造型与流畅的踩踏板、车轮滚动和海风微交互动画），直接放在 \`\`\`html 代码块里。">🚲 鹈鹕骑自行车基准测试</button>
           <button type="button" class="welcome-chip" data-quick-prompt="请画一个 320x200 的极简矢量 SVG 星空猫徽章，直接放在 \`\`\`svg 代码块里。">✨ 生成矢量 SVG 预览</button>
         </div>
       </div>`;
@@ -1076,7 +1076,7 @@
               finishReason: data.finishReason ?? assistantMsg.meta?.finishReason ?? null,
               truncated: Boolean(data.truncated),
               streamDropped: Boolean(data.streamDropped),
-              error: data.ok ? null : (data.hint || data.error),
+              error: data.ok ? null : ([data.error, data.hint].filter(Boolean).join(' — ') || '请求失败'),
             };
           }
         }

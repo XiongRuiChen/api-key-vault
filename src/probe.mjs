@@ -1417,13 +1417,84 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     }
   };
 
+  const extractUpstreamErr = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const obj = JSON.parse(s);
+      const msg = obj?.error?.message || obj?.message || obj?.detail || (typeof obj?.error === 'string' ? obj.error : '');
+      if (msg) return String(msg).trim().slice(0, 500);
+    } catch {}
+    return s.slice(0, 500);
+  };
+
   try {
-    const res = await fetch(url, {
+    let res = await fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+
+    // 针对常见中转站 HTTP 400 参数兼容差异，自动降级不兼容字段并静默重试一次
+    if (res.status === 400) {
+      const firstRaw = await res.text();
+      const lower = firstRaw.toLowerCase();
+      let patched = false;
+      const retryPayload = JSON.parse(JSON.stringify(payload));
+
+      if (retryPayload.stream_options && (lower.includes('stream_options') || lower.includes('include_usage'))) {
+        delete retryPayload.stream_options;
+        patched = true;
+      }
+      if (retryPayload.reasoning_effort && lower.includes('reasoning_effort')) {
+        delete retryPayload.reasoning_effort;
+        patched = true;
+      }
+      if (retryPayload.thinking && lower.includes('thinking')) {
+        delete retryPayload.thinking;
+        patched = true;
+      }
+      if (retryPayload.max_tokens && lower.includes('max_completion_tokens')) {
+        retryPayload.max_completion_tokens = retryPayload.max_tokens;
+        delete retryPayload.max_tokens;
+        patched = true;
+      } else if (retryPayload.max_tokens > 4096 && (lower.includes('max_tokens') || lower.includes('token') || lower.includes('range') || lower.includes('exceed') || lower.includes('maximum'))) {
+        const capMatch = firstRaw.match(/(?:<=|max(?:imum)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?|\[1,\s*)(\d{3,6})/i);
+        const targetCap = capMatch ? Math.max(256, Math.min(retryPayload.max_tokens - 1, Number(capMatch[1]))) : (retryPayload.max_tokens > 8192 ? 8192 : 4096);
+        if (targetCap < retryPayload.max_tokens) {
+          retryPayload.max_tokens = targetCap;
+          patched = true;
+        }
+      }
+      if (retryPayload.generationConfig?.maxOutputTokens > 8192 && (lower.includes('maxoutputtokens') || lower.includes('max_output_tokens') || lower.includes('limit'))) {
+        retryPayload.generationConfig.maxOutputTokens = 8192;
+        patched = true;
+      }
+
+      if (patched) {
+        resetIdleTimer();
+        res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(retryPayload),
+          signal: controller.signal,
+        });
+      } else {
+        const diagHeaders = extractDiagHeaders(res.headers);
+        emit('meta', { status: res.status, headers: diagHeaders, model, protocol });
+        emit('done', {
+          ok: false,
+          status: res.status,
+          latencyMs: Math.round(performance.now() - start),
+          ttftMs,
+          headers: diagHeaders,
+          error: extractUpstreamErr(firstRaw) || `HTTP ${res.status}`,
+          hint: diagnoseHttpError(res.status, firstRaw),
+        });
+        return;
+      }
+    }
 
     const diagHeaders = extractDiagHeaders(res.headers);
     emit('meta', { status: res.status, headers: diagHeaders, model, protocol });
@@ -1436,7 +1507,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
         latencyMs: Math.round(performance.now() - start),
         ttftMs,
         headers: diagHeaders,
-        error: rawText.slice(0, 1000) || `HTTP ${res.status}`,
+        error: extractUpstreamErr(rawText) || `HTTP ${res.status}`,
         hint: diagnoseHttpError(res.status, rawText),
       });
       return;
