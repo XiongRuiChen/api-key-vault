@@ -7,6 +7,7 @@
 1. **LAN Drop v2 协议重构：RFC 9382 SPAKE2 (P-256) + 每请求防重放 + 256-bit 随机房间密钥**
    - 彻底移除静态 `SHA256(salt + 6位PIN)` 的 `X-Lan-Auth` 认证机制，杜绝 6 位 PIN 被离线暴力破解的风险。
    - 在 `lan-crypto.js` 中零依赖纯 JS 实现 NIST P-256 椭圆曲线与 RFC 9382 SPAKE2 双向密钥确认握手（`/api/lan/pair/start` -> `/api/lan/pair/finish`），配对错误按 IP 限流（5 次失败锁定 15 分钟）。
+   - 严格对齐 RFC 9382 Appendix B 官方 3 组测试向量逐比特回归校验，标量乘法采用固定 256 轮 Montgomery Ladder，`pair/start` -> `pair/finish` 强制校验客户端 IP 一致性，并新增完整协议规范文档 [`docs/LAN_PROTOCOL_v2.md`](./docs/LAN_PROTOCOL_v2.md)。
    - 配对成功后由服务端下发独立 `sessionId`、每设备 `authKey` 及经 `wrapKey` 加密封装的 256-bit 随机 `roomKey`（不再由 6 位 PIN 派生消息加密密钥）。
    - 所有受保护局域网接口强制携带 `X-Lan-Session` + `X-Lan-Ts`（±60s 时间窗）+ `X-Lan-Nonce`（120s 滑动去重缓存防重放）+ `X-Lan-Sig`（HMAC-SHA256 请求签名）；SSE 改为签名换取 15 秒一次性 `ticket`。
 

@@ -861,6 +861,46 @@
     return sha256FromState(ctx.outerState, 64, innerHash);
   }
 
+  // 标准 RFC 5869 HKDF-SHA256 密钥派生
+  function hkdfSha256(ikmInput, saltInput, infoInput, outLen) {
+    if (typeof outLen !== 'number' || !isFinite(outLen) || Math.floor(outLen) !== outLen || outLen < 0 || outLen > 255 * 32) {
+      throw new Error('HKDF-SHA256 输出长度不合法');
+    }
+    var ikmBytes = ikmInput instanceof Uint8Array ? ikmInput : utf8Encode(String(ikmInput || ''));
+    var saltBytes;
+    if (saltInput === undefined || saltInput === null) {
+      saltBytes = new Uint8Array(32);
+    } else if (saltInput instanceof Uint8Array) {
+      saltBytes = saltInput.length > 0 ? saltInput : new Uint8Array(32);
+    } else {
+      var sBytes = utf8Encode(String(saltInput));
+      saltBytes = sBytes.length > 0 ? sBytes : new Uint8Array(32);
+    }
+    var infoBytes;
+    if (infoInput === undefined || infoInput === null) {
+      infoBytes = new Uint8Array(0);
+    } else if (infoInput instanceof Uint8Array) {
+      infoBytes = infoInput;
+    } else {
+      infoBytes = utf8Encode(String(infoInput));
+    }
+
+    // Extract: PRK = HMAC-SHA256(salt, IKM)
+    var prk = hmacSha256(saltBytes, ikmBytes);
+
+    // Expand: T(1) || T(2) || ...
+    var n = Math.ceil(outLen / 32);
+    var okm = new Uint8Array(n * 32);
+    var tPrev = new Uint8Array(0);
+    for (var i = 1; i <= n; i++) {
+      var counter = new Uint8Array(1);
+      counter[0] = i;
+      tPrev = hmacSha256(prk, concatBytes([tPrev, infoBytes, counter]));
+      okm.set(tPrev, (i - 1) * 32);
+    }
+    return okm.subarray(0, outLen);
+  }
+
   // 解析 32 字节原始密钥（支持 Uint8Array 或 64 位十六进制字符串）
   function normalizeRawKey(rawKey) {
     var keyBytes;
@@ -1103,20 +1143,21 @@
     return pointAdd(p1, pointNeg(p2));
   }
 
+  // 常量迭代 Montgomery Ladder 标量乘（固定 256 轮，每轮均执行一次 jacAdd 与一次 jacDouble，无数据依赖跳过分支）
   function scalarMul(scalar, pt) {
     if (!pt) return null;
     var k = mod(scalar, P256_N);
     if (k === BIGINT_0) return null;
-    var acc = { x: BIGINT_0, y: BIGINT_1, z: BIGINT_0 };
-    var addend = { x: pt.x, y: pt.y, z: BIGINT_1 };
-    while (k > BIGINT_0) {
-      if ((k & BIGINT_1) === BIGINT_1) {
-        acc = jacAdd(acc, addend);
-      }
-      addend = jacDouble(addend);
-      k >>= BIGINT_1;
+    var r0 = { x: BIGINT_0, y: BIGINT_1, z: BIGINT_0 };
+    var r1 = { x: pt.x, y: pt.y, z: BIGINT_1 };
+    for (var i = 255; i >= 0; i--) {
+      var bit = Number((k >> BigInt(i)) & BIGINT_1);
+      var sum = jacAdd(r0, r1);
+      var dbl = jacDouble(bit ? r1 : r0);
+      r0 = bit ? sum : dbl;
+      r1 = bit ? dbl : sum;
     }
-    return jacToAffine(acc);
+    return jacToAffine(r0);
   }
 
   // 编码为 65 字节非压缩点：0x04 || X(32) || Y(32)
@@ -1206,35 +1247,125 @@
     return concatBytes([lenBuf, bytes]);
   }
 
-  // 构造 SPAKE2 握手上下文转录 TT 并派生确认标签、请求签名密钥与房间密钥包裹密钥
-  function deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes) {
-    var contextBytes = utf8Encode('akv-lan-drop-spake2-v2:' + String(sessionSalt));
+  var SPAKE2_LAN_ID_A = 'akv-lan-client';
+  var SPAKE2_LAN_ID_B = 'akv-lan-desktop';
+
+  function toBytesOptional(input) {
+    if (input === undefined || input === null) {
+      return new Uint8Array(0);
+    }
+    return input instanceof Uint8Array ? input : utf8Encode(String(input));
+  }
+
+  // RFC 9382 SPAKE2-P256-SHA256-HKDF-HMAC 核心转录与密钥派生
+  function evalSpake2Schedule(idAInput, idBInput, pABytes, pBBytes, kBytes, wBytes, aadInput) {
+    var idABytes = toBytesOptional(idAInput);
+    var idBBytes = toBytesOptional(idBInput);
+    var aadBytes = toBytesOptional(aadInput);
+
     var tt = concatBytes([
-      encodeLenPrefixed(contextBytes),
+      encodeLenPrefixed(idABytes),
+      encodeLenPrefixed(idBBytes),
       encodeLenPrefixed(pABytes),
       encodeLenPrefixed(pBBytes),
-      encodeLenPrefixed(zBytes),
+      encodeLenPrefixed(kBytes),
       encodeLenPrefixed(wBytes)
     ]);
 
-    var ttHash = sha256Bytes(tt);
-    // 派生 64 字节 Ke || Ka
-    var ke = sha256Bytes(concatBytes([ttHash, utf8Encode('Ke')]));
-    var ka = sha256Bytes(concatBytes([ttHash, utf8Encode('Ka')]));
+    var hashTT = sha256Bytes(tt);
+    var ke = hashTT.subarray(0, 16);
+    var ka = hashTT.subarray(16, 32);
 
-    var kcA = hmacSha256(ka, utf8Encode('ConfirmationKeys-A'));
-    var kcB = hmacSha256(ka, utf8Encode('ConfirmationKeys-B'));
-    var cA = hmacSha256(kcA, ttHash);
-    var cB = hmacSha256(kcB, ttHash);
+    var info = concatBytes([utf8Encode('ConfirmationKeys'), aadBytes]);
+    var kc = hkdfSha256(ka, new Uint8Array(0), info, 32);
+    var kcA = kc.subarray(0, 16);
+    var kcB = kc.subarray(16, 32);
 
-    var authKey = hmacSha256(ke, utf8Encode('akv-lan-auth-key'));
-    var wrapKey = hmacSha256(ke, utf8Encode('akv-lan-wrap-key'));
+    var cA = hmacSha256(kcA, tt);
+    var cB = hmacSha256(kcB, tt);
 
     return {
-      cAHex: bytesToHex(cA),
-      cBHex: bytesToHex(cB),
+      tt: tt,
+      hashTT: hashTT,
+      ke: ke,
+      ka: ka,
+      kcA: kcA,
+      kcB: kcB,
+      cA: cA,
+      cB: cB
+    };
+  }
+
+  // 构造 LAN Drop v2 的 SPAKE2 密钥派生（基于 RFC 9382 Ke 经 HKDF-SHA256 派生 authKey / wrapKey）
+  function deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes) {
+    var saltBytes = utf8Encode(String(sessionSalt));
+    var sched = evalSpake2Schedule(
+      SPAKE2_LAN_ID_A,
+      SPAKE2_LAN_ID_B,
+      pABytes,
+      pBBytes,
+      zBytes,
+      wBytes,
+      saltBytes
+    );
+
+    var authKey = hkdfSha256(sched.ke, saltBytes, utf8Encode('akv-lan-drop-v2-auth'), 32);
+    var wrapKey = hkdfSha256(sched.ke, saltBytes, utf8Encode('akv-lan-drop-v2-wrap'), 32);
+
+    return {
+      cAHex: bytesToHex(sched.cA),
+      cBHex: bytesToHex(sched.cB),
       authKeyHex: bytesToHex(authKey),
       wrapKeyHex: bytesToHex(wrapKey)
+    };
+  }
+
+  // 确定性 RFC 9382 SPAKE2-P256-SHA256-HKDF-HMAC 评估函数（用于官方测试向量逐字节验证）
+  function spake2Rfc9382Eval(params) {
+    if (!params || typeof params !== 'object') {
+      throw new Error('RFC 9382 评估参数无效');
+    }
+    var w = bytesToBigInt(hexToBytes(params.wHex));
+    var x = bytesToBigInt(hexToBytes(params.xHex));
+    var y = bytesToBigInt(hexToBytes(params.yHex));
+
+    var pA = pointAdd(scalarMul(x, P256_G), scalarMul(w, SPAKE2_M));
+    var pB = pointAdd(scalarMul(y, P256_G), scalarMul(w, SPAKE2_N));
+    if (!pA || !pB) {
+      throw new Error('SPAKE2 盲化公钥点计算失败');
+    }
+    var kFromA = scalarMul(x, pointSub(pB, scalarMul(w, SPAKE2_N)));
+    var kFromB = scalarMul(y, pointSub(pA, scalarMul(w, SPAKE2_M)));
+    if (!kFromA || !kFromB || kFromA.x !== kFromB.x || kFromA.y !== kFromB.y) {
+      throw new Error('SPAKE2 共享点 K 一致性校验失败');
+    }
+
+    var pABytes = encodePoint(pA);
+    var pBBytes = encodePoint(pB);
+    var kBytes = encodePoint(kFromA);
+    var wBytes = bigIntToBytes32(w);
+    var sched = evalSpake2Schedule(
+      params.idA !== undefined ? params.idA : '',
+      params.idB !== undefined ? params.idB : '',
+      pABytes,
+      pBBytes,
+      kBytes,
+      wBytes,
+      params.aad !== undefined ? params.aad : ''
+    );
+
+    return {
+      pAHex: bytesToHex(pABytes),
+      pBHex: bytesToHex(pBBytes),
+      KHex: bytesToHex(kBytes),
+      TTHex: bytesToHex(sched.tt),
+      hashTTHex: bytesToHex(sched.hashTT),
+      KeHex: bytesToHex(sched.ke),
+      KaHex: bytesToHex(sched.ka),
+      KcAHex: bytesToHex(sched.kcA),
+      KcBHex: bytesToHex(sched.kcB),
+      cAHex: bytesToHex(sched.cA),
+      cBHex: bytesToHex(sched.cB)
     };
   }
 
@@ -1344,6 +1475,7 @@
     // 基础原语与编解码导出
     sha256: sha256Bytes,
     hmacSha256: hmacSha256,
+    hkdfSha256: hkdfSha256,
     pbkdf2Sha256: pbkdf2Sha256,
     aesGcmEncrypt: aes256GcmEncrypt,
     aesGcmDecrypt: aes256GcmDecrypt,
@@ -1362,6 +1494,7 @@
     spake2ClientInit: spake2ClientInit,
     spake2ServerReply: spake2ServerReply,
     spake2ClientFinish: spake2ClientFinish,
+    spake2Rfc9382Eval: spake2Rfc9382Eval,
     signLanRequest: signLanRequest,
     // P-256 曲线校验辅助（便于测试验证）
     _p256: {

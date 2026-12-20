@@ -703,6 +703,11 @@ export function createLanDropManager({ publicDir }) {
           pendingPairs.delete(pairId);
         }
 
+        if (pending && pending.ip !== clientIp) {
+          if (recordPairFailure(clientIp, res)) return;
+          return sendJson(res, 403, { ok: false, error: '配对完成请求来源 IP 与发起端不一致，已拒绝' });
+        }
+
         const matched = Boolean(
           pending &&
           pending.expiresAt > now &&

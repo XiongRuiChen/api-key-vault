@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -170,6 +171,138 @@ test('LanCrypto RFC 9382 SPAKE2 P-256 曲线点自检、握手一致性与错误
   // 不在曲线上的非法公钥点必须被拒绝
   const fakeOffCurve = '04' + '00'.repeat(31) + '01' + '00'.repeat(31) + '02';
   assert.throws(() => LanCrypto.spake2ServerReply(pin, salt, fakeOffCurve));
+});
+
+test('LanCrypto RFC 9382 Appendix B SPAKE2-P256-SHA256-HKDF-HMAC 官方测试向量逐字节校验 + HKDF-SHA256 互通', () => {
+  // 1. 验证纯 JS HKDF-SHA256 与 Node 原生 crypto.hkdfSync 逐字节一致
+  const ikm = Buffer.from('0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b', 'hex');
+  const salt = Buffer.from('000102030405060708090a0b0c', 'hex');
+  const info = Buffer.from('f0f1f2f3f4f5f6f7f8f9', 'hex');
+  const jsHkdf = Buffer.from(LanCrypto.hkdfSha256(new Uint8Array(ikm), new Uint8Array(salt), new Uint8Array(info), 42));
+  const nodeHkdf = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, info, 42));
+  assert.equal(jsHkdf.toString('hex'), nodeHkdf.toString('hex'));
+
+  // 2. RFC 9382 Appendix B Vector 1 (A='server', B='client')
+  const v1 = LanCrypto.spake2Rfc9382Eval({
+    idA: 'server',
+    idB: 'client',
+    wHex: '2ee57912099d31560b3a44b1184b9b4866e904c49d12ac5042c97dca461b1a5f',
+    xHex: '43dd0fd7215bdcb482879fca3220c6a968e66d70b1356cac18bb26c84a78d729',
+    yHex: 'dcb60106f276b02606d8ef0a328c02e4b629f84f89786af5befb0bc75b6e66be',
+    aad: '',
+  });
+  assert.equal(v1.pAHex, '04a56fa807caaa53a4d28dbb9853b9815c61a411118a6fe516a8798434751470f9010153ac33d0d5f2047ffdb1a3e42c9b4e6be662766e1eeb4116988ede5f912c');
+  assert.equal(v1.pBHex, '0406557e482bd03097ad0cbaa5df82115460d951e3451962f1eaf4367a420676d09857ccbc522686c83d1852abfa8ed6e4a1155cf8f1543ceca528afb591a1e0b7');
+  assert.equal(v1.KHex, '0412af7e89717850671913e6b469ace67bd90a4df8ce45c2af19010175e37eed69f75897996d539356e2fa6a406d528501f907e04d97515fbe83db277b715d3325');
+  assert.equal(v1.KeHex, '0e0672dc86f8e45565d338b0540abe69');
+  assert.equal(v1.KaHex, '15bdf72e2b35b5c9e5663168e960a91b');
+  assert.equal(v1.KcAHex, '00c12546835755c86d8c0db7851ae86f');
+  assert.equal(v1.KcBHex, 'a9fa3406c3b781b93d804485430ca27a');
+  assert.equal(v1.cAHex, '58ad4aa88e0b60d5061eb6b5dd93e80d9c4f00d127c65b3b35b1b5281fee38f0');
+  assert.equal(v1.cBHex, 'd3e2e547f1ae04f2dbdbf0fc4b79f8ecff2dff314b5d32fe9fcef2fb26dc459b');
+
+  // 3. RFC 9382 Appendix B Vector 2 (A='', B='client')
+  const v2 = LanCrypto.spake2Rfc9382Eval({
+    idA: '',
+    idB: 'client',
+    wHex: '0548d8729f730589e579b0475a582c1608138ddf7054b73b5381c7e883e2efae',
+    xHex: '403abbe3b1b4b9ba17e3032849759d723939a27a27b9d921c500edde18ed654b',
+    yHex: '903023b6598908936ea7c929bd761af6039577a9c3f9581064187c3049d87065',
+    aad: '',
+  });
+  assert.equal(v2.KeHex, '642f05c473c2cd79909f9a841e2f30a7');
+  assert.equal(v2.KaHex, '0bf89b18180af97353ba198789c2b963');
+  assert.equal(v2.KcAHex, 'c6be376fc7cd1301fd0a13adf3e7bffd');
+  assert.equal(v2.KcBHex, 'b7243f4ae60440a49b3f8cab3c1fba07');
+  assert.equal(v2.cAHex, '47d29e6666af1b7dd450d571233085d7a9866e4d49d2645e2df975489521232b');
+  assert.equal(v2.cBHex, '3313c5cefc361d27fb16847a91c2a73b766ffa90a4839122a9b70a2f6bd1d6df');
+
+  // 4. RFC 9382 Appendix B Vector 3 (A='server', B='')
+  const v3 = LanCrypto.spake2Rfc9382Eval({
+    idA: 'server',
+    idB: '',
+    wHex: '626e0cdc7b14c9db3e52a0b1b3a768c98e37852d5db30febe0497b14eae8c254',
+    xHex: '07adb3db6bc623d3399726bfdbfd3d15a58ea776ab8a308b00392621291f9633',
+    yHex: 'b6a4fc8dbb629d4ba51d6f91ed1532cf87adec98f25dd153a75accafafedec16',
+    aad: '',
+  });
+  assert.equal(v3.KeHex, '005184ff460da2ce59062c87733c299c');
+  assert.equal(v3.KaHex, '3521297d736598fc0a1127600efa1afb');
+  assert.equal(v3.KcAHex, 'f3da53604f0aeecea5a33be7bddf6edf');
+  assert.equal(v3.KcBHex, '9e3f86848736f159bd92b6e107ec6799');
+  assert.equal(v3.cAHex, 'bc9f9bbe99f26d0b2260e6456e05a86196a3307ec6663a18bf6ac825736533b2');
+  assert.equal(v3.cBHex, 'c2370e1bf813b086dff0d834e74425a06e6390f48f5411900276dcccc5a297ec');
+});
+
+test('SPAKE2 pair/start -> pair/finish 来源 IP 一致性校验：跨 IP 劫持返回 403 且销毁 pendingPair', async () => {
+  const manager = createLanDropManager({ publicDir: PUBLIC_DIR });
+  try {
+    const status = await manager.start({ bindIp: '127.0.0.1' });
+    const postJsonFromIp = (localAddress, reqPath, payload) =>
+      new Promise((resolve, reject) => {
+        const body = JSON.stringify(payload);
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port: status.port,
+            path: reqPath,
+            method: 'POST',
+            localAddress,
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(body),
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              raw += chunk;
+            });
+            res.on('end', () => {
+              resolve({ statusCode: res.statusCode, json: JSON.parse(raw) });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.write(body);
+        req.end();
+      });
+
+    // 1. 合法客户端从 127.0.0.1 发起 pair/start
+    const clientState = LanCrypto.spake2ClientInit(status.pin, status.sessionSalt);
+    const startRes = await postJsonFromIp('127.0.0.1', '/api/lan/pair/start', {
+      deviceName: 'LegitPhone',
+      pA: clientState.pAHex,
+    });
+    assert.equal(startRes.statusCode, 200);
+    assert.equal(startRes.json.ok, true);
+
+    const clientFinish = LanCrypto.spake2ClientFinish(
+      clientState,
+      startRes.json.sessionSalt,
+      startRes.json.pB,
+      startRes.json.cB,
+    );
+
+    // 2. 攻击者从不同源 IP (127.0.0.2) 尝试携带合法 cA 完成配对 -> 必须返回 403
+    const hijackRes = await postJsonFromIp('127.0.0.2', '/api/lan/pair/finish', {
+      pairId: startRes.json.pairId,
+      cA: clientFinish.cAHex,
+    });
+    assert.equal(hijackRes.statusCode, 403);
+    assert.equal(hijackRes.json.ok, false);
+    assert.match(hijackRes.json.error, /来源 IP 与发起端不一致/);
+
+    // 3. 原 pendingPair 已被销毁，原 IP 再次提交同一 pairId 也必须返回 401
+    const retryRes = await postJsonFromIp('127.0.0.1', '/api/lan/pair/finish', {
+      pairId: startRes.json.pairId,
+      cA: clientFinish.cAHex,
+    });
+    assert.equal(retryRes.statusCode, 401);
+  } finally {
+    await manager.stop();
+  }
 });
 
 test('QrLite 零依赖二维码生成器输出标准矩阵与合法 SVG', () => {
