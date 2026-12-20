@@ -400,15 +400,20 @@ const server = http.createServer(async (req, res) => {
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
       const abortController = new AbortController();
-      req.on('close', () => abortController.abort());
+      // 注意：POST 请求体读完后 req 会立即触发 close，必须监听 res.close 且判断 !res.writableEnded 才是真正的客户端断开
+      res.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
 
       const keepAliveTimer = setInterval(() => {
+        vault.touch();
         if (!res.writableEnded) {
           res.write(': keepalive\n\n');
         }
-      }, 25000);
+      }, 20000);
 
       const emit = (event, data) => {
         if (res.writableEnded) return;

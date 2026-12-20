@@ -424,11 +424,18 @@
     const base = esc(formatMsgMeta(meta));
     let badge = '';
     const fr = String(meta.finishReason || '');
-    const isThinkingExhausted = Boolean(meta.truncated) && !String(msg?.content || '').trim() && Boolean(String(msg?.reasoning || '').trim());
-    if (isThinkingExhausted) {
-      badge = `<span class="meta-badge-warn" title="思考过程已耗尽本次 max_tokens 额度，正文未能输出。建议调高 max_tokens 或将思考强度调低后重试">⚠ 思考阶段耗尽额度 (${esc(fr || 'length')})</span>`;
+    const hasContent = Boolean(String(msg?.content || '').trim());
+    const hasReasoning = Boolean(String(msg?.reasoning || '').trim());
+    const isThinkingDropped = Boolean(meta.streamDropped) && !hasContent && hasReasoning;
+    const isThinkingExhausted = !meta.streamDropped && Boolean(meta.truncated) && !hasContent && hasReasoning;
+    if (isThinkingDropped) {
+      badge = `<span class="meta-badge-warn" title="上游中转站或网关在模型思考途中提前断开了 SSE 连接。点击右侧「带着思路续写」可直接承接已有推导继续输出正文">上游思考途中断流 (${esc(fr || 'stream_dropped')})</span>`;
+    } else if (meta.streamDropped) {
+      badge = `<span class="meta-badge-warn" title="上游在输出途中提前断开了 SSE 连接（未收到结束标记），可点击右侧「继续生成」无缝续写">上游中途断流 (${esc(fr || 'stream_dropped')})</span>`;
+    } else if (isThinkingExhausted) {
+      badge = `<span class="meta-badge-warn" title="思考过程已耗尽本次 max_tokens 额度，正文未能输出。可点击右侧「带着思路续写」直接承接推导输出正文，或调高 max_tokens">思考阶段耗尽额度 (${esc(fr || 'length')})</span>`;
     } else if (meta.truncated) {
-      badge = `<span class="meta-badge-warn" title="模型输出达到 max_tokens 上限被截断，可点击右侧「继续生成」续写">⚠ 达到输出上限 (${esc(fr || 'length')})</span>`;
+      badge = `<span class="meta-badge-warn" title="模型输出达到 max_tokens 上限被截断，可点击右侧「继续生成」续写">达到输出上限 (${esc(fr || 'length')})</span>`;
     } else if (fr && !['stop', 'end_turn', 'STOP', 'tool_calls', 'tool_use'].includes(fr)) {
       badge = `<span class="meta-badge-warn">结束原因: ${esc(fr)}</span>`;
     }
@@ -625,12 +632,14 @@
 
         const metaHtml = renderMsgMetaHtml(m);
         const canContinue = !m.streaming && m === visible[visible.length - 1];
+        const isThinkingOnlyDrop = !String(m.content || '').trim() && Boolean(String(m.reasoning || '').trim());
+        const continueLabel = isThinkingOnlyDrop ? '带着思路续写' : '继续生成';
         return `<div class="msg-row is-assistant ${m.streaming ? 'is-streaming' : ''}" ${idAttr}>
           <div class="msg-card">${buildAssistantInnerHtml(m)}</div>
           <div class="msg-meta-row">
             <div class="msg-meta">${metaHtml}</div>
             <div class="msg-meta-acts">
-              ${canContinue ? '<button type="button" class="btn btn-xs btn-glass msg-continue-btn" data-continue-gen="1" title="如果回复被截断，点击让模型接着往下写">↻ 继续生成</button>' : ''}
+              ${canContinue ? `<button type="button" class="btn btn-xs btn-glass msg-continue-btn" data-continue-gen="1" title="${isThinkingOnlyDrop ? '保留已有思考结论摘要，直接让模型输出最终正文' : '如果回复被截断或断流，点击让模型接着往下写'}">${continueLabel}</button>` : ''}
               ${!m.streaming ? `<button type="button" class="btn btn-xs btn-glass msg-del-btn" data-del-msg="${esc(m.id || '')}" title="删除这条回复">✕ 删除</button>` : ''}
             </div>
           </div>
@@ -1066,6 +1075,7 @@
               usage: data.usage,
               finishReason: data.finishReason ?? assistantMsg.meta?.finishReason ?? null,
               truncated: Boolean(data.truncated),
+              streamDropped: Boolean(data.streamDropped),
               error: data.ok ? null : (data.hint || data.error),
             };
           }
@@ -1590,18 +1600,20 @@
     if (contBtn) {
       const lastAssistant = [...state.messages].reverse().find((m) => m.role === 'assistant');
       const hasBody = Boolean(String(lastAssistant?.content || '').trim());
-      const hasReasoning = Boolean(String(lastAssistant?.reasoning || '').trim());
-      if (lastAssistant && !hasBody && hasReasoning) {
-        // 死在思考阶段时，多轮历史不含上一轮 reasoning_content，直接续写只会让模型重新思考一遍
-        showToast('上一轮在思考阶段就耗尽了额度（正文为空），直接续写会重头再想一遍；请调高 max_tokens 或将「思考」调为低/中后重发！', 'err');
-        [$('st-max-tokens'), $('st-reasoning-effort')].forEach((el) => {
-          if (!el) return;
-          el.classList.add('studio-param-highlight');
-          setTimeout(() => el.classList.remove('studio-param-highlight'), 2400);
-        });
+      const rawReasoning = String(lastAssistant?.reasoning || '').trim();
+      if (lastAssistant && !hasBody && rawReasoning) {
+        // 思考阶段被上游断流或耗尽额度时，截取末尾核心推导结论，避免模型从零重头再想一遍
+        const excerpt = rawReasoning.length > 2600 ? `...${rawReasoning.slice(-2600)}` : rawReasoning;
+        const dropIdx = state.messages.lastIndexOf(lastAssistant);
+        if (dropIdx >= 0) state.messages.splice(dropIdx, 1);
+        renderMessages();
+        showToast('已提取上一轮末尾思考结论，正在承接思路直接生成正文...');
+        sendChat(
+          `上一轮回复在深度思考阶段被上游中断或达到输出上限，未能输出正文。你已经完成的核心推导片段如下：\n\n<reasoning_excerpt>\n${excerpt}\n</reasoning_excerpt>\n\n请不要从头重复思考，直接基于上述已完成的思路简短收尾，并立即输出最终完整正文结果。`,
+        );
         return;
       }
-      sendChat('请简短思考并直接从刚才截断的最后一个字符继续输出剩余完整内容，不要重复已输出的部分。');
+      sendChat('请简短思考并直接从刚才截断或断流的最后一个字符继续输出剩余完整内容，不要重复已输出的部分。');
       return;
     }
     const dfPrev = e.target.closest('[data-df-preview]');

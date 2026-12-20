@@ -1298,8 +1298,8 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     ...(enableTools ? SANDBOX_TOOL_DEFS : []),
   ];
   const hasTools = activeToolDefs.length > 0;
-  // 采用流式空闲超时：只要上游持续吐字就自动续期，避免长思考被固定总时长误杀
-  const idleTimeoutMs = Math.max(15000, Number(options?.idleTimeoutMs || options?.timeoutMs) || 90000);
+  // 采用流式空闲超时（默认 180 秒）：只要上游持续吐字就自动续期，避免长思考被固定总时长误杀
+  const idleTimeoutMs = Math.max(15000, Number(options?.idleTimeoutMs || options?.timeoutMs) || 180000);
 
   if (!model) {
     emit('done', { ok: false, error: '请先选择或填写测试模型', hint: '请填写模型 ID' });
@@ -1321,6 +1321,12 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       messages: buildAnthropicMessages(messages),
     };
     if (systemPrompt) payload.system = systemPrompt;
+    if (reasoningEffort) {
+      const budgetMap = { low: 2048, medium: 8192, high: 24576 };
+      const budget = Math.min(budgetMap[reasoningEffort], Math.max(1024, maxTokens - 1024));
+      if (maxTokens <= budget) payload.max_tokens = budget + 4096;
+      payload.thinking = { type: 'enabled', budget_tokens: budget };
+    }
     if (hasTools) {
       payload.tools = activeToolDefs.map((t) => ({
         name: t.name,
@@ -1400,6 +1406,10 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
   let ttftMs = null;
   let usage = null;
   let finishReason = null;
+  let sawDoneMarker = false;
+  let reasoningChars = 0;
+  let contentChars = 0;
+  let isSseStream = false;
   const markTtft = () => {
     if (ttftMs === null) {
       ttftMs = Math.round(performance.now() - start);
@@ -1445,6 +1455,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
 
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     const isSse = stream && (ct.includes('text/event-stream') || ct.includes('text/plain'));
+    isSseStream = isSse;
 
     if (!isSse || !res.body) {
       const rawText = await res.text();
@@ -1498,12 +1509,15 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
           usage = data.usage || null;
           if (data.choices?.[0]?.finish_reason) finishReason = data.choices[0].finish_reason;
           const msg = data.choices?.[0]?.message || {};
-          if (msg.reasoning_content) {
+          const msgReasoning = msg.reasoning_content || msg.reasoning || msg.thinking || '';
+          if (msgReasoning) {
             markTtft();
-            emit('reasoning', { delta: msg.reasoning_content });
+            reasoningChars += msgReasoning.length;
+            emit('reasoning', { delta: msgReasoning });
           }
           if (msg.content) {
             markTtft();
+            contentChars += msg.content.length;
             emit('content', { delta: msg.content });
           }
           if (Array.isArray(msg.tool_calls)) {
@@ -1527,6 +1541,106 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       let buffer = '';
       let anthropicBlockIdx = 0;
 
+      const processSseLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const payloadStr = line.slice(5).trim();
+        if (!payloadStr) return;
+        if (payloadStr === '[DONE]') {
+          sawDoneMarker = true;
+          return;
+        }
+
+        let evt = null;
+        try {
+          evt = JSON.parse(payloadStr);
+        } catch {
+          return;
+        }
+
+        if (protocol === 'anthropic') {
+          if (evt.type === 'message_stop') {
+            sawDoneMarker = true;
+          } else if (evt.type === 'message_start' && evt.message?.usage) {
+            usage = { ...(usage || {}), ...evt.message.usage };
+          } else if (evt.type === 'message_delta') {
+            if (evt.usage) usage = { ...(usage || {}), ...evt.usage };
+            if (evt.delta?.stop_reason) finishReason = evt.delta.stop_reason;
+          } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'tool_use') {
+            anthropicBlockIdx = evt.index ?? toolCallsMap.size;
+            markTtft();
+            recordToolCall(anthropicBlockIdx, {
+              id: evt.content_block.id || `toolu_${anthropicBlockIdx}`,
+              name: evt.content_block.name || '',
+            });
+          } else if (evt.type === 'content_block_delta') {
+            const d = evt.delta || {};
+            if (d.type === 'thinking_delta' && d.thinking) {
+              markTtft();
+              reasoningChars += d.thinking.length;
+              emit('reasoning', { delta: d.thinking });
+            } else if (d.type === 'text_delta' && d.text) {
+              markTtft();
+              contentChars += d.text.length;
+              emit('content', { delta: d.text });
+            } else if (d.type === 'input_json_delta' && d.partial_json) {
+              recordToolCall(evt.index ?? anthropicBlockIdx, { argumentsDelta: d.partial_json });
+            }
+          }
+        } else if (protocol === 'gemini') {
+          if (evt.usageMetadata) usage = evt.usageMetadata;
+          if (evt.candidates?.[0]?.finishReason) {
+            finishReason = evt.candidates[0].finishReason;
+            sawDoneMarker = true;
+          }
+          const parts = evt.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            if (part.thought && part.text) {
+              markTtft();
+              reasoningChars += part.text.length;
+              emit('reasoning', { delta: part.text });
+            } else if (part.text) {
+              markTtft();
+              contentChars += part.text.length;
+              emit('content', { delta: part.text });
+            } else if (part.functionCall) {
+              markTtft();
+              recordToolCall(toolCallsMap.size, {
+                id: `gem_${toolCallsMap.size}`,
+                name: part.functionCall.name,
+                argumentsFull: JSON.stringify(part.functionCall.args || {}),
+              });
+            }
+          }
+        } else {
+          if (evt.usage) usage = evt.usage;
+          if (evt.choices?.[0]?.finish_reason) finishReason = evt.choices[0].finish_reason;
+          const delta = evt.choices?.[0]?.delta || {};
+          const reasoningDelta = delta.reasoning_content || delta.reasoning || delta.thinking || '';
+          if (reasoningDelta) {
+            markTtft();
+            reasoningChars += reasoningDelta.length;
+            emit('reasoning', { delta: reasoningDelta });
+          }
+          if (delta.content) {
+            markTtft();
+            contentChars += delta.content.length;
+            emit('content', { delta: delta.content });
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            markTtft();
+            for (const tc of delta.tool_calls) {
+              const idx = tc.index ?? 0;
+              recordToolCall(idx, {
+                id: tc.id || undefined,
+                name: tc.function?.name || undefined,
+                argumentsDelta: tc.function?.arguments || '',
+              });
+            }
+          }
+        }
+      };
+
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -1534,90 +1648,11 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() || '';
-
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr || payloadStr === '[DONE]') continue;
-
-          let evt = null;
-          try {
-            evt = JSON.parse(payloadStr);
-          } catch {
-            continue;
-          }
-
-          if (protocol === 'anthropic') {
-            if (evt.type === 'message_start' && evt.message?.usage) {
-              usage = { ...(usage || {}), ...evt.message.usage };
-            } else if (evt.type === 'message_delta') {
-              if (evt.usage) usage = { ...(usage || {}), ...evt.usage };
-              if (evt.delta?.stop_reason) finishReason = evt.delta.stop_reason;
-            } else if (evt.type === 'content_block_start' && evt.content_block?.type === 'tool_use') {
-              anthropicBlockIdx = evt.index ?? toolCallsMap.size;
-              markTtft();
-              recordToolCall(anthropicBlockIdx, {
-                id: evt.content_block.id || `toolu_${anthropicBlockIdx}`,
-                name: evt.content_block.name || '',
-              });
-            } else if (evt.type === 'content_block_delta') {
-              const d = evt.delta || {};
-              if (d.type === 'thinking_delta' && d.thinking) {
-                markTtft();
-                emit('reasoning', { delta: d.thinking });
-              } else if (d.type === 'text_delta' && d.text) {
-                markTtft();
-                emit('content', { delta: d.text });
-              } else if (d.type === 'input_json_delta' && d.partial_json) {
-                recordToolCall(evt.index ?? anthropicBlockIdx, { argumentsDelta: d.partial_json });
-              }
-            }
-          } else if (protocol === 'gemini') {
-            if (evt.usageMetadata) usage = evt.usageMetadata;
-            if (evt.candidates?.[0]?.finishReason) finishReason = evt.candidates[0].finishReason;
-            const parts = evt.candidates?.[0]?.content?.parts || [];
-            for (const part of parts) {
-              if (part.thought && part.text) {
-                markTtft();
-                emit('reasoning', { delta: part.text });
-              } else if (part.text) {
-                markTtft();
-                emit('content', { delta: part.text });
-              } else if (part.functionCall) {
-                markTtft();
-                recordToolCall(toolCallsMap.size, {
-                  id: `gem_${toolCallsMap.size}`,
-                  name: part.functionCall.name,
-                  argumentsFull: JSON.stringify(part.functionCall.args || {}),
-                });
-              }
-            }
-          } else {
-            if (evt.usage) usage = evt.usage;
-            if (evt.choices?.[0]?.finish_reason) finishReason = evt.choices[0].finish_reason;
-            const delta = evt.choices?.[0]?.delta || {};
-            if (delta.reasoning_content) {
-              markTtft();
-              emit('reasoning', { delta: delta.reasoning_content });
-            }
-            if (delta.content) {
-              markTtft();
-              emit('content', { delta: delta.content });
-            }
-            if (Array.isArray(delta.tool_calls)) {
-              markTtft();
-              for (const tc of delta.tool_calls) {
-                const idx = tc.index ?? 0;
-                recordToolCall(idx, {
-                  id: tc.id || undefined,
-                  name: tc.function?.name || undefined,
-                  argumentsDelta: tc.function?.arguments || '',
-                });
-              }
-            }
-          }
-        }
+        for (const rawLine of lines) processSseLine(rawLine);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const rawLine of buffer.split(/\r?\n/)) processSseLine(rawLine);
       }
     }
 
@@ -1626,7 +1661,16 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       emit('tool_calls', { calls });
     }
 
-    const truncated = ['length', 'max_tokens', 'MAX_TOKENS'].includes(String(finishReason || ''));
+    // 检测上游静默断流：SSE 连接提前关闭且未收到结束标记与 finish_reason（常见于中转站/Cloudflare 思考超时断流）
+    const streamDropped =
+      isSseStream &&
+      !sawDoneMarker &&
+      !finishReason &&
+      calls.length === 0 &&
+      (reasoningChars > 0 || contentChars > 0);
+    const effectiveFinishReason = finishReason || (streamDropped ? 'stream_dropped' : null);
+    const truncated =
+      streamDropped || ['length', 'max_tokens', 'MAX_TOKENS'].includes(String(effectiveFinishReason || ''));
 
     emit('done', {
       ok: true,
@@ -1634,27 +1678,31 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       ttftMs,
       latencyMs: Math.round(performance.now() - start),
       usage,
-      finishReason,
+      finishReason: effectiveFinishReason,
       truncated,
+      streamDropped,
       headers: diagHeaders,
     });
   } catch (err) {
     const aborted = err?.name === 'AbortError';
     const isIdleTimeout = aborted && abortReason === 'timeout';
+    const hasPartial = reasoningChars > 0 || contentChars > 0;
+    const streamDropped = !aborted || isIdleTimeout ? hasPartial : false;
     const idleSec = Math.round(idleTimeoutMs / 1000);
     emit('done', {
       ok: false,
       aborted,
       latencyMs: Math.round(performance.now() - start),
       ttftMs,
-      finishReason,
-      truncated: false,
+      finishReason: finishReason || (isIdleTimeout ? 'idle_timeout' : (streamDropped ? 'stream_dropped' : null)),
+      truncated: streamDropped,
+      streamDropped,
       error: isIdleTimeout
         ? `上游连续 ${idleSec} 秒无响应，已自动断开`
         : (aborted ? '已手动停止生成' : (err?.message || '流式对话失败')),
       hint: isIdleTimeout
-        ? '上游长时间未吐出任何新内容，可能是中转站超时或断流'
-        : (aborted ? '用户取消生成' : '请检查 Base URL、网络或模型名称'),
+        ? '上游长时间未吐出任何新内容，可能是中转站超时或断流；可点击「带着已有思路继续生成」续写'
+        : (aborted ? '用户取消生成' : (streamDropped ? '上游在流式输出途中意外断开连接，可点击「带着已有思路继续生成」续写' : '请检查 Base URL、网络或模型名称')),
     });
   } finally {
     if (timer) clearTimeout(timer);
