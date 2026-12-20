@@ -2739,6 +2739,56 @@
         timeoutMs: 180000
       });
 
+      // 与桌面端对齐：遇到严格中转站返回 HTTP 400 参数不兼容时，精准降级不兼容字段并静默重试一次
+      if (res && res.status === 400) {
+        var firstRaw = String(res.body || '');
+        var lower = firstRaw.toLowerCase();
+        var patched = false;
+        var retryBody = JSON.parse(JSON.stringify(bodyObj));
+        var hasThinkingErr = /(?:^|[^a-z0-9_])thinking(?:[^a-z0-9_]|$)/.test(lower);
+        if (retryBody.reasoning_effort && lower.indexOf('reasoning_effort') !== -1) {
+          delete retryBody.reasoning_effort;
+          patched = true;
+        }
+        if (retryBody.thinking && (hasThinkingErr || lower.indexOf('extra_forbidden') !== -1 || lower.indexOf('unrecognized') !== -1 || lower.indexOf('unknown field') !== -1)) {
+          delete retryBody.thinking;
+          patched = true;
+        }
+        if (Object.prototype.hasOwnProperty.call(retryBody, 'enable_thinking') && (lower.indexOf('enable_thinking') !== -1 || lower.indexOf('extra_forbidden') !== -1 || lower.indexOf('unrecognized') !== -1 || lower.indexOf('unknown field') !== -1)) {
+          delete retryBody.enable_thinking;
+          patched = true;
+        }
+        if (retryBody.generationConfig && retryBody.generationConfig.thinkingConfig && (lower.indexOf('thinkingconfig') !== -1 || lower.indexOf('thinking_config') !== -1 || lower.indexOf('thinkingbudget') !== -1)) {
+          delete retryBody.generationConfig.thinkingConfig;
+          patched = true;
+        }
+        if (retryBody.max_tokens && lower.indexOf('max_completion_tokens') !== -1) {
+          retryBody.max_completion_tokens = retryBody.max_tokens;
+          delete retryBody.max_tokens;
+          patched = true;
+        } else if (retryBody.max_tokens > 4096 && (lower.indexOf('max_tokens') !== -1 || lower.indexOf('token') !== -1 || lower.indexOf('range') !== -1 || lower.indexOf('exceed') !== -1 || lower.indexOf('maximum') !== -1)) {
+          var capMatch = firstRaw.match(/(?:<=|max(?:imum)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?|\[1,\s*)(\d{3,6})/i);
+          var targetCap = capMatch ? Math.max(256, Math.min(retryBody.max_tokens - 1, Number(capMatch[1]))) : (retryBody.max_tokens > 8192 ? 8192 : 4096);
+          if (targetCap < retryBody.max_tokens) {
+            retryBody.max_tokens = targetCap;
+            patched = true;
+          }
+        }
+        if (retryBody.generationConfig && retryBody.generationConfig.maxOutputTokens > 8192 && (lower.indexOf('maxoutputtokens') !== -1 || lower.indexOf('max_output_tokens') !== -1 || lower.indexOf('limit') !== -1)) {
+          retryBody.generationConfig.maxOutputTokens = 8192;
+          patched = true;
+        }
+        if (patched) {
+          res = await httpRequestWithPolicyConfirm({
+            url: urls.chatUrl,
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify(retryBody),
+            timeoutMs: 180000
+          });
+        }
+      }
+
       dom.probeResultCard.classList.remove('hidden');
       dom.probeStatusBadge.textContent = 'HTTP ' + (res.status || 'ERR');
       dom.probeStatusBadge.className = 'status-badge ' + (res.ok ? 'is-ok' : 'is-err');
