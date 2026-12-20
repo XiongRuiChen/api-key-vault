@@ -88,7 +88,7 @@
         <option value="anthropic">Anthropic</option>
         <option value="gemini">Gemini</option>
       </select>
-      <input id="st-max-tokens" class="mono studio-tokens" type="number" min="64" max="131072" value="16384" title="max_tokens（推理模型思考链与正文共享额度，建议 16384~65536）" />
+      <input id="st-max-tokens" class="mono studio-tokens" type="number" min="64" max="131072" value="32768" title="max_tokens（推理模型思考链与正文共享额度，默认 32768，支持最高 131072；若模型上限更低会自动降级）" />
       <select id="st-reasoning-effort" class="studio-select studio-effort-select" title="向服务端请求关闭思考或调节强度（仅支持该参数的模型与中转站生效；DeepSeek-R1/o3 等纯推理模型会忽略）">
         <option value="">思考: 默认</option>
         <option value="off">思考: 尝试关闭</option>

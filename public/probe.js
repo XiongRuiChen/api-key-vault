@@ -1010,7 +1010,7 @@
         keyId: state.keyId === 'default' ? '' : state.keyId,
         model,
         protocol: $('st-protocol').value,
-        maxTokens: Number($('st-max-tokens').value) || 16384,
+        maxTokens: Number($('st-max-tokens').value) || 32768,
         reasoningEffort: $('st-reasoning-effort')?.value || '',
         stream: $('st-stream').checked,
         systemPrompt,
@@ -1088,11 +1088,37 @@
     return receivedToolCalls;
   }
 
-  async function sendChat(overridePrompt = null) {
+  function stitchContinuedText(prevText, contText) {
+    const prev = String(prevText || '');
+    let cont = String(contText || '');
+    const fenceCount = (prev.match(/```/g) || []).length;
+    if (fenceCount % 2 === 1) {
+      // 上一段代码块未闭合，如果续写开头又多打了 ```html / ```svg，自动剥离避免断块
+      cont = cont.replace(/^\s*```(?:html|htm|svg|xml)?\s*\r?\n/i, '');
+    }
+    const needSpace =
+      /[A-Za-z0-9"'_]$/.test(prev) &&
+      /^[A-Za-z0-9_]/.test(cont);
+    return prev + (needSpace ? ' ' : '') + cont;
+  }
+
+  function extractPreviewIncludingUnclosed(text) {
+    const closed = detectPreviewableBlocks(text);
+    if (closed.length > 0) return closed;
+    const raw = String(text || '');
+    const openMatch = raw.match(/```(html|htm|svg)\s*\r?\n([\s\S]+)$/i);
+    if (openMatch && openMatch[2].trim()) {
+      return [{ lang: openMatch[1].toLowerCase() === 'svg' ? 'svg' : 'html', code: openMatch[2].trim() }];
+    }
+    return [];
+  }
+
+  async function sendChat(overridePrompt = null, sendOpts = {}) {
     if (state.streaming) return;
     const input = $('chat-input');
     const rawPrompt = overridePrompt !== null ? overridePrompt : input.value.trim();
     if (!rawPrompt && !state.attachments.length) return;
+    const continueFromMsg = sendOpts.continueFromMsg || null;
 
     let composedContent = rawPrompt;
     const textFiles = state.attachments.filter((a) => a.kind === 'text');
@@ -1135,11 +1161,21 @@
           }
         }
 
-        // 自动提取 HTML / SVG 代码块并加载到右侧实时画布
-        const previewBlocks = detectPreviewableBlocks(assistantMsg.content);
+        // 自动提取 HTML / SVG 代码块并加载到右侧实时画布（续写轮次自动与前文拼接为完整文档）
+        let sourceForPreview = assistantMsg.content;
+        if (round === 0 && continueFromMsg && String(assistantMsg.content || '').trim()) {
+          const baseContent = continueFromMsg.stitchedContent || continueFromMsg.content || '';
+          const stitched = stitchContinuedText(baseContent, assistantMsg.content);
+          assistantMsg.stitchedContent = stitched;
+          sourceForPreview = stitched;
+        }
+        const previewBlocks = extractPreviewIncludingUnclosed(sourceForPreview);
         if (previewBlocks.length > 0) {
           const last = previewBlocks[previewBlocks.length - 1];
           loadPreview(last.code, last.lang, { switchTab: true });
+          if (assistantMsg.stitchedContent) {
+            showToast('已自动拼接两段截断代码并刷新右侧实时预览');
+          }
         }
 
         if (!toolCalls.length) {
@@ -1615,7 +1651,10 @@
         );
         return;
       }
-      sendChat('请简短思考并直接从刚才截断或断流的最后一个字符继续输出剩余完整内容，不要重复已输出的部分。');
+      sendChat(
+        '请简短思考并直接从刚才截断或断流的最后一个字符继续输出剩余完整内容，不要重复已输出的部分。',
+        { continueFromMsg: lastAssistant },
+      );
       return;
     }
     const dfPrev = e.target.closest('[data-df-preview]');

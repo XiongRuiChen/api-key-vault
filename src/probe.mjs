@@ -1286,7 +1286,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
   const protocol = options?.protocol || resolveProtocol(entry.providerType);
   const model = String(options?.model || '').trim();
   const stream = options?.stream !== false;
-  const maxTokens = Math.max(64, Math.min(131072, Number(options?.maxTokens) || 16384));
+  const maxTokens = Math.max(64, Math.min(131072, Number(options?.maxTokens) || 32768));
   const reasoningEffortRaw = String(options?.reasoningEffort || '').trim().toLowerCase();
   const reasoningEffort = ['off', 'low', 'medium', 'high'].includes(reasoningEffortRaw) ? reasoningEffortRaw : '';
   const systemPrompt = String(options?.systemPrompt || '').trim();
@@ -1487,7 +1487,8 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
         patched = true;
       } else if (retryPayload.max_tokens > 4096 && (lower.includes('max_tokens') || lower.includes('token') || lower.includes('range') || lower.includes('exceed') || lower.includes('maximum'))) {
         const capMatch = firstRaw.match(/(?:<=|max(?:imum)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?|\[1,\s*)(\d{3,6})/i);
-        const targetCap = capMatch ? Math.max(256, Math.min(retryPayload.max_tokens - 1, Number(capMatch[1]))) : (retryPayload.max_tokens > 8192 ? 8192 : 4096);
+        const fallbackCap = retryPayload.max_tokens > 16384 ? 16384 : (retryPayload.max_tokens > 8192 ? 8192 : 4096);
+        const targetCap = capMatch ? Math.max(256, Math.min(retryPayload.max_tokens - 1, Number(capMatch[1]))) : fallbackCap;
         if (targetCap < retryPayload.max_tokens) {
           retryPayload.max_tokens = targetCap;
           patched = true;

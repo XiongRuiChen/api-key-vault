@@ -2684,7 +2684,7 @@
 
     var maxTokensEl = document.getElementById('probe-max-tokens');
     var reasoningEl = document.getElementById('probe-reasoning-effort');
-    var maxTokens = Math.max(64, Math.min(131072, Number(maxTokensEl && maxTokensEl.value) || 16384));
+    var maxTokens = Math.max(64, Math.min(131072, Number(maxTokensEl && maxTokensEl.value) || 32768));
     var reasoningEffort = reasoningEl ? String(reasoningEl.value || '').trim().toLowerCase() : '';
     var reasoningBox = document.getElementById('probe-reasoning-box');
     var reasoningSummary = document.getElementById('probe-reasoning-summary');
