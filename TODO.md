@@ -104,6 +104,7 @@
 - [ ] **拆分 158KB / 166KB 单文件 `app.js`**：按功能域（认证、金库 CRUD、局域网同步、探针、设置）拆分为 ES Modules，提升可审计性与可维护性。
 
 #### 2. 协议与功能 Bug 修复
+- [ ] **`MainActivity.kt`（扫码 / 文件选择器误触发后台自动上锁）**：`v0.1.8` 新增 `onStop()` 切后台自动锁库后，拉起扫码 Activity 或系统 SAF 文件选择器（导入/导出）会触发 `MainActivity.onStop()`，导致扫码返回后直接退回锁屏入口要求重新验证。修复思路：为应用内合法拉起的子 Activity（扫码 / SAF 导入导出 / 生物识别弹窗）增加短暂豁免标记（如 `suppressNextAutoLock` + 超时兜底），返回回调后再恢复后台锁库保护。
 - [x] **`src/providers/openai.mjs`（多轮工具调用）**：已补齐 `buildOpenAiResponsesRequest()` 中 `assistant.toolCalls` 转换逻辑，支持 `/responses` 端点下的多轮工具调用。
 - [ ] **`src/providers/openai.mjs`（余额单位启发式）**：修复 `queryBalance()` 中 `maxVal > 10000 ? 500000 : 1` 的硬编码启发式误判（低余额 50 万单位制会被误算为数千美元）。
 - [x] **`src/vault.mjs`**：
