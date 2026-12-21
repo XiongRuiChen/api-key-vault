@@ -1,6 +1,6 @@
 package com.xiongruichen.apikeyvault
 
-import java.net.URI
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * 原生网络请求明文传输与局域网目标安全策略
@@ -17,6 +17,15 @@ object NetworkPolicy {
         val isLan: Boolean,
         val reason: String? = null
     )
+
+    /**
+     * 使用 OkHttp 同一 URL 解析器提取规范化主机名，避免策略校验与实际发包出现解析差异
+     */
+    fun parseHost(url: String): String? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return null
+        return trimmed.toHttpUrlOrNull()?.host?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     /**
      * 判断主机名或 IP 是否属于本地回环或 RFC 1918 私有局域网地址：
@@ -63,6 +72,7 @@ object NetworkPolicy {
 
     /**
      * 校验目标 URL 是否符合安全策略：
+     * - 使用 OkHttp toHttpUrlOrNull() 解析，确保策略校验与实际请求目标完全一致
      * - 仅允许 http / https 协议，拒绝 file / javascript / data 等非法协议
      * - 所有 https:// 请求均放行
      * - 私有局域网上的 http:// 请求放行（isCleartext = true, isLan = true）
@@ -82,18 +92,15 @@ object NetworkPolicy {
             )
         }
 
-        val uri = try {
-            URI(trimmed)
-        } catch (_: Exception) {
-            return PolicyResult(
+        val httpUrl = trimmed.toHttpUrlOrNull()
+            ?: return PolicyResult(
                 allowed = false,
                 isCleartext = false,
                 isLan = false,
-                reason = "无效的请求 URL 格式"
+                reason = "无效的请求 URL 格式或不支持的协议（仅允许 HTTP/HTTPS）"
             )
-        }
 
-        val scheme = uri.scheme?.lowercase() ?: ""
+        val scheme = httpUrl.scheme.lowercase()
         if (scheme != "http" && scheme != "https") {
             return PolicyResult(
                 allowed = false,
@@ -103,7 +110,7 @@ object NetworkPolicy {
             )
         }
 
-        val host = uri.host?.trim().orEmpty()
+        val host = httpUrl.host.trim()
         if (host.isEmpty()) {
             return PolicyResult(
                 allowed = false,

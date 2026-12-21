@@ -5,6 +5,7 @@ const ALGORITHM = 'aes-256-gcm';
 const KEY_LENGTH = 32;
 const SALT_LENGTH = 16;
 const IV_LENGTH = 12;
+const AUTH_TAG_LENGTH = 16;
 const AAD_VERSION = 2;
 const MAX_SCRYPT_MEM = 256 * 1024 * 1024;
 
@@ -39,8 +40,12 @@ function buildAad(kdfParams) {
  * @returns {{ N: number, r: number, p: number }}
  */
 export function resolveScryptParams(raw) {
-  if (!raw || typeof raw !== 'object') {
+  // 仅当旧版信封未记录 kdfParams（undefined / null）时回退兼容参数
+  if (raw === undefined || raw === null) {
     return { ...LEGACY_SCRYPT_PARAMS };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('无效的 scrypt KDF 参数');
   }
   const N = Number(raw.N);
   const r = Number(raw.r);
@@ -48,10 +53,10 @@ export function resolveScryptParams(raw) {
   const isPowerOfTwo = Number.isInteger(N) && N >= 16384 && N <= 131072 && (N & (N - 1)) === 0;
   const validR = Number.isInteger(r) && r >= 1 && r <= 16;
   const validP = Number.isInteger(p) && p >= 1 && p <= 4;
-  // 严格限制 scrypt 估算内存总量不超过 256 MiB
+  // 严格限制 scrypt 估算内存总量不超过 256 MiB，越界直接拒绝（禁止静默降级）
   const estimatedMem = 128 * N * r;
   if (!isPowerOfTwo || !validR || !validP || estimatedMem > MAX_SCRYPT_MEM) {
-    return { ...LEGACY_SCRYPT_PARAMS };
+    throw new Error('无效的 scrypt KDF 参数或超出内存预算');
   }
   return { N, r, p };
 }
@@ -86,11 +91,17 @@ export function deriveKey(password, salt, params = DEFAULT_SCRYPT_PARAMS) {
 export function encryptWithKey(payload, key, salt, kdfParams = DEFAULT_SCRYPT_PARAMS) {
   const safeParams = resolveScryptParams(kdfParams);
   const iv = crypto.randomBytes(IV_LENGTH);
-  const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
+  const cipher = crypto.createCipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
   cipher.setAAD(buildAad(safeParams));
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
-  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const authTag = cipher.getAuthTag();
+  let encrypted;
+  let authTag;
+  try {
+    encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    authTag = cipher.getAuthTag();
+  } finally {
+    plaintext.fill(0);
+  }
 
   return {
     version: 1,
@@ -128,7 +139,26 @@ export function encryptWithPassword(payload, password, kdfParams = DEFAULT_SCRYP
  * @returns {{ data: any, key: Buffer, salt: Buffer, kdfParams: { N: number, r: number, p: number } }}
  */
 export function decryptWithPassword(envelope, password) {
-  if (!envelope || typeof envelope !== 'object' || !envelope.salt || !envelope.iv || !envelope.authTag || !envelope.ciphertext) {
+  if (
+    !envelope ||
+    typeof envelope !== 'object' ||
+    typeof envelope.salt !== 'string' ||
+    typeof envelope.iv !== 'string' ||
+    typeof envelope.authTag !== 'string' ||
+    typeof envelope.ciphertext !== 'string' ||
+    !envelope.salt ||
+    !envelope.iv ||
+    !envelope.authTag ||
+    !envelope.ciphertext
+  ) {
+    throw new Error('无效的加密数据格式');
+  }
+
+  // 校验算法标识，防止算法替换或未知信封格式绕过校验
+  if (envelope.cipher !== undefined && envelope.cipher !== ALGORITHM) {
+    throw new Error('无效的加密数据格式');
+  }
+  if (envelope.kdf !== undefined && envelope.kdf !== 'scrypt') {
     throw new Error('无效的加密数据格式');
   }
 
@@ -136,23 +166,34 @@ export function decryptWithPassword(envelope, password) {
   const iv = Buffer.from(envelope.iv, 'base64');
   const authTag = Buffer.from(envelope.authTag, 'base64');
   const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+
+  // 严格校验 salt / iv / authTag 字节长度，阻断截断 Tag 攻击
+  if (salt.length !== SALT_LENGTH || iv.length !== IV_LENGTH || authTag.length !== AUTH_TAG_LENGTH) {
+    throw new Error('无效的加密数据格式');
+  }
+
   const kdfParams = resolveScryptParams(envelope.kdfParams);
 
   const key = deriveKey(password, salt, kdfParams);
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
+  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
   // v2 信封使用 AAD 保护 kdfParams（按原始解析数值构造，篡改即触发 AuthTag 校验失败）；旧版无 aadVersion 保持向后兼容
   if (envelope.aadVersion === AAD_VERSION) {
     decipher.setAAD(buildAad(envelope.kdfParams));
   }
   decipher.setAuthTag(authTag);
 
+  let decrypted = null;
   try {
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const data = JSON.parse(decrypted.toString('utf8'));
     return { data, key, salt, kdfParams };
   } catch {
     key.fill(0);
     throw new Error('主密码错误或数据已损坏');
+  } finally {
+    if (decrypted) {
+      decrypted.fill(0);
+    }
   }
 }
 

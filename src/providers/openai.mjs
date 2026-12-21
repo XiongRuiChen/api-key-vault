@@ -151,6 +151,21 @@ export function buildOpenAiResponsesRequest(entry, options, activeToolDefs = [])
       });
       continue;
     }
+    if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+      if (m.content) {
+        input.push({ role: 'assistant', content: String(m.content) });
+      }
+      for (let i = 0; i < m.toolCalls.length; i += 1) {
+        const tc = m.toolCalls[i];
+        input.push({
+          type: 'function_call',
+          call_id: tc.id || `call_${i}`,
+          name: tc.name,
+          arguments: typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments || {}),
+        });
+      }
+      continue;
+    }
     if (m.role === 'user' && Array.isArray(m.images) && m.images.length > 0) {
       const content = [];
       if (m.content) content.push({ type: 'input_text', text: String(m.content) });
@@ -461,6 +476,7 @@ export async function queryCustomBalance(entry, options = {}) {
   const checkedAt = new Date().toISOString();
   const cfg = entry?.balanceConfig;
   const includeRaw = Boolean(options.includeRaw);
+  const allowLocalRelay = Boolean(options.allowLocalRelay ?? entry?.allowLocalRelay);
   const currency = String(cfg?.currency || '$').trim() || '$';
   const scope = cfg?.scope === 'token' ? 'token' : 'wallet';
   const divisor = Number(cfg?.divisor) > 0 ? Number(cfg.divisor) : 1;
@@ -468,6 +484,7 @@ export async function queryCustomBalance(entry, options = {}) {
   if (!cfg || !cfg.url) return balanceFail(currency, scope, 'custom', checkedAt, '请填写自定义余额接口地址');
 
   let requestUrl = '';
+  let safeRequestUrl = '';
   try {
     const rawUrl = String(cfg.url).trim();
     if (rawUrl.startsWith('/')) {
@@ -477,6 +494,7 @@ export async function queryCustomBalance(entry, options = {}) {
       if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('自定义余额地址仅支持 http:// 或 https://');
       requestUrl = u.href;
     }
+    safeRequestUrl = requestUrl;
 
     const method = String(cfg.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
     const authType = String(cfg.authType || 'bearer');
@@ -485,14 +503,19 @@ export async function queryCustomBalance(entry, options = {}) {
     if (authType === 'bearer' && entry.apiKey && !hasHeader('authorization')) headers.Authorization = `Bearer ${entry.apiKey}`;
     else if (authType === 'x-api-key' && entry.apiKey && !hasHeader('x-api-key')) headers['x-api-key'] = entry.apiKey;
     else if (authType === 'query' && entry.apiKey) {
+      const paramName = cfg.queryParam || 'key';
       const u = new URL(requestUrl);
-      u.searchParams.set(cfg.queryParam || 'key', entry.apiKey);
+      u.searchParams.set(paramName, entry.apiKey);
       requestUrl = u.href;
+      // 脱敏对外返回的 requestUrl，防止 API Key 明文泄露到诊断日志或响应体
+      const masked = new URL(requestUrl);
+      masked.searchParams.set(paramName, '***');
+      safeRequestUrl = masked.href;
     }
 
-    const res = await fetchWithTimeout(requestUrl, { method, headers }, 10000);
+    const res = await fetchWithTimeout(requestUrl, { method, headers, allowLocalRelay }, 10000);
     const rawPreview = res.json !== null ? JSON.stringify(res.json, null, 2).slice(0, 6000) : String(res.text || '').slice(0, 2000);
-    const rawExtra = includeRaw ? { rawJson: rawPreview, requestUrl, status: res.status } : {};
+    const rawExtra = includeRaw ? { rawJson: rawPreview, requestUrl: safeRequestUrl, status: res.status } : {};
 
     if (!res.ok) {
       const errMsg = res.json?.error?.message || res.json?.message || `HTTP ${res.status}`;
@@ -528,16 +551,20 @@ export async function queryCustomBalance(entry, options = {}) {
     };
   } catch (err) {
     const message = err?.name === 'AbortError' ? '自定义余额接口超时（10秒）' : (err?.message || '自定义余额查询失败');
-    return balanceFail(currency, scope, cfg.url, checkedAt, message, includeRaw ? { rawJson: '', requestUrl, status: 0 } : {});
+    return balanceFail(currency, scope, cfg.url, checkedAt, message, includeRaw ? { rawJson: '', requestUrl: safeRequestUrl, status: 0 } : {});
   }
 }
 
 /**
  * 查询中转站余额/额度（优先执行自定义余额配置，未配置时自动兼容 One-API / New-API 等常见协议）
- * @param {{ baseUrl: string, apiKey: string, balanceConfig?: object|null }} entry
+ * @param {{ baseUrl: string, apiKey: string, balanceConfig?: object|null, allowLocalRelay?: boolean }} entry
+ * @param {{ allowLocalRelay?: boolean }} [options]
  */
-export async function queryBalance(entry) {
-  if (entry?.balanceConfig && entry.balanceConfig.url) return queryCustomBalance(entry, { includeRaw: false });
+export async function queryBalance(entry, options = {}) {
+  const allowLocalRelay = Boolean(options?.allowLocalRelay ?? entry?.allowLocalRelay);
+  if (entry?.balanceConfig && entry.balanceConfig.url) {
+    return queryCustomBalance(entry, { includeRaw: false, allowLocalRelay });
+  }
   const checkedAt = new Date().toISOString();
   try {
     const { clean, origin, pathname } = parseBaseUrl(entry.baseUrl);
@@ -545,7 +572,7 @@ export async function queryBalance(entry) {
 
     // 1. 优先尝试 New-API / One-API 令牌余额接口 (/api/usage/token)
     try {
-      const tokenRes = await fetchWithTimeout(`${origin}/api/usage/token`, { method: 'GET', headers }, 8000);
+      const tokenRes = await fetchWithTimeout(`${origin}/api/usage/token`, { method: 'GET', headers, allowLocalRelay }, 8000);
       const d = tokenRes.ok && tokenRes.json ? (tokenRes.json.data || tokenRes.json) : null;
       const hasFields = d && (typeof d.total_granted === 'number' || typeof d.total_available === 'number' || typeof d.total_used === 'number' || typeof d.unlimited_quota === 'boolean');
       if (hasFields) {
@@ -561,13 +588,15 @@ export async function queryBalance(entry) {
           source: '/api/usage/token', checkedAt, error: null,
         };
       }
-    } catch {
-      // 回退到 OpenAI 兼容账单接口
+    } catch (err) {
+      // 安全拦截错误（SSRF / 重定向）直接向上抛出，不静默回退
+      if (/安全限制|安全策略拦截/.test(String(err?.message || ''))) throw err;
+      // 其他网络错误回退到 OpenAI 兼容账单接口
     }
 
     // 2. 回退尝试 OpenAI / One-API 标准账单接口 (/v1/dashboard/billing/subscription & usage)
     const apiBase = /\/v\d+$/i.test(pathname) ? clean : `${origin}/v1`;
-    const subRes = await fetchWithTimeout(`${apiBase}/dashboard/billing/subscription`, { method: 'GET', headers }, 10000);
+    const subRes = await fetchWithTimeout(`${apiBase}/dashboard/billing/subscription`, { method: 'GET', headers, allowLocalRelay }, 10000);
     if (subRes.ok && subRes.json && (typeof subRes.json.hard_limit_usd === 'number' || typeof subRes.json.system_hard_limit_usd === 'number')) {
       const totalUsd = roundUsd(Number(subRes.json.hard_limit_usd ?? subRes.json.system_hard_limit_usd ?? 0));
       const endDate = new Date();
@@ -576,7 +605,7 @@ export async function queryBalance(entry) {
       startDate.setDate(startDate.getDate() - 99);
       let usedUsd = null;
       try {
-        const usageRes = await fetchWithTimeout(`${apiBase}/dashboard/billing/usage?start_date=${formatDate(startDate)}&end_date=${formatDate(endDate)}`, { method: 'GET', headers }, 10000);
+        const usageRes = await fetchWithTimeout(`${apiBase}/dashboard/billing/usage?start_date=${formatDate(startDate)}&end_date=${formatDate(endDate)}`, { method: 'GET', headers, allowLocalRelay }, 10000);
         if (usageRes.ok && usageRes.json && typeof usageRes.json.total_usage === 'number') usedUsd = roundUsd(usageRes.json.total_usage / 100);
       } catch {
         // 用量接口失败时仍返回总额度

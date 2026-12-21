@@ -28,7 +28,7 @@ test('streamChatStudio：上游在思考途中静默断流（无 [DONE] 且无 f
     let donePayload = null;
 
     await streamChatStudio(
-      { baseUrl, apiKey: 'sk-mock', protocol: 'openai' },
+      { baseUrl, apiKey: 'sk-mock', protocol: 'openai', allowLocalRelay: true },
       { model: 'deepseek-reasoner', messages: [{ role: 'user', content: 'hi' }], stream: true },
       (evt, data) => {
         if (evt === 'reasoning') reasoning += data.delta;
@@ -64,7 +64,7 @@ test('streamChatStudio：完整 SSE 流（含无末尾换行的尾行与 delta.r
     let donePayload = null;
 
     await streamChatStudio(
-      { baseUrl, apiKey: 'sk-mock', protocol: 'openai' },
+      { baseUrl, apiKey: 'sk-mock', protocol: 'openai', allowLocalRelay: true },
       { model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'hi' }], stream: true },
       (evt, data) => {
         if (evt === 'reasoning') reasoning += data.delta;
@@ -106,7 +106,7 @@ test('streamChatStudio：Anthropic 协议设置 reasoningEffort 时自动透传 
     let donePayload = null;
 
     await streamChatStudio(
-      { baseUrl, apiKey: 'sk-ant-mock', protocol: 'anthropic' },
+      { baseUrl, apiKey: 'sk-ant-mock', protocol: 'anthropic', allowLocalRelay: true },
       { protocol: 'anthropic', model: 'claude-3-7-sonnet', reasoningEffort: 'medium', maxTokens: 16384, messages: [{ role: 'user', content: 'hi' }], stream: true },
       (evt, data) => {
         if (evt === 'reasoning') reasoning += data.delta;
@@ -149,7 +149,7 @@ test('streamChatStudio：reasoningEffort=off 透传关闭思考参数，且遇�
     let content = '';
     let donePayload = null;
     await streamChatStudio(
-      { baseUrl, apiKey: 'sk-mock', protocol: 'openai' },
+      { baseUrl, apiKey: 'sk-mock', protocol: 'openai', allowLocalRelay: true },
       { protocol: 'openai', model: 'glm-5.3-flash', reasoningEffort: 'off', messages: [{ role: 'user', content: 'hi' }], stream: true },
       (evt, data) => {
         if (evt === 'content') content += data.delta;

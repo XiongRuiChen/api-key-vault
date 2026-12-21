@@ -2,6 +2,31 @@
 
 All notable changes to **API Key Vault** are documented in this file.
 
+## [0.1.8] - 2026-12-21
+
+### Security (P0 + P1 Full Hardening)
+- **Cryptography & Randomness**:
+  - `src/crypto.mjs` & `VaultCrypto.kt`: enforced strict `salt=16`, `iv=12`, `authTag=16` byte lengths, `{ authTagLength: 16 }` on `createDecipheriv`, `cipher`/`kdf` envelope validation, throwing on invalid/out-of-bounds `kdfParams` (removing silent `N=16384` downgrade), and `finally` zeroization of plaintext/decrypted buffers.
+  - `public/lan-crypto.js` (and Android byte-identical copy): removed `Date.now() + Math.random()` CSPRNG fallback (now fails closed), zeroized `SHA256_W` and AES-GCM scratch buffers, bound `mhf` + `mhfParams` into SPAKE2 AAD, and switched `randomScalarP256` to 48-byte wide reduction.
+- **Main Vault CSP & Stored XSS Elimination**:
+  - Added strict `Content-Security-Policy` to `src/server.mjs` and immediate request stream termination on oversized HTTP 413 uploads.
+  - Strictly sanitized `lastTest`, `lastPing`, `lastBalance` in `normalizeEntry()` (desktop & Android), escaped all dynamic chip/status interpolations in `public/app.js` and Android `www/app.js`, and enforced `^data:image\/(png|jpeg|gif|webp);base64,` allowlist on LAN inbox image rendering.
+- **Atomic Persistence & State Integrity**:
+  - Rewrote `writeEnvelopeAtomic()` with random `O_EXCL` temp files + `fsyncSync`; refactored all `VaultManager` write operations to persist-before-commit; removed `delete()` before `renameTo()` in Android `VaultBridge.kt` & `BiometricVaultAuth.kt`; enforced `saveVaultFile()` return checks in Android WebView.
+  - Rotated `sessionToken` on `changePassword()`, returned deep clones from `listEntries()`/`getEntry()`, enforced strict non-whitespace string passwords, added read-only resilience for KDF auto-upgrade, and clamped future sync timestamps (`Date.now() + 5 min`).
+- **LAN Drop Anti-Downgrade, Session Isolation & Sandbox Root Lock**:
+  - Blocked unauthenticated `body.mhf` downgrade on `POST /api/lan/pair/start`, rotated `roomKeyHex` on `revokeDevice()`, bound `syncResults` & SSE `sync_ready` to owning `sessionId`, upgraded `pendingSync` to a bounded Map, decrypted proposals server-side, and required secondary master password on `/api/backup/import` & `/api/lan-drop/sync/push`.
+  - Locked `/api/sandbox/fs` to server-authorized `POST /api/sandbox/authorize` root, bound `restore` backups to source relative path with pre-overwrite safety backup, and expanded credential denylist (`.aws/credentials`, `.ssh/config`, `*.ppk`, `*.ovpn`, `tokens.txt`).
+- **Outbound SSRF / Redirect / OOM & Android Native Hardening**:
+  - Blocked loopback/private/link-local outbound SSRF by default, disabled automatic 302 redirects on all Node & Android OkHttp clients, enforced 10 MiB response/import/download caps, fixed Gemini `model` path encoding, masked `authType=query` preview URLs, fixed OpenAI `/responses` multi-turn `toolCalls`, and fixed balance query Lost Update race.
+  - Android `MainActivity.kt` blocks all non-`ASSET_HOST` WebView subresources with HTTP 403 and notifies background auto-lock in `onStop()`; added native session-key bridge removing plaintext `masterPassword` from WebView JS memory; unified `NetworkPolicy.kt` on OkHttp `toHttpUrlOrNull()`; blocked dangerous executable extensions in `saveToDownloads`.
+  - Desktop & Mobile lock cleanup now wipes all secret DOM inputs, `lanDropState`, polling/iframe, adds 30s clipboard auto-clear & reveal auto-mask, strict `postMessage` source/origin validation, and mobile unlock exponential backoff.
+
+### Testing
+- Expanded automated test suite to **80 Node.js `node:test` cases** (all passing) + **21 Android JUnit tests**.
+
+---
+
 ## [0.1.7] - 2026-12-20
 
 ### Security

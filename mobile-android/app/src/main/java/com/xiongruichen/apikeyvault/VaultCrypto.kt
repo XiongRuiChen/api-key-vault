@@ -42,16 +42,54 @@ object VaultCrypto {
     )
 
     /**
+     * 已解锁的原生密钥库会话，包含明文 JSON 与派生对称密钥（由调用方在锁定时清零）
+     */
+    data class UnlockedSession(
+        val plainJson: String,
+        val key: ByteArray,
+        val salt: ByteArray,
+        val n: Int,
+        val r: Int,
+        val p: Int
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is UnlockedSession) return false
+            return plainJson == other.plainJson &&
+                key.contentEquals(other.key) &&
+                salt.contentEquals(other.salt) &&
+                n == other.n &&
+                r == other.r &&
+                p == other.p
+        }
+
+        override fun hashCode(): Int {
+            var result = plainJson.hashCode()
+            result = 31 * result + key.contentHashCode()
+            result = 31 * result + salt.contentHashCode()
+            result = 31 * result + n
+            result = 31 * result + r
+            result = 31 * result + p
+            return result
+        }
+    }
+
+    /**
      * 校验并规范化信封中的 scrypt 参数，严格限制内存预算不超过 256 MiB
+     * 仅当 rawParams 为 null（旧版未记录 kdfParams 的信封）时回退至 LEGACY_SCRYPT_PARAMS；
+     * 若提供了 kdfParams 但参数非法或越界，直接抛出 IllegalArgumentException 禁止静默降级
      */
     fun resolveScryptParams(rawParams: JSONObject?): ScryptParams {
         if (rawParams == null) {
             return LEGACY_SCRYPT_PARAMS
         }
 
-        val n = parseStrictInt(rawParams, "N") ?: return LEGACY_SCRYPT_PARAMS
-        val r = parseStrictInt(rawParams, "r") ?: return LEGACY_SCRYPT_PARAMS
-        val p = parseStrictInt(rawParams, "p") ?: return LEGACY_SCRYPT_PARAMS
+        val n = parseStrictInt(rawParams, "N")
+            ?: throw IllegalArgumentException("无效的 scrypt 参数 N")
+        val r = parseStrictInt(rawParams, "r")
+            ?: throw IllegalArgumentException("无效的 scrypt 参数 r")
+        val p = parseStrictInt(rawParams, "p")
+            ?: throw IllegalArgumentException("无效的 scrypt 参数 p")
 
         val isPowerOfTwo = n in 16384..131072 && (n and (n - 1)) == 0
         val validR = r in 1..16
@@ -59,7 +97,7 @@ object VaultCrypto {
         val estimatedMem = 128L * n.toLong() * r.toLong()
 
         if (!isPowerOfTwo || !validR || !validP || estimatedMem > MAX_SCRYPT_MEM) {
-            return LEGACY_SCRYPT_PARAMS
+            throw IllegalArgumentException("scrypt 参数超出安全允许范围")
         }
         return ScryptParams(n = n, r = r, p = p)
     }
@@ -105,27 +143,32 @@ object VaultCrypto {
     }
 
     /**
-     * 使用主密码加密明文 JSON 字符串，输出与桌面端完全一致的密文信封 JSON
+     * 使用已有对称密钥与盐值加密明文 JSON 字符串，输出与桌面端完全一致的密文信封 JSON
+     * 每次加密自动生成全新 12 字节随机 IV；不修改调用方传入的 key / salt（由会话管理层负责清零）
      */
-    fun encryptVault(
-        plainJsonStr: String,
-        password: String,
-        kdfParams: ScryptParams = DEFAULT_SCRYPT_PARAMS
+    fun encryptVaultWithKey(
+        plainJson: String,
+        key: ByteArray,
+        salt: ByteArray,
+        n: Int,
+        r: Int,
+        p: Int
     ): String {
+        if (key.size != KEY_LENGTH || salt.size != SALT_LENGTH) {
+            throw IllegalArgumentException("无效的会话密钥或盐值长度")
+        }
         val safeParams = resolveScryptParams(
             JSONObject().apply {
-                put("N", kdfParams.n)
-                put("r", kdfParams.r)
-                put("p", kdfParams.p)
+                put("N", n)
+                put("r", r)
+                put("p", p)
             }
         )
 
-        val salt = ByteArray(SALT_LENGTH).also { secureRandom.nextBytes(it) }
         val iv = ByteArray(IV_LENGTH).also { secureRandom.nextBytes(it) }
-        val key = deriveKey(password, salt, safeParams)
-        val plaintextBytes = plainJsonStr.toByteArray(Charsets.UTF_8)
+        val plaintextBytes = plainJson.toByteArray(Charsets.UTF_8)
 
-        try {
+        return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val secretKey = SecretKeySpec(key, "AES")
             val gcmSpec = GCMParameterSpec(GCM_TAG_BITS, iv)
@@ -155,21 +198,93 @@ object VaultCrypto {
                 put("ciphertext", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
                 put("updatedAt", Instant.now().toString())
             }
-            return envelope.toString()
+            envelope.toString()
         } finally {
-            Arrays.fill(key, 0.toByte())
             Arrays.fill(plaintextBytes, 0.toByte())
         }
     }
 
     /**
-     * 使用主密码解密密文信封 JSON，兼容 aadVersion == 2 与旧版无 aadVersion 信封
+     * 使用主密码创建全新加密信封并返回对应的原生已解锁会话（含派生密钥）
      */
-    fun decryptVault(envelopeJsonStr: String, password: String): String {
-        val envelope = try {
-            JSONObject(envelopeJsonStr)
+    fun createVaultSession(
+        plainJson: String,
+        password: String,
+        kdfParams: ScryptParams = DEFAULT_SCRYPT_PARAMS
+    ): Pair<String, UnlockedSession> {
+        val safeParams = resolveScryptParams(
+            JSONObject().apply {
+                put("N", kdfParams.n)
+                put("r", kdfParams.r)
+                put("p", kdfParams.p)
+            }
+        )
+        val salt = ByteArray(SALT_LENGTH).also { secureRandom.nextBytes(it) }
+        val key = deriveKey(password, salt, safeParams)
+        return try {
+            val envelopeJson = encryptVaultWithKey(
+                plainJson = plainJson,
+                key = key,
+                salt = salt,
+                n = safeParams.n,
+                r = safeParams.r,
+                p = safeParams.p
+            )
+            val session = UnlockedSession(
+                plainJson = plainJson,
+                key = key,
+                salt = salt,
+                n = safeParams.n,
+                r = safeParams.r,
+                p = safeParams.p
+            )
+            Pair(envelopeJson, session)
         } catch (e: Exception) {
+            Arrays.fill(key, 0.toByte())
+            Arrays.fill(salt, 0.toByte())
+            throw e
+        }
+    }
+
+    /**
+     * 使用主密码加密明文 JSON 字符串，输出与桌面端完全一致的密文信封 JSON
+     */
+    fun encryptVault(
+        plainJsonStr: String,
+        password: String,
+        kdfParams: ScryptParams = DEFAULT_SCRYPT_PARAMS
+    ): String {
+        val (envelopeJson, session) = createVaultSession(plainJsonStr, password, kdfParams)
+        return try {
+            envelopeJson
+        } finally {
+            Arrays.fill(session.key, 0.toByte())
+            Arrays.fill(session.salt, 0.toByte())
+        }
+    }
+
+    /**
+     * 使用主密码解密密文信封 JSON 并返回原生会话对象（保留派生密钥供后续保存复用）
+     * 严格校验 cipher / kdf / salt(16) / iv(12) / authTag(16) 并在 finally 中擦除解密明文字节
+     */
+    fun decryptVaultSession(envelopeJson: String, password: String): UnlockedSession {
+        val envelope = try {
+            JSONObject(envelopeJson)
+        } catch (_: Exception) {
             throw IllegalArgumentException("无效的加密数据格式")
+        }
+
+        if (envelope.has("cipher") && !envelope.isNull("cipher")) {
+            val cipherField = envelope.optString("cipher", "")
+            if (cipherField != CIPHER_NAME) {
+                throw IllegalArgumentException("不支持的加密算法：$cipherField")
+            }
+        }
+        if (envelope.has("kdf") && !envelope.isNull("kdf")) {
+            val kdfField = envelope.optString("kdf", "")
+            if (kdfField != KDF_NAME) {
+                throw IllegalArgumentException("不支持的密钥派生算法：$kdfField")
+            }
         }
 
         val saltB64 = envelope.optString("salt", "")
@@ -181,19 +296,33 @@ object VaultCrypto {
             throw IllegalArgumentException("无效的加密数据格式")
         }
 
-        val salt = Base64.decode(saltB64, Base64.DEFAULT)
-        val iv = Base64.decode(ivB64, Base64.DEFAULT)
-        val authTag = Base64.decode(authTagB64, Base64.DEFAULT)
-        val ciphertext = Base64.decode(ciphertextB64, Base64.DEFAULT)
-
-        if (iv.isEmpty() || authTag.size != GCM_TAG_BYTES) {
+        val salt: ByteArray
+        val iv: ByteArray
+        val authTag: ByteArray
+        val ciphertext: ByteArray
+        try {
+            salt = Base64.decode(saltB64, Base64.DEFAULT)
+            iv = Base64.decode(ivB64, Base64.DEFAULT)
+            authTag = Base64.decode(authTagB64, Base64.DEFAULT)
+            ciphertext = Base64.decode(ciphertextB64, Base64.DEFAULT)
+        } catch (_: Exception) {
             throw IllegalArgumentException("无效的加密数据格式")
         }
 
-        val rawKdfParams = envelope.optJSONObject("kdfParams")
+        if (salt.size != SALT_LENGTH || iv.size != IV_LENGTH || authTag.size != GCM_TAG_BYTES) {
+            throw IllegalArgumentException("无效的加密数据格式")
+        }
+
+        val rawKdfParams = if (envelope.has("kdfParams") && !envelope.isNull("kdfParams")) {
+            envelope.optJSONObject("kdfParams")
+                ?: throw IllegalArgumentException("无效的加密数据格式")
+        } else {
+            null
+        }
         val resolvedParams = resolveScryptParams(rawKdfParams)
         val key = deriveKey(password, salt, resolvedParams)
 
+        var decryptedBytes: ByteArray? = null
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val secretKey = SecretKeySpec(key, "AES")
@@ -210,12 +339,35 @@ object VaultCrypto {
             System.arraycopy(ciphertext, 0, combined, 0, ciphertext.size)
             System.arraycopy(authTag, 0, combined, ciphertext.size, authTag.size)
 
-            val decryptedBytes = cipher.doFinal(combined)
-            return String(decryptedBytes, Charsets.UTF_8)
-        } catch (e: Exception) {
+            decryptedBytes = cipher.doFinal(combined)
+            val plainJson = String(decryptedBytes, Charsets.UTF_8)
+            return UnlockedSession(
+                plainJson = plainJson,
+                key = key,
+                salt = salt,
+                n = resolvedParams.n,
+                r = resolvedParams.r,
+                p = resolvedParams.p
+            )
+        } catch (_: Exception) {
+            Arrays.fill(key, 0.toByte())
+            Arrays.fill(salt, 0.toByte())
             throw IllegalArgumentException("主密码错误或数据已损坏")
         } finally {
-            Arrays.fill(key, 0.toByte())
+            decryptedBytes?.let { Arrays.fill(it, 0.toByte()) }
+        }
+    }
+
+    /**
+     * 使用主密码解密密文信封 JSON，兼容 aadVersion == 2 与旧版无 aadVersion 信封
+     */
+    fun decryptVault(envelopeJsonStr: String, password: String): String {
+        val session = decryptVaultSession(envelopeJsonStr, password)
+        return try {
+            session.plainJson
+        } finally {
+            Arrays.fill(session.key, 0.toByte())
+            Arrays.fill(session.salt, 0.toByte())
         }
     }
 

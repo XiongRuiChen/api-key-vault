@@ -19,20 +19,24 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.biometric.BiometricManager
 import androidx.core.view.WindowInsetsControllerCompat
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.URI
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.Arrays
 import java.util.UUID
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
@@ -60,19 +64,46 @@ class VaultBridge(
         private const val CONNECT_TIMEOUT_SEC = 15L
         private const val READ_TIMEOUT_SEC = 45L
         private const val WRITE_TIMEOUT_SEC = 30L
+        private const val MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
+        private const val MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
+        private val BLOCKED_DOWNLOAD_EXTENSIONS = setOf(
+            ".apk", ".dex", ".so", ".sh", ".exe", ".bat", ".cmd", ".jar", ".msi"
+        )
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioExecutor: ExecutorService = Executors.newCachedThreadPool()
+    private val ioExecutor: ExecutorService = ThreadPoolExecutor(
+        2,
+        8,
+        60L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(64)
+    )
     private val fileLock = Any()
+    private val sessionLock = Any()
 
-    // 共享 OkHttp 客户端，绕过 WebView CORS 与混合内容限制以支持局域网同步与多模型探活
+    @Volatile
+    private var sessionKey: ByteArray? = null
+
+    @Volatile
+    private var sessionSalt: ByteArray? = null
+
+    @Volatile
+    private var sessionN: Int = VaultCrypto.DEFAULT_SCRYPT_PARAMS.n
+
+    @Volatile
+    private var sessionR: Int = VaultCrypto.DEFAULT_SCRYPT_PARAMS.r
+
+    @Volatile
+    private var sessionP: Int = VaultCrypto.DEFAULT_SCRYPT_PARAMS.p
+
+    // 共享 OkHttp 客户端，关闭自动重定向防止 302 降级 HTTPS 或逃逸局域网安全策略
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
         .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
         .writeTimeout(WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     @Volatile
@@ -124,25 +155,189 @@ class VaultBridge(
     @JavascriptInterface
     fun saveVaultFile(jsonStr: String): Boolean {
         synchronized(fileLock) {
+            val tempFile = File(activity.filesDir, "$VAULT_FILE_NAME.${UUID.randomUUID()}.tmp")
             return try {
-                val tempFile = File(activity.filesDir, "$VAULT_FILE_NAME.tmp")
                 FileOutputStream(tempFile).use { fos ->
                     fos.write(jsonStr.toByteArray(Charsets.UTF_8))
                     fos.flush()
                     fos.fd.sync()
                 }
-                if (vaultFile.exists()) {
-                    vaultFile.delete()
-                }
                 if (!tempFile.renameTo(vaultFile)) {
-                    tempFile.copyTo(vaultFile, overwrite = true)
-                    tempFile.delete()
+                    runCatching { tempFile.delete() }
+                    false
+                } else {
+                    true
                 }
-                true
             } catch (_: Exception) {
+                runCatching { tempFile.delete() }
                 false
             }
         }
+    }
+
+    private fun replaceSessionLocked(session: VaultCrypto.UnlockedSession) {
+        sessionKey?.let { Arrays.fill(it, 0.toByte()) }
+        sessionSalt?.let { Arrays.fill(it, 0.toByte()) }
+        sessionKey = session.key
+        sessionSalt = session.salt
+        sessionN = session.n
+        sessionR = session.r
+        sessionP = session.p
+    }
+
+    /**
+     * 使用主密码解密密文信封并在原生内存中保留派生会话密钥，避免 WebView JS 持有明文主密码
+     */
+    @JavascriptInterface
+    fun unlockVaultSession(envelopeJsonStr: String, password: String): String {
+        return try {
+            val session = VaultCrypto.decryptVaultSession(envelopeJsonStr, password)
+            synchronized(sessionLock) {
+                replaceSessionLocked(session)
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("data", session.plainJson)
+                put("error", JSONObject.NULL)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("data", JSONObject.NULL)
+                put("error", e.message ?: "解密失败")
+            }.toString()
+        }
+    }
+
+    /**
+     * 初始化全新密钥库：加密并原子落盘 vault.enc.json，同时在原生内存建立会话密钥
+     */
+    @JavascriptInterface
+    fun setupVaultSession(plainJsonStr: String, password: String): String {
+        return try {
+            val (envelopeJson, session) = VaultCrypto.createVaultSession(plainJsonStr, password)
+            if (!saveVaultFile(envelopeJson)) {
+                Arrays.fill(session.key, 0.toByte())
+                Arrays.fill(session.salt, 0.toByte())
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "写入密钥库文件失败")
+                }.toString()
+            }
+            synchronized(sessionLock) {
+                replaceSessionLocked(session)
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("error", JSONObject.NULL)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "初始化密钥库失败")
+            }.toString()
+        }
+    }
+
+    /**
+     * 使用原生内存中的会话密钥加密并原子保存 vault.enc.json，无需 JS 传递明文主密码
+     */
+    @JavascriptInterface
+    fun saveVaultSession(plainJsonStr: String): String {
+        return try {
+            val envelopeJson = synchronized(sessionLock) {
+                val key = sessionKey
+                val salt = sessionSalt
+                if (key == null || salt == null) {
+                    throw IllegalStateException("会话已锁定，请重新解锁")
+                }
+                VaultCrypto.encryptVaultWithKey(
+                    plainJson = plainJsonStr,
+                    key = key,
+                    salt = salt,
+                    n = sessionN,
+                    r = sessionR,
+                    p = sessionP
+                )
+            }
+            if (!saveVaultFile(envelopeJson)) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "保存密钥库文件失败")
+                }.toString()
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("error", JSONObject.NULL)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "保存密钥库失败")
+            }.toString()
+        }
+    }
+
+    /**
+     * 校验当前磁盘信封的主密码，使用新主密码重新加密并原子落盘，同时轮换并擦除旧会话密钥
+     */
+    @JavascriptInterface
+    fun changePasswordSession(
+        currentPassword: String,
+        newPassword: String,
+        plainJsonStr: String
+    ): String {
+        return try {
+            val diskEnvelope = loadVaultFile()
+            if (diskEnvelope.isEmpty()) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "未找到本地密钥库文件")
+                }.toString()
+            }
+            val verified = VaultCrypto.decryptVaultSession(diskEnvelope, currentPassword)
+            Arrays.fill(verified.key, 0.toByte())
+            Arrays.fill(verified.salt, 0.toByte())
+
+            val (newEnvelopeJson, newSession) = VaultCrypto.createVaultSession(plainJsonStr, newPassword)
+            if (!saveVaultFile(newEnvelopeJson)) {
+                Arrays.fill(newSession.key, 0.toByte())
+                Arrays.fill(newSession.salt, 0.toByte())
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "保存新密钥库文件失败")
+                }.toString()
+            }
+            synchronized(sessionLock) {
+                replaceSessionLocked(newSession)
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("error", JSONObject.NULL)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "修改主密码失败")
+            }.toString()
+        }
+    }
+
+    /**
+     * 锁定会话：清零并释放原生内存中的派生密钥与盐值
+     */
+    @JavascriptInterface
+    fun lockVaultSession(): Boolean {
+        synchronized(sessionLock) {
+            sessionKey?.let { Arrays.fill(it, 0.toByte()) }
+            sessionSalt?.let { Arrays.fill(it, 0.toByte()) }
+            sessionKey = null
+            sessionSalt = null
+            sessionN = VaultCrypto.DEFAULT_SCRYPT_PARAMS.n
+            sessionR = VaultCrypto.DEFAULT_SCRYPT_PARAMS.r
+            sessionP = VaultCrypto.DEFAULT_SCRYPT_PARAMS.p
+        }
+        return true
     }
 
     @JavascriptInterface
@@ -339,7 +534,7 @@ class VaultBridge(
                     for (i in 0 until response.headers.size) {
                         respHeaders.put(response.headers.name(i).lowercase(), response.headers.value(i))
                     }
-                    val respBody = response.body?.string() ?: ""
+                    val respBody = readBoundedResponseBody(response.body, MAX_HTTP_RESPONSE_BYTES)
                     val durationMs = System.currentTimeMillis() - startedAt
 
                     JSONObject().apply {
@@ -373,6 +568,33 @@ class VaultBridge(
             )
         }
         return requestId
+    }
+
+    /**
+     * 有界读取 HTTP 响应体，防止恶意或超大响应触发 OOM（上限 10 MiB）
+     */
+    private fun readBoundedResponseBody(body: ResponseBody?, maxBytes: Int): String {
+        if (body == null) return ""
+        val declaredLen = body.contentLength()
+        if (declaredLen > maxBytes) {
+            throw IllegalStateException("响应体超过最大限制（10 MiB）")
+        }
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        body.byteStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(chunk)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("响应体超过最大限制（10 MiB）")
+                }
+                out.write(chunk, 0, read)
+            }
+            return String(out.toByteArray(), charset)
+        }
     }
 
     @JavascriptInterface
@@ -610,9 +832,20 @@ class VaultBridge(
                 .replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_")
                 .trim()
                 .ifBlank { "attachment_${System.currentTimeMillis()}.bin" }
+            val lowerName = cleanName.lowercase()
+            if (BLOCKED_DOWNLOAD_EXTENSIONS.any { lowerName.endsWith(it) }) {
+                throw IllegalArgumentException("安全策略拦截：禁止保存可执行文件类型")
+            }
             val safeMime = mimeType.trim().ifBlank { "application/octet-stream" }
-            val pureB64 = base64Data.substringAfter("base64,", base64Data)
+            val pureB64 = base64Data.substringAfter("base64,", base64Data).trim()
+            val maxEncodedLen = ((MAX_DOWNLOAD_BYTES / 3) + 2) * 4 + 1024
+            if (pureB64.length > maxEncodedLen) {
+                throw IllegalArgumentException("附件大小超过最大限制（10 MiB）")
+            }
             val bytes = Base64.decode(pureB64, Base64.DEFAULT)
+            if (bytes.size > MAX_DOWNLOAD_BYTES) {
+                throw IllegalArgumentException("附件大小超过最大限制（10 MiB）")
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = activity.contentResolver
@@ -703,10 +936,11 @@ class VaultBridge(
     }
 
     /**
-     * 释放后台线程池与剪贴板定时清理回调
+     * 释放后台线程池、擦除原生会话密钥与剪贴板定时清理回调
      */
     fun destroy() {
         isDestroyed = true
+        lockVaultSession()
         pendingClipboardClear?.let { mainHandler.removeCallbacks(it) }
         pendingClipboardClear = null
         ioExecutor.shutdownNow()
@@ -770,19 +1004,14 @@ object LanCertPinning {
 
     /**
      * 校验目标 URL 是否允许启用局域网证书指纹固定：
-     * 仅允许 https:// 协议且主机严格属于私有局域网（NetworkPolicy.isPrivateLanHost）
+     * 仅允许 https:// 协议且主机严格属于私有局域网（与 OkHttp 使用同一 URL 解析器）
      */
     fun isEligibleLanHttpsUrl(url: String): Boolean {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return false
-        val uri = try {
-            URI(trimmed)
-        } catch (_: Exception) {
-            return false
-        }
-        val scheme = uri.scheme?.lowercase() ?: return false
-        if (scheme != "https") return false
-        val host = uri.host?.trim().orEmpty()
+        val httpUrl = trimmed.toHttpUrlOrNull() ?: return false
+        if (!httpUrl.scheme.equals("https", ignoreCase = true)) return false
+        val host = httpUrl.host.trim()
         if (host.isEmpty()) return false
         return NetworkPolicy.isPrivateLanHost(host)
     }

@@ -312,3 +312,64 @@ test('delete 加固流程的备份与 restore 往返完整性，以及目录/不
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('restore 禁止跨文件恢复 backupId，且覆写恢复前自动为当前文件创建安全备份', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-toctou-cross-'));
+  try {
+    executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'a.txt', content: 'A-v1' });
+    const wA = executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'a.txt', content: 'A-v2' });
+    executeSandboxFs({ rootDir: tmpDir, action: 'write', path: 'b.txt', content: 'B-v1' });
+
+    // 使用 a.txt 的 backupId 试图恢复到 b.txt 必须被拒绝
+    assert.throws(
+      () => executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: 'b.txt', backupId: wA.backupId }),
+      /拒绝恢复：备份文件与目标路径不匹配/,
+    );
+    assert.equal(executeSandboxFs({ rootDir: tmpDir, action: 'read', path: 'b.txt' }).content, 'B-v1');
+
+    // 正常恢复 a.txt 会自动为当前的 A-v2 创建 safetyBackupId
+    const restoredA = executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: 'a.txt', backupId: wA.backupId });
+    assert.equal(restoredA.ok, true);
+    assert.ok(restoredA.safetyBackupId);
+    assert.equal(executeSandboxFs({ rootDir: tmpDir, action: 'read', path: 'a.txt' }).content, 'A-v1');
+
+    // 可通过 safetyBackupId 再恢复回 A-v2
+    const undoRestore = executeSandboxFs({ rootDir: tmpDir, action: 'restore', path: 'a.txt', backupId: restoredA.safetyBackupId });
+    assert.equal(undoRestore.ok, true);
+    assert.equal(executeSandboxFs({ rootDir: tmpDir, action: 'read', path: 'a.txt' }).content, 'A-v2');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('新增敏感文件黑名单（.aws/credentials、.ssh/config、*.ppk、*.ovpn、tokens.txt）全拦截且隐藏', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-toctou-sens2-'));
+  try {
+    const extraBlocked = [
+      '.aws/credentials',
+      '.ssh/config',
+      'keys/server.ppk',
+      'vpn/corp.ovpn',
+      'tokens.txt',
+    ];
+    fs.writeFileSync(path.join(tmpDir, 'ok.txt'), 'safe', 'utf8');
+    for (const rel of extraBlocked) {
+      const full = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, `SECRET:${rel}`, 'utf8');
+    }
+
+    const rootList = executeSandboxFs({ rootDir: tmpDir, action: 'list' });
+    assert.equal(rootList.items.some((i) => i.name === 'tokens.txt'), false);
+
+    const sensitiveErr = /安全限制：默认禁止模型访问敏感凭据或密钥文件/;
+    for (const rel of extraBlocked) {
+      assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'read', path: rel }), sensitiveErr);
+      assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'write', path: rel, content: 'x' }), sensitiveErr);
+      assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'delete', path: rel }), sensitiveErr);
+      assert.throws(() => executeSandboxFs({ rootDir: tmpDir, action: 'stat', path: rel }), sensitiveErr);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -664,6 +664,27 @@
   </div>
 
   <!-- =========================================================
+       导入加密备份验密对话框
+       ========================================================= -->
+  <div id="import-verify-modal" class="dialog-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-verify-title">
+    <div class="glass-panel dialog-card">
+      <h3 id="import-verify-title" class="dialog-title">验证备份文件主密码</h3>
+      <p id="import-verify-desc" class="dialog-message">导入前需先解密校验该 vault.enc.json 备份，验证通过后才会写入本地保险库。</p>
+      <form id="import-verify-form" autocomplete="off">
+        <div class="field">
+          <label for="import-verify-password">备份文件主密码 *</label>
+          <input id="import-verify-password" type="password" placeholder="输入该备份文件的主密码" autocomplete="off" required>
+        </div>
+        <div id="import-verify-error" class="form-error hidden" role="alert"></div>
+        <div class="dialog-actions">
+          <button type="button" id="btn-import-verify-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" id="btn-import-verify-ok" class="btn btn-primary">验证并导入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
        通用确认对话框
        ========================================================= -->
   <div id="confirm-modal" class="dialog-backdrop hidden" role="dialog" aria-modal="true">

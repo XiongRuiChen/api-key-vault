@@ -115,13 +115,43 @@ export async function handleLanRoutes(ctx) {
       return true;
     }
     vault.verifyMasterPassword(String(body.password));
-    const pending = lanDrop.getPendingSync();
+
+    const pending = typeof lanDrop.getPendingSync === 'function' ? lanDrop.getPendingSync() : null;
+    const syncId = String(body.id || pending?.id || '').trim();
+    const hasMatchingPending = Boolean(pending && (!body.id || pending.id === body.id));
+
+    let remoteEntries = body.entries;
+    let remoteGroups = body.groups;
+    let remoteDeletedIds = body.deletedIds;
+    let decryptedOnServer = false;
+
+    // 若服务端存在匹配的待确认同步信封且支持服务端直接解密，则直接解密信封而不信任浏览器回传明文
+    if (hasMatchingPending && typeof lanDrop.decryptPendingSync === 'function') {
+      const decrypted = lanDrop.decryptPendingSync(pending.id);
+      remoteEntries = Array.isArray(decrypted?.entries) ? decrypted.entries : [];
+      remoteGroups = Array.isArray(decrypted?.groups) ? decrypted.groups : [];
+      remoteDeletedIds = decrypted?.deletedIds && typeof decrypted.deletedIds === 'object' ? decrypted.deletedIds : {};
+      decryptedOnServer = true;
+    }
+
     const source = pending?.deviceName || body.deviceName || 'LAN 手机端';
-    const result = vault.mergeRemoteSnapshot(body.entries, body.groups, body.deletedIds, { source });
+    const result = vault.mergeRemoteSnapshot(remoteEntries, remoteGroups, remoteDeletedIds, { source });
+
+    let publishedId = null;
+    if ((body.autoPublish || (decryptedOnServer && body.autoPublish !== false)) && syncId && typeof lanDrop.publishSyncResult === 'function') {
+      const published = lanDrop.publishSyncResult(syncId, {
+        entries: vault.listEntries(),
+        groups: vault.listGroups(),
+      });
+      publishedId = published?.id || syncId;
+    }
+
     sendJson(res, 200, {
       ok: true,
       ...result,
       snapshotId: result.snapshotId,
+      decryptedOnServer,
+      ...(publishedId ? { publishedId } : {}),
       entriesList: vault.listEntries(),
       groups: vault.listGroups(),
       history: vault.listSyncHistory(),
@@ -161,9 +191,16 @@ export async function handleLanRoutes(ctx) {
 
   if (pathname === '/api/lan-drop/sync/push' && method === 'POST') {
     const body = await readJsonBody(req);
+    if (!body.password) {
+      sendJson(res, 400, { ok: false, error: '推送桌面端保险库到手机必须验证电脑端主密码' });
+      return true;
+    }
+    vault.verifyMasterPassword(String(body.password));
+    const entries = vault.listEntries();
     const pushed = lanDrop.publishDesktopPush({
       envelope: body.envelope,
-      entryCount: body.entryCount,
+      payload: body.envelope ? undefined : { entries, groups: vault.listGroups() },
+      entryCount: body.entryCount !== undefined ? body.entryCount : entries.length,
     });
     sendJson(res, 200, pushed);
     return true;

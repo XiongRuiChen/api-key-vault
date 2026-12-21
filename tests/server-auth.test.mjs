@@ -519,3 +519,267 @@ test('LAN Drop TLS 控制接口在未实现 setTls 时返回 501，实现时透�
     assert.deepEqual(calls[2], ['setTls', true]);
   });
 });
+
+test('静态页面 / 返回严格 Content-Security-Policy，且 /api/ui/theme 需要认证', async () => {
+  await withIsolatedServer({}, async ({ port }) => {
+    const homeRes = await httpRequest(port, { method: 'GET', path: '/' });
+    assert.equal(homeRes.status, 200);
+    const csp = String(homeRes.headers['content-security-policy'] || '');
+    assert.ok(csp.includes("default-src 'self'"), `缺少 default-src 'self': ${csp}`);
+    assert.ok(csp.includes("script-src 'self'"), `缺少 script-src 'self': ${csp}`);
+    assert.ok(csp.includes("object-src 'none'"), `缺少 object-src 'none': ${csp}`);
+    assert.ok(csp.includes("frame-ancestors 'none'"), `缺少 frame-ancestors 'none': ${csp}`);
+
+    // 未解锁时调用 /api/ui/theme 应返回 401
+    const unauthTheme = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/ui/theme',
+      body: { theme: 'aurora' },
+    });
+    assert.equal(unauthTheme.status, 401);
+
+    // 解锁后带有效 token 调用 /api/ui/theme 成功
+    const setupRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/setup',
+      body: { password: 'ThemeAuthPass#2026' },
+    });
+    const authTheme = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/ui/theme',
+      headers: { 'x-vault-token': setupRes.json.token },
+      body: { theme: 'aurora' },
+    });
+    assert.equal(authTheme.status, 200);
+    assert.equal(authTheme.json?.theme, 'aurora');
+  });
+});
+
+test('POST /api/password 返回有效新会话 token，POST /api/backup/import 强制主密码校验', async () => {
+  await withIsolatedServer({}, async ({ port }) => {
+    const oldPass = 'OldMasterPass#2026';
+    const newPass = 'NewMasterPass#2026';
+
+    const setupRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/setup',
+      body: { password: oldPass },
+    });
+    const oldToken = setupRes.json.token;
+
+    // 1. 修改主密码必须返回 token
+    const pwdRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/password',
+      headers: { 'x-vault-token': oldToken },
+      body: { currentPassword: oldPass, newPassword: newPass },
+    });
+    assert.equal(pwdRes.status, 200);
+    assert.equal(pwdRes.json?.ok, true);
+    assert.ok(typeof pwdRes.json?.token === 'string' && pwdRes.json.token.length >= 16);
+    const activeToken = pwdRes.json.token;
+
+    const plainBackup = {
+      schemaVersion: 1,
+      groups: ['主力'],
+      entries: [
+        {
+          name: 'Imported Relay',
+          baseUrl: 'https://imported.example/v1',
+          apiKey: 'sk-imported-001',
+          group: '主力',
+        },
+      ],
+    };
+
+    // 2. /api/backup/import 缺失主密码 -> 400
+    const missingPwdImport = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/backup/import',
+      headers: { 'x-vault-token': activeToken },
+      body: { mode: 'merge', data: plainBackup },
+    });
+    assert.equal(missingPwdImport.status, 400);
+    assert.equal(missingPwdImport.json?.ok, false);
+
+    // 3. /api/backup/import 错误主密码 -> 403
+    const wrongPwdImport = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/backup/import',
+      headers: { 'x-vault-token': activeToken },
+      body: { password: 'WrongPassword#999', mode: 'merge', data: plainBackup },
+    });
+    assert.equal(wrongPwdImport.status, 403);
+    assert.equal(wrongPwdImport.json?.ok, false);
+
+    // 4. /api/backup/import 正确主密码 -> 200 并返回 history
+    const okImport = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/backup/import',
+      headers: { 'x-vault-token': activeToken },
+      body: { password: newPass, mode: 'merge', data: plainBackup },
+    });
+    assert.equal(okImport.status, 200);
+    assert.equal(okImport.json?.ok, true);
+    assert.equal(okImport.json?.entries?.length, 1);
+    assert.ok(Array.isArray(okImport.json?.history));
+  });
+});
+
+test('POST /api/sandbox/fs 严格校验服务端授权目录（未授权/不匹配返回 403，授权后可用，上锁后清空）', async () => {
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sb-auth-a-'));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sb-auth-b-'));
+  try {
+    await withIsolatedServer({}, async ({ port }) => {
+      const masterPass = 'SandboxAuth#2026';
+      const setupRes = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/setup',
+        body: { password: masterPass },
+      });
+      const authHeaders = { 'x-vault-token': setupRes.json.token };
+
+      // 1. 尚未授权前调用 /api/sandbox/fs -> 403
+      const unauthFs = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/sandbox/fs',
+        headers: authHeaders,
+        body: { rootDir: dirA, action: 'list' },
+      });
+      assert.equal(unauthFs.status, 403);
+
+      // 2. 授权 dirA
+      const authRes = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/sandbox/authorize',
+        headers: authHeaders,
+        body: { rootDir: dirA },
+      });
+      assert.equal(authRes.status, 200);
+      assert.equal(authRes.json?.ok, true);
+
+      // 3. 访问已授权的 dirA 成功
+      const okWrite = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/sandbox/fs',
+        headers: authHeaders,
+        body: { rootDir: dirA, action: 'write', path: 'hello.txt', content: 'ok' },
+      });
+      assert.equal(okWrite.status, 200);
+      assert.equal(okWrite.json?.ok, true);
+
+      // 4. 试图切换为未授权的 dirB -> 403
+      const mismatchFs = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/sandbox/fs',
+        headers: authHeaders,
+        body: { rootDir: dirB, action: 'list' },
+      });
+      assert.equal(mismatchFs.status, 403);
+
+      // 5. 上锁后重新解锁，原沙箱授权必须已失效 -> 403
+      await httpRequest(port, { method: 'POST', path: '/api/lock', body: {} });
+      const unlockRes = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/unlock',
+        body: { password: masterPass },
+      });
+      const afterRelockFs = await httpRequest(port, {
+        method: 'POST',
+        path: '/api/sandbox/fs',
+        headers: { 'x-vault-token': unlockRes.json.token },
+        body: { rootDir: dirA, action: 'list' },
+      });
+      assert.equal(afterRelockFs.status, 403);
+    });
+  } finally {
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('LAN 同步 push 强制主密码校验，且 sync/apply 优先使用服务端 decryptPendingSync 解密信封', async () => {
+  let publishedPayload = null;
+  const mockLanDrop = {
+    getStatus: () => ({ running: true }),
+    getPendingSync: () => ({ id: 'sync-001', deviceName: 'Trusted Phone', envelope: { ct: 'x', iv: 'y', tag: 'z' } }),
+    decryptPendingSync: (id) => {
+      assert.equal(id, 'sync-001');
+      return {
+        entries: [
+          {
+            id: 'server-decrypted-1',
+            name: 'Server Decrypted Relay',
+            baseUrl: 'https://trusted.example/v1',
+            apiKey: 'sk-trusted-server-1',
+            group: '主力',
+          },
+        ],
+        groups: ['主力'],
+        deletedIds: {},
+      };
+    },
+    publishSyncResult: (id, payload) => {
+      publishedPayload = { id, payload };
+      return { ok: true, id };
+    },
+    publishDesktopPush: ({ entryCount }) => ({ ok: true, id: 'push-001', entryCount }),
+    stop: async () => ({ ok: true }),
+  };
+
+  await withIsolatedServer({ lanDrop: mockLanDrop }, async ({ port }) => {
+    const masterPass = 'LanSyncHardening#2026';
+    const setupRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/setup',
+      body: { password: masterPass },
+    });
+    const authHeaders = { 'x-vault-token': setupRes.json.token };
+
+    // 1. sync/push 缺密码 -> 400，错密码 -> 403，正确密码 -> 200
+    const pushNoPass = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/lan-drop/sync/push',
+      headers: authHeaders,
+      body: { envelope: { ct: 'a', iv: 'b', tag: 'c' }, entryCount: 1 },
+    });
+    assert.equal(pushNoPass.status, 400);
+
+    const pushBadPass = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/lan-drop/sync/push',
+      headers: authHeaders,
+      body: { password: 'WrongPassword!', envelope: { ct: 'a', iv: 'b', tag: 'c' }, entryCount: 1 },
+    });
+    assert.equal(pushBadPass.status, 403);
+
+    const pushOk = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/lan-drop/sync/push',
+      headers: authHeaders,
+      body: { password: masterPass, envelope: { ct: 'a', iv: 'b', tag: 'c' }, entryCount: 1 },
+    });
+    assert.equal(pushOk.status, 200);
+    assert.equal(pushOk.json?.id, 'push-001');
+
+    // 2. sync/apply 即使浏览器篡改了 body.entries，服务端也必须采用 decryptPendingSync 结果并自动发布
+    const applyRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/lan-drop/sync/apply',
+      headers: authHeaders,
+      body: {
+        id: 'sync-001',
+        password: masterPass,
+        autoPublish: true,
+        entries: [{ id: 'forged-1', name: 'Forged By Browser', baseUrl: 'https://evil.example/v1', apiKey: 'sk-evil' }],
+      },
+    });
+    assert.equal(applyRes.status, 200);
+    assert.equal(applyRes.json?.decryptedOnServer, true);
+    assert.equal(applyRes.json?.publishedId, 'sync-001');
+    assert.equal(applyRes.json?.entriesList?.length, 1);
+    assert.equal(applyRes.json?.entriesList?.[0]?.name, 'Server Decrypted Relay');
+    assert.equal(publishedPayload?.id, 'sync-001');
+    assert.equal(publishedPayload?.payload?.entries?.length, 1);
+  });
+});

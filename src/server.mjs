@@ -31,6 +31,8 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' http://127.0.0.1:* http://localhost:* http://10.*:* http://192.168.*:* http://172.*:* https://127.0.0.1:* https://localhost:* https://10.*:* https://192.168.*:* https://172.*:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
 /** 发送 JSON 响应 */
@@ -89,6 +91,7 @@ function readJsonBodyWithLimit(req, limitBytes) {
       if (size > limitBytes) {
         settled = true;
         chunks.length = 0;
+        req.pause();
         const err = new Error('请求体过大');
         err.statusCode = 413;
         return reject(err);
@@ -133,6 +136,28 @@ export function createAppServer(options = {}) {
   const vault = options.vault || new VaultManager(dataDir);
   const lanDrop = options.lanDrop || createLanDropManager({ publicDir });
   let currentUiTheme = 'obsidian';
+  // 服务端绑定的沙箱根目录（与当前解锁会话强绑定，上锁或会话失效后自动清空）
+  let authorizedSandboxRoot = '';
+  let authorizedSandboxSession = null;
+
+  function getAuthorizedSandboxRoot() {
+    if (!vault.isUnlocked() || !authorizedSandboxRoot || authorizedSandboxSession !== vault.sessionToken) {
+      authorizedSandboxRoot = '';
+      authorizedSandboxSession = null;
+      return '';
+    }
+    return authorizedSandboxRoot;
+  }
+
+  function setAuthorizedSandboxRoot(dir) {
+    authorizedSandboxRoot = dir || '';
+    authorizedSandboxSession = authorizedSandboxRoot && vault.isUnlocked() ? vault.sessionToken : null;
+  }
+
+  function clearAuthorizedSandboxRoot() {
+    authorizedSandboxRoot = '';
+    authorizedSandboxSession = null;
+  }
 
   const readJsonBody = (req, limitBytes = maxBodyBytes) => readJsonBodyWithLimit(req, limitBytes);
 
@@ -171,6 +196,9 @@ export function createAppServer(options = {}) {
         sendJson, readJsonBody, requireAuth,
         securityHeaders: SECURITY_HEADERS,
         setUiTheme: (theme) => { currentUiTheme = theme; },
+        getAuthorizedSandboxRoot,
+        setAuthorizedSandboxRoot,
+        clearAuthorizedSandboxRoot,
       };
 
       if (await handlePublicVaultRoutes(ctx)) return;
@@ -187,7 +215,15 @@ export function createAppServer(options = {}) {
         payload.retryAfter = err.retryAfter;
         extraHeaders['Retry-After'] = String(err.retryAfter);
       }
-      if (status === 413) extraHeaders.Connection = 'close';
+      if (status === 413) {
+        extraHeaders.Connection = 'close';
+        sendJson(res, status, payload, extraHeaders);
+        // 413 响应发送完毕后立即销毁请求流，防止超大上传继续占用连接
+        res.once('finish', () => {
+          try { req.destroy(); } catch {}
+        });
+        return;
+      }
       sendJson(res, status, payload, extraHeaders);
     }
   });
@@ -195,9 +231,10 @@ export function createAppServer(options = {}) {
   // 禁用全局 5 分钟请求硬超时，避免长思考 SSE 流被 Node 默认 requestTimeout 切断
   server.requestTimeout = 0;
 
-  // 定时检查闲置超时，到期即清空内存密钥
+  // 定时检查闲置超时，到期即清空内存密钥与沙箱授权
   const idleTimer = setInterval(() => {
     if (vault.checkIdle()) {
+      clearAuthorizedSandboxRoot();
       lanDrop.stop().catch(() => {});
       console.log('闲置超时，保险库已自动上锁');
     }
@@ -225,6 +262,7 @@ export function createAppServer(options = {}) {
 
   async function close() {
     clearInterval(idleTimer);
+    clearAuthorizedSandboxRoot();
     try { vault.lock(); } catch {}
     await lanDrop.stop().catch(() => {});
     if (server.listening) await new Promise((resolve) => server.close(() => resolve()));

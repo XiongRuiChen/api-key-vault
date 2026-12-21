@@ -34,6 +34,17 @@ export { normalizeBalanceConfig };
 // 主密码最小长度（仅约束新建与修改，解锁旧保险库不受影响）
 export const MIN_PASSWORD_LENGTH = 8;
 
+/**
+ * 校验新建或修改的主密码必须为非纯空白字符串且达到最小长度
+ * @param {any} password
+ * @param {string} [label]
+ */
+function assertValidNewPassword(password, label = '主密码') {
+  if (typeof password !== 'string' || password.trim().length === 0 || password.length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`${label}必须为非空白字符串且长度至少为 ${MIN_PASSWORD_LENGTH} 位`);
+  }
+}
+
 // 用户可编辑的内容字段，只有这些字段变化时才刷新 updatedAt
 const CONTENT_FIELDS = [
   'name', 'baseUrl', 'apiKey', 'keys', 'siteUrl', 'providerType',
@@ -117,9 +128,9 @@ export class VaultManager {
     writeEnvelopeAtomic(this.dataDir, this.vaultPath, envelope);
   }
 
-  #persist() {
-    if (!this.key || !this.salt || !this.data) throw new Error('保险库未解锁');
-    const envelope = encryptWithKey(this.data, this.key, this.salt, this.kdfParams || DEFAULT_SCRYPT_PARAMS);
+  #persistData(nextData) {
+    if (!this.key || !this.salt || !nextData) throw new Error('保险库未解锁');
+    const envelope = encryptWithKey(nextData, this.key, this.salt, this.kdfParams || DEFAULT_SCRYPT_PARAMS);
     this.#writeEnvelope(envelope);
   }
 
@@ -139,11 +150,11 @@ export class VaultManager {
     }
   }
 
-  #ensureGroupRegistered(group) {
-    if (!Array.isArray(this.data.groups)) this.data.groups = [...DEFAULT_GROUPS];
+  #ensureGroupIn(targetData, group) {
+    if (!Array.isArray(targetData.groups)) targetData.groups = [...DEFAULT_GROUPS];
     const clean = String(group || '').trim();
-    if (clean && clean !== '全部' && clean !== '已置顶' && !this.data.groups.includes(clean)) {
-      this.data.groups.push(clean);
+    if (clean && clean !== '全部' && clean !== '已置顶' && !targetData.groups.includes(clean)) {
+      targetData.groups.push(clean);
     }
   }
 
@@ -153,9 +164,7 @@ export class VaultManager {
    */
   setup(password) {
     if (this.isInitialized()) throw new Error('保险库已存在，请直接解锁');
-    if (!password || String(password).length < MIN_PASSWORD_LENGTH) {
-      throw new Error(`主密码长度至少为 ${MIN_PASSWORD_LENGTH} 位`);
-    }
+    assertValidNewPassword(password, '主密码');
 
     const initialData = {
       schemaVersion: 1,
@@ -164,7 +173,7 @@ export class VaultManager {
       createdAt: new Date().toISOString(),
     };
 
-    const { envelope, key, salt, kdfParams } = encryptWithPassword(initialData, String(password));
+    const { envelope, key, salt, kdfParams } = encryptWithPassword(initialData, password);
     this.#writeEnvelope(envelope);
 
     this.key = key;
@@ -218,20 +227,19 @@ export class VaultManager {
     let activeSalt = salt;
     let activeKdfParams = kdfParams;
 
-    // 检测到旧版较低成本的 scrypt 参数时，解锁成功后自动无感升级并原子回写
+    // 检测到旧版较低成本的 scrypt 参数时，解锁成功后自动无感升级并原子回写（写入失败时降级保留原密钥继续解锁）
     if (kdfParams.N < DEFAULT_SCRYPT_PARAMS.N) {
       const upgraded = encryptWithPassword(data, String(password || ''), DEFAULT_SCRYPT_PARAMS);
       try {
         this.#writeEnvelope(upgraded.envelope);
+        key.fill(0);
+        activeKey = upgraded.key;
+        activeSalt = upgraded.salt;
+        activeKdfParams = upgraded.kdfParams;
       } catch (err) {
         upgraded.key.fill(0);
-        key.fill(0);
-        throw err;
+        console.warn(`[Vault] KDF 自动升级写入失败，将继续使用原密钥完成解锁：${err?.message || err}`);
       }
-      key.fill(0);
-      activeKey = upgraded.key;
-      activeSalt = upgraded.salt;
-      activeKdfParams = upgraded.kdfParams;
     }
 
     if (this.key && this.key !== activeKey) this.key.fill(0);
@@ -278,33 +286,35 @@ export class VaultManager {
     }
   }
 
-  /** 修改主密码并重新加密存储 */
+  /** 修改主密码并重新加密存储，同时立即轮换会话 Token */
   changePassword(currentPassword, newPassword) {
     this.#assertUnlocked(401);
-    if (!newPassword || String(newPassword).length < MIN_PASSWORD_LENGTH) {
-      throw new Error(`新密码长度至少为 ${MIN_PASSWORD_LENGTH} 位`);
-    }
-    this.verifyMasterPassword(String(currentPassword || ''));
+    assertValidNewPassword(newPassword, '新密码');
+    this.verifyMasterPassword(typeof currentPassword === 'string' ? currentPassword : '');
 
-    const { envelope, key, salt, kdfParams } = encryptWithPassword(this.data, String(newPassword));
+    const { envelope, key, salt, kdfParams } = encryptWithPassword(this.data, newPassword);
     this.#writeEnvelope(envelope);
 
     if (this.key) this.key.fill(0);
     this.key = key;
     this.salt = salt;
     this.kdfParams = kdfParams;
+    this.sessionToken = generateToken();
+    this.touch();
+    return this.sessionToken;
   }
 
-  /** 获取所有条目 */
+  /** 获取所有条目（返回深拷贝，避免外部误改内部状态） */
   listEntries() {
     this.#assertUnlocked();
-    return this.data.entries;
+    return this.data.entries.map((item) => deepClone(item));
   }
 
-  /** 按 ID 获取单条记录 */
+  /** 按 ID 获取单条记录（返回深拷贝） */
   getEntry(id) {
     this.#assertUnlocked();
-    return this.data.entries.find((item) => item.id === id) || null;
+    const found = this.data.entries.find((item) => item.id === id);
+    return found ? deepClone(found) : null;
   }
 
   /** 获取所有自定义分组（去重） */
@@ -320,10 +330,12 @@ export class VaultManager {
     const clean = String(name ?? '').trim();
     if (!clean) throw new Error('分组名称不能为空');
     if (clean === '全部' || clean === '已置顶') throw new Error(`不能使用保留分组名「${clean}」`);
-    if (!Array.isArray(this.data.groups)) this.data.groups = [...DEFAULT_GROUPS];
-    if (!this.data.groups.includes(clean)) {
-      this.data.groups.push(clean);
-      this.#persist();
+    const nextData = deepClone(this.data);
+    if (!Array.isArray(nextData.groups)) nextData.groups = [...DEFAULT_GROUPS];
+    if (!nextData.groups.includes(clean)) {
+      nextData.groups.push(clean);
+      this.#persistData(nextData);
+      this.data = nextData;
     }
     return this.listGroups();
   }
@@ -335,17 +347,19 @@ export class VaultManager {
     const newClean = String(newName ?? '').trim();
     if (!oldClean || !newClean) throw new Error('分组名称不能为空');
     if (newClean === '全部' || newClean === '已置顶') throw new Error(`不能使用保留分组名「${newClean}」`);
-    if (!Array.isArray(this.data.groups)) this.data.groups = [...DEFAULT_GROUPS];
-    const idx = this.data.groups.indexOf(oldClean);
+    const nextData = deepClone(this.data);
+    if (!Array.isArray(nextData.groups)) nextData.groups = [...DEFAULT_GROUPS];
+    const idx = nextData.groups.indexOf(oldClean);
     if (idx === -1) throw new Error('原分组不存在');
     if (oldClean === newClean) return { groups: this.listGroups(), entries: this.listEntries() };
-    if (this.data.groups.includes(newClean)) throw new Error('目标分组名已存在');
+    if (nextData.groups.includes(newClean)) throw new Error('目标分组名已存在');
 
-    this.data.groups[idx] = newClean;
-    for (const entry of this.data.entries) {
+    nextData.groups[idx] = newClean;
+    for (const entry of nextData.entries) {
       if (entry.group === oldClean) entry.group = newClean;
     }
-    this.#persist();
+    this.#persistData(nextData);
+    this.data = nextData;
     return { groups: this.listGroups(), entries: this.listEntries() };
   }
 
@@ -354,12 +368,14 @@ export class VaultManager {
     this.#assertUnlocked();
     const clean = String(name ?? '').trim();
     if (!clean) throw new Error('分组名称不能为空');
-    if (!Array.isArray(this.data.groups)) this.data.groups = [...DEFAULT_GROUPS];
-    this.data.groups = this.data.groups.filter((g) => g !== clean);
-    for (const entry of this.data.entries) {
+    const nextData = deepClone(this.data);
+    if (!Array.isArray(nextData.groups)) nextData.groups = [...DEFAULT_GROUPS];
+    nextData.groups = nextData.groups.filter((g) => g !== clean);
+    for (const entry of nextData.entries) {
       if (entry.group === clean) entry.group = '默认';
     }
-    this.#persist();
+    this.#persistData(nextData);
+    this.data = nextData;
     return { groups: this.listGroups(), entries: this.listEntries() };
   }
 
@@ -371,10 +387,12 @@ export class VaultManager {
     if (!entry.baseUrl) throw new Error('请填写 Base URL');
     if (!entry.keys.length || !entry.apiKey) throw new Error('请填写 API Key');
 
-    this.#ensureGroupRegistered(entry.group);
-    this.data.entries.unshift(entry);
-    this.#persist();
-    return entry;
+    const nextData = deepClone(this.data);
+    this.#ensureGroupIn(nextData, entry.group);
+    nextData.entries.unshift(entry);
+    this.#persistData(nextData);
+    this.data = nextData;
+    return deepClone(entry);
   }
 
   /** 更新条目 */
@@ -390,10 +408,12 @@ export class VaultManager {
     if (!updated.name || !updated.baseUrl || !updated.keys.length || !updated.apiKey) {
       throw new Error('名称、Base URL 和 API Key 不能为空');
     }
-    this.#ensureGroupRegistered(updated.group);
-    this.data.entries[idx] = updated;
-    this.#persist();
-    return updated;
+    const nextData = deepClone(this.data);
+    this.#ensureGroupIn(nextData, updated.group);
+    nextData.entries[idx] = updated;
+    this.#persistData(nextData);
+    this.data = nextData;
+    return deepClone(updated);
   }
 
   /** 删除条目 */
@@ -401,9 +421,11 @@ export class VaultManager {
     this.#assertUnlocked();
     const idx = this.data.entries.findIndex((item) => item.id === id);
     if (idx === -1) throw new Error('未找到对应记录');
-    const [removed] = this.data.entries.splice(idx, 1);
-    this.#persist();
-    return removed;
+    const nextData = deepClone(this.data);
+    const [removed] = nextData.entries.splice(idx, 1);
+    this.#persistData(nextData);
+    this.data = nextData;
+    return deepClone(removed);
   }
 
   /** 为指定中转站快捷追加新 Key */
@@ -414,7 +436,8 @@ export class VaultManager {
     const cleanKey = String(keyInput?.key ?? '').trim();
     if (!cleanKey) throw new Error('API Key 不能为空');
 
-    const entry = this.data.entries[idx];
+    const nextData = deepClone(this.data);
+    const entry = nextData.entries[idx];
     const currentKeys = Array.isArray(entry.keys)
       ? [...entry.keys]
       : entry.apiKey
@@ -433,8 +456,9 @@ export class VaultManager {
     ];
     entry.apiKey = entry.keys[0].key;
     entry.updatedAt = new Date().toISOString();
-    this.#persist();
-    return entry;
+    this.#persistData(nextData);
+    this.data = nextData;
+    return deepClone(entry);
   }
 
   /** 预览按相同 Base URL 合并的计划 */
@@ -446,15 +470,17 @@ export class VaultManager {
   /** 按相同 Base URL 无损合并同站记录 */
   mergeBySite() {
     this.#assertUnlocked();
-    const merged = mergeEntriesBySite(this.data.entries);
+    const nextData = deepClone(this.data);
+    const merged = mergeEntriesBySite(nextData.entries);
     if (merged.mergedGroups > 0) {
-      this.data.entries = merged.entries;
-      this.#persist();
+      nextData.entries = merged.entries;
+      this.#persistData(nextData);
+      this.data = nextData;
     }
     return {
       mergedGroups: merged.mergedGroups,
       removedCount: merged.removedCount,
-      entries: this.data.entries,
+      entries: this.listEntries(),
       groups: this.listGroups(),
     };
   }
@@ -465,17 +491,19 @@ export class VaultManager {
     const prevEntries = deepClone(Array.isArray(this.data.entries) ? this.data.entries : []);
     const prevGroups = deepClone(Array.isArray(this.data.groups) ? this.data.groups : [...DEFAULT_GROUPS]);
 
+    const nextData = deepClone(this.data);
     const result = mergeRemoteVaultSnapshot({
-      localEntries: this.data.entries,
-      localGroups: this.data.groups,
+      localEntries: nextData.entries,
+      localGroups: nextData.groups,
       remoteEntries,
       remoteGroups,
       remoteDeletedIds,
     });
 
-    this.data.entries = result.entries;
-    this.data.groups = result.groups;
-    this.#persist();
+    nextData.entries = result.entries;
+    nextData.groups = result.groups;
+    this.#persistData(nextData);
+    this.data = nextData;
 
     let snapshotId = null;
     if (result.added + result.updated + result.deleted > 0) {
@@ -494,7 +522,7 @@ export class VaultManager {
       mergedKeys: result.mergedKeys,
       totalEntries: this.data.entries.length,
       snapshotId,
-      snapshot: { entries: this.data.entries, groups: this.listGroups() },
+      snapshot: { entries: this.listEntries(), groups: this.listGroups() },
     };
   }
 
@@ -509,7 +537,10 @@ export class VaultManager {
     this.#assertUnlocked(401);
     return rollbackToSnapshot(this.syncHistory, snapshotId, {
       data: this.data,
-      persist: () => this.#persist(),
+      persistData: (nextData) => {
+        this.#persistData(nextData);
+        this.data = nextData;
+      },
       listGroups: () => this.listGroups(),
     });
   }
@@ -520,23 +551,43 @@ export class VaultManager {
     if (mode === 'plain') {
       if (!password) throw httpError('导出明文备份必须验证当前主密码', 400);
       this.verifyMasterPassword(password);
-      return buildPlainBackupPayload({ groups: this.listGroups(), entries: this.data.entries });
+      return buildPlainBackupPayload({ groups: this.listGroups(), entries: this.listEntries() });
     }
     return readEnvelopeFile(this.vaultPath);
   }
 
-  /** 导入备份（支持加密备份和明文备份，支持 merge 或 replace） */
+  /** 导入备份（支持加密备份和明文备份，支持 merge 或 replace，默认落盘后记录导入前快照） */
   importBackup(payload, options = {}) {
     this.#assertUnlocked();
+    const prevEntries = deepClone(Array.isArray(this.data.entries) ? this.data.entries : []);
+    const prevGroups = deepClone(Array.isArray(this.data.groups) ? this.data.groups : [...DEFAULT_GROUPS]);
+
+    const nextData = deepClone(this.data);
     const { entries, groups, summary } = applyBackupImport({
-      currentEntries: this.data.entries,
-      currentGroups: this.data.groups,
+      currentEntries: nextData.entries,
+      currentGroups: nextData.groups,
       payload,
       options,
     });
-    this.data.entries = entries;
-    this.data.groups = groups;
-    this.#persist();
-    return summary;
+    nextData.entries = entries;
+    nextData.groups = groups;
+    this.#persistData(nextData);
+    this.data = nextData;
+
+    const hasChanged = summary.mode === 'replace'
+      ? (prevEntries.length > 0 || entries.length > 0)
+      : summary.imported > 0;
+    let snapshotId = null;
+    if (options.recordSnapshot !== false && hasChanged) {
+      const added = summary.mode === 'replace' ? entries.length : summary.imported;
+      const deleted = summary.mode === 'replace' ? prevEntries.length : 0;
+      snapshotId = pushSyncSnapshot(this.syncHistory, {
+        source: options.source || '备份导入',
+        summary: { added, updated: 0, deleted },
+        entries: prevEntries,
+        groups: prevGroups,
+      });
+    }
+    return { ...summary, snapshotId };
   }
 }

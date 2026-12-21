@@ -22,7 +22,7 @@
 
 **API Key Vault** 是我基米奈从零手搓的**本地加密中转站管理工作台**：**后端 0 个 npm 第三方依赖**，全部数据使用主密码加密后锁在你自己的电脑里，还自带超精致的四套磨砂玻璃皮肤、Windows 11 原生沉浸标题栏桌面客户端、原生 Android 客户端、三协议真实对话探针和余额查询！咻咻咻——装上它，所有中转站瞬间整整齐齐！
 
-### 安全模型与适用边界（v0.1.7）
+### 安全模型与适用边界（v0.1.8）
 
 | 维度 | 当前实现 | 说明与边界 |
 | :--- | :--- | :--- |
@@ -101,8 +101,8 @@
 - Windows 原生桌面版 `.exe`：Windows 10/11（系统自带 WebView2 Runtime；如需自行编译才需要系统内置的 `.NET Framework 4.x` `csc.exe`）
 
 ### 方式一：直接下载 Windows 绿色版 / Android 客户端（推荐 · 开箱即用）
-1. **Windows 桌面版**：前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.7-win-x64.zip` 并解压到任意目录，双击 **`APIKeyVault.exe`** 启动即可。
-2. **Android 移动版**：在同一 Release 页面下载 `APIKeyVault-v0.1.7-android.apk` 安装到手机，支持固定正式签名覆盖更新、指纹/面容解锁、SPAKE2 (P-256 + `scrypt` MHF) 局域网双向加密同步、私网 HTTPS 证书指纹固定与离线 AES-256-GCM 保险库（与桌面 `vault.enc.json` 100% 互通）。
+1. **Windows 桌面版**：前往 [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest) 下载最新的 `APIKeyVault-v0.1.8-win-x64.zip` 并解压到任意目录，双击 **`APIKeyVault.exe`** 启动即可。
+2. **Android 移动版**：在同一 Release 页面下载 `APIKeyVault-v0.1.8-android.apk` 安装到手机，支持固定正式签名覆盖更新、指纹/面容解锁、SPAKE2 (P-256 + `scrypt` MHF) 局域网双向加密同步、私网 HTTPS 证书指纹固定与离线 AES-256-GCM 保险库（与桌面 `vault.enc.json` 100% 互通）。
 3. 右键 Windows 托盘图标可一键 **「创建桌面快捷方式」**、打开 `data` 加密目录、切换「关闭窗口时驻留托盘」或「锁定并退出」。
 > 升级提示：升级时请保留原有的 `data/` 目录，仅覆盖其他程序文件；首次解锁旧库时会自动无感将 `scrypt` 参数升级至 `N=65536`。
 
@@ -125,7 +125,7 @@ npm run build:exe
 ```bash
 npm test
 ```
-- **Node.js 服务端与协议套件（64 项零依赖 `node:test`）**：覆盖加密兼容（含旧版 `N=16384` 自动升级与 v2 AAD）、RFC 7914 `scrypt` 官方向量 1/2/3 与 Node 原生一致性、RFC 9382 SPAKE2 官方测试向量、LAN Drop v2.1（单网卡绑定、跨 IP 12 次失败自动轮换 PIN、自签名 X.509 v3 HTTPS 与 `setTls`）、三协议流式探针与 400 智能降级、文件沙箱扩展黑名单与 `delete` TOCTOU 竞态防护、服务端认证/防重绑定与同步快照回滚。
+- **Node.js 服务端与协议套件（80 项零依赖 `node:test`）**：覆盖加密兼容（含旧版 `N=16384` 自动升级、严格 `salt/iv/authTag` 长度校验与 v2 AAD）、RFC 7914 `scrypt` 官方向量 1/2/3 与 Node 原生一致性、RFC 9382 SPAKE2 官方测试向量、LAN Drop v2.1（单网卡绑定、防 MHF 降级、吊销轮换 `roomKeyHex`、跨设备同步隔离、跨 IP 12 次失败自动轮换 PIN、自签名 X.509 v3 HTTPS 与 `setTls`）、三协议流式探针与 SSRF/302 重定向拦截、文件沙箱服务端锁根与跨文件恢复拦截、主金库严格 CSP、改密轮换 Token、原子写盘防脑裂与同步快照回滚。
 - **Android 原生层 JUnit 套件（18 项，CI 自动运行 `./gradlew testDebugUnitTest`）**：包含 `VaultCryptoTest`（7 项）、`NetworkPolicyTest`（5 项）与 `Spake2VectorTest`（6 项，覆盖 RFC 7914 向量与 `LanCertPinning` 私有局域网 HTTPS 证书指纹固定策略）。
 
 ---
@@ -169,7 +169,7 @@ api-key-vault/
 ├── docs/
 │   ├── LAN_PROTOCOL_v2.md      # LAN Drop v2.1 密码学协议规范与信任边界文档
 │   └── screenshots/            # README 实机界面截图
-├── tests/                      # 64 项零依赖 node:test 自动化测试（10 个测试文件）
+├── tests/                      # 80 项零依赖 node:test 自动化测试（10 个测试文件）
 ├── CHANGELOG.md                # 版本变更记录
 ├── start.bat                   # Windows 快捷启动脚本
 ├── package.json

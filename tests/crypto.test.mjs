@@ -108,7 +108,7 @@ test('篡改 v2 AAD 信封的 kdfParams 或降级移除 aadVersion 必须解密�
   delete strippedAadVersion.aadVersion;
   assert.throws(() => decryptWithPassword(strippedAadVersion, 'AadPass#2026'), /主密码错误或数据已损坏/);
 
-  // 使用 legacy 参数加密后，将 kdfParams 篡改为非法超大值（即使派生回退到同组 legacy 参数，AAD 仍须拦截）
+  // 使用 legacy 参数加密后，将 kdfParams 篡改为非法超大值，必须直接抛出 KDF 参数异常而非静默降级
   const legacyParams = { N: 16384, r: 8, p: 1 };
   const { envelope: legacyV2, key: key2 } = encryptWithPassword({ secret: 'fallback-trap' }, 'AadPass#2026', legacyParams);
   key2.fill(0);
@@ -117,30 +117,82 @@ test('篡改 v2 AAD 信封的 kdfParams 或降级移除 aadVersion 必须解密�
     ...legacyV2,
     kdfParams: { N: 1048576, r: 16, p: 1 },
   };
-  assert.throws(() => decryptWithPassword(tamperedInvalidParams, 'AadPass#2026'), /主密码错误或数据已损坏/);
+  assert.throws(() => decryptWithPassword(tamperedInvalidParams, 'AadPass#2026'), /无效的 scrypt KDF 参数/);
 
   const removedParams = { ...legacyV2 };
   delete removedParams.kdfParams;
   assert.throws(() => decryptWithPassword(removedParams, 'AadPass#2026'), /主密码错误或数据已损坏/);
 });
 
-test('resolveScryptParams 严格执行参数范围与 256 MiB 内存预算防止 DoS', () => {
+test('resolveScryptParams 严格校验参数范围与内存预算：仅 undefined/null 回退 legacy，非法值一律抛错', () => {
   const legacy = { N: 16384, r: 8, p: 1 };
 
-  // 超出 N 上限（> 131072）或非 2 的幂
-  assert.deepEqual(resolveScryptParams({ N: 262144, r: 8, p: 1 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 1048576, r: 8, p: 1 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 999999999, r: 8, p: 1 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 30000, r: 8, p: 1 }), legacy);
+  // 仅旧版缺省（undefined / null）回退 legacy
+  assert.deepEqual(resolveScryptParams(undefined), legacy);
+  assert.deepEqual(resolveScryptParams(null), legacy);
 
-  // 超出 r（> 16）或 p（> 4）上限，或总内存预算超限
-  assert.deepEqual(resolveScryptParams({ N: 65536, r: 32, p: 1 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 131072, r: 32, p: 1 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 65536, r: 100, p: 1 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 65536, r: 8, p: 5 }), legacy);
-  assert.deepEqual(resolveScryptParams({ N: 65536, r: 8, p: 16 }), legacy);
+  // 非对象参数必须抛错
+  assert.throws(() => resolveScryptParams('bad'), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams(123), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams([]), /无效的 scrypt KDF 参数/);
+
+  // 超出 N 范围（< 16384 或 > 131072）或非 2 的幂必须抛错
+  assert.throws(() => resolveScryptParams({ N: 8192, r: 8, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 262144, r: 8, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 1048576, r: 8, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 999999999, r: 8, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 30000, r: 8, p: 1 }), /无效的 scrypt KDF 参数/);
+
+  // 超出 r（1-16）或 p（1-4）上限，或总内存预算超限（> 256 MiB）必须抛错
+  assert.throws(() => resolveScryptParams({ N: 65536, r: 0, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 65536, r: 32, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 131072, r: 32, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 65536, r: 100, p: 1 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 65536, r: 8, p: 0 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 65536, r: 8, p: 5 }), /无效的 scrypt KDF 参数/);
+  assert.throws(() => resolveScryptParams({ N: 65536, r: 8, p: 16 }), /无效的 scrypt KDF 参数/);
 
   // 合法范围内参数应原样保留
   assert.deepEqual(resolveScryptParams({ N: 65536, r: 8, p: 1 }), { N: 65536, r: 8, p: 1 });
   assert.deepEqual(resolveScryptParams({ N: 131072, r: 16, p: 4 }), { N: 131072, r: 16, p: 4 });
+});
+
+test('decryptWithPassword 严格拒绝截断 AuthTag（4/8/12 字节）、错误 IV/Salt 长度及非法 cipher/kdf', () => {
+  const { envelope, key } = encryptWithPassword({ secret: 'strict-format' }, 'StrictPass#2026!');
+  key.fill(0);
+
+  const rawTag = Buffer.from(envelope.authTag, 'base64');
+  for (const len of [4, 8, 12, 15, 20]) {
+    const badTag = len < rawTag.length ? rawTag.subarray(0, len) : Buffer.alloc(len, 1);
+    assert.throws(
+      () => decryptWithPassword({ ...envelope, authTag: badTag.toString('base64') }, 'StrictPass#2026!'),
+      /无效的加密数据格式/,
+      `authTag 长度 ${len} 必须被拒绝`,
+    );
+  }
+
+  for (const ivLen of [8, 11, 16]) {
+    assert.throws(
+      () => decryptWithPassword({ ...envelope, iv: crypto.randomBytes(ivLen).toString('base64') }, 'StrictPass#2026!'),
+      /无效的加密数据格式/,
+      `iv 长度 ${ivLen} 必须被拒绝`,
+    );
+  }
+
+  for (const saltLen of [8, 15, 32]) {
+    assert.throws(
+      () => decryptWithPassword({ ...envelope, salt: crypto.randomBytes(saltLen).toString('base64') }, 'StrictPass#2026!'),
+      /无效的加密数据格式/,
+      `salt 长度 ${saltLen} 必须被拒绝`,
+    );
+  }
+
+  assert.throws(
+    () => decryptWithPassword({ ...envelope, cipher: 'aes-128-gcm' }, 'StrictPass#2026!'),
+    /无效的加密数据格式/,
+  );
+  assert.throws(
+    () => decryptWithPassword({ ...envelope, kdf: 'pbkdf2' }, 'StrictPass#2026!'),
+    /无效的加密数据格式/,
+  );
 });

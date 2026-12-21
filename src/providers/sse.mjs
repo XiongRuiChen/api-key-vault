@@ -1,11 +1,176 @@
 /**
- * 通用 HTTP / SSE 流式传输解析、超时控制与断流检测工具集
+ * 通用 HTTP / SSE 流式传输解析、超时控制、出站 SSRF 防护与断流检测工具集
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export const USER_AGENT = 'api-key-vault/0.1.6';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+/** 从 package.json 动态读取应用版本号 */
+function loadAppVersion() {
+  try {
+    const pkgPath = path.resolve(__dirname, '../../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (pkg?.version) return String(pkg.version).trim();
+  } catch {
+    // 读取失败时回退默认版本
+  }
+  return '0.0.0';
+}
+
+export const USER_AGENT = `api-key-vault/${loadAppVersion()}`;
 export const DEFAULT_TIMEOUT_MS = 15000;
 export const DEFAULT_CHAT_TIMEOUT_MS = 30000;
 export const DEFAULT_PROMPT = '请只回复 "OK" 两个字母，不要输出其他内容。';
+
+export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+export const MAX_SSE_LINE_BYTES = 2 * 1024 * 1024;
+export const MAX_RAW_TEXT_BYTES = 2 * 1024 * 1024;
+export const REDIRECT_BLOCKED_ERROR = '上游返回重定向，已按安全策略拦截（防止密钥泄露或 SSRF）';
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * 分类 IPv4 地址类型（链路本地 / 回环 / RFC 1918 私网 / 公网）
+ * @param {string} ip
+ * @returns {'link-local'|'loopback'|'private'|'public'|null}
+ */
+function classifyIpv4(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  const [a, b] = nums;
+  if (a === 169 && b === 254) return 'link-local';
+  if (a === 127 || a === 0) return 'loopback';
+  if (a === 10) return 'private';
+  if (a === 172 && b >= 16 && b <= 31) return 'private';
+  if (a === 192 && b === 168) return 'private';
+  return 'public';
+}
+
+/**
+ * 校验出站探测/余额/对话请求 URL 的安全性（防止 SSRF 访问本机/内网/云元数据服务）
+ * @param {string} rawUrl
+ * @param {{ allowLocalRelay?: boolean }} [options]
+ * @returns {URL}
+ */
+export function assertSafeOutboundUrl(rawUrl, { allowLocalRelay = false } = {}) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new Error('无效的请求地址');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error('安全限制：仅允许 http:// 或 https:// 出站请求');
+  }
+
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host) throw new Error('无效的请求主机名');
+
+  const allowLocal = Boolean(allowLocalRelay) || process.env.AKV_ALLOW_LOCAL_PROBE === '1';
+
+  const v4Class = classifyIpv4(host);
+  if (v4Class === 'link-local') {
+    throw new Error('安全限制：禁止向链路本地/云元数据地址（169.254.0.0/16）发起出站请求');
+  }
+  if ((v4Class === 'loopback' || v4Class === 'private') && !allowLocal) {
+    throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
+  }
+
+  if ((host === 'localhost' || host.endsWith('.localhost')) && !allowLocal) {
+    throw new Error(`安全限制：默认禁止向本机地址（${host}）发起出站请求`);
+  }
+
+  if (host.includes(':')) {
+    const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      const mappedIp = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      const mappedClass = classifyIpv4(mappedIp);
+      if (mappedClass === 'link-local') {
+        throw new Error('安全限制：禁止向链路本地/云元数据地址发起出站请求');
+      }
+      if ((mappedClass === 'loopback' || mappedClass === 'private') && !allowLocal) {
+        throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
+      }
+    } else if (host.startsWith('::ffff:')) {
+      const mappedClass = classifyIpv4(host.slice(7));
+      if (mappedClass === 'link-local') {
+        throw new Error('安全限制：禁止向链路本地/云元数据地址发起出站请求');
+      }
+      if ((mappedClass === 'loopback' || mappedClass === 'private') && !allowLocal) {
+        throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
+      }
+    } else if (/^fe[89ab][0-9a-f]?:/i.test(host)) {
+      throw new Error('安全限制：禁止向 IPv6 链路本地地址发起出站请求');
+    } else if (
+      host === '::1' ||
+      host === '::' ||
+      host === '0:0:0:0:0:0:0:1' ||
+      host === '0:0:0:0:0:0:0:0' ||
+      /^f[cd][0-9a-f]{2}:/i.test(host)
+    ) {
+      if (!allowLocal) {
+        throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
+      }
+    }
+  }
+
+  return u;
+}
+
+/**
+ * 拦截 301/302/303/307/308 重定向响应（防止自动跟随重定向导致 API Key 泄露或 SSRF 绕过）
+ * @param {Response} res
+ */
+export function assertNoRedirect(res) {
+  if (res && REDIRECT_STATUSES.has(res.status)) {
+    try { res.body?.cancel?.(); } catch {}
+    const err = new Error(REDIRECT_BLOCKED_ERROR);
+    err.statusCode = res.status;
+    throw err;
+  }
+}
+
+/**
+ * 按字节上限安全读取 HTTP 响应文本，防止超大响应体导致内存溢出 (OOM)
+ * @param {Response} res
+ * @param {number} [maxBytes]
+ * @returns {Promise<string>}
+ */
+export async function readResponseTextWithLimit(res, maxBytes = MAX_RESPONSE_BYTES) {
+  if (!res?.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error(`上游响应体超过 ${Math.round(maxBytes / (1024 * 1024))} MB 安全上限，已中止读取`);
+    }
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        throw new Error(`上游响应体超过 ${Math.round(maxBytes / (1024 * 1024))} MB 安全上限，已中止读取`);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks, totalBytes).toString('utf8');
+}
 
 export const DIAG_HEADER_KEYS = new Set([
   'server',
@@ -173,19 +338,23 @@ export function extractUpstreamError(raw) {
 }
 
 /**
- * 带超时控制的 fetch 封装
+ * 带超时控制、SSRF 校验、禁止重定向与响应体大小上限的 fetch 封装
  * @param {string} url
- * @param {RequestInit} options
+ * @param {RequestInit & { allowLocalRelay?: boolean, maxBytes?: number }} options
  * @param {number} timeoutMs
  */
 export async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const { allowLocalRelay = false, maxBytes = MAX_RESPONSE_BYTES, ...fetchOptions } = options || {};
+  assertSafeOutboundUrl(url, { allowLocalRelay });
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = performance.now();
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
+    const res = await fetch(url, { ...fetchOptions, redirect: 'manual', signal: controller.signal });
+    assertNoRedirect(res);
     const latencyMs = Math.round(performance.now() - startedAt);
-    const text = await res.text();
+    const text = await readResponseTextWithLimit(res, maxBytes);
     let json = null;
     try {
       json = JSON.parse(text);
@@ -414,17 +583,34 @@ export function parseCustomHeaders(rawText, apiKey) {
 }
 
 /**
- * 解析 SSE ReadableStream：UTF-8 流式解码、逐行拆帧、尾缓冲 flush 与 [DONE] 检测
+ * 解析 SSE ReadableStream：UTF-8 流式解码、逐行拆帧、尾缓冲 flush、内存上限保护与 [DONE] 检测
  * @param {ReadableStream<Uint8Array>} body
- * @param {{ onJson?: (evt: any) => void, onDone?: () => void, onActivity?: () => void, collectRaw?: boolean }} [handlers]
+ * @param {{ onJson?: (evt: any) => void, onDone?: () => void, onActivity?: () => void, collectRaw?: boolean, maxTotalBytes?: number, maxLineBytes?: number, maxRawTextBytes?: number }} [handlers]
  */
 export async function consumeSseStream(body, handlers = {}) {
-  const { onJson, onDone, onActivity, collectRaw = false } = handlers;
+  const {
+    onJson,
+    onDone,
+    onActivity,
+    collectRaw = false,
+    maxTotalBytes = MAX_RESPONSE_BYTES,
+    maxLineBytes = MAX_SSE_LINE_BYTES,
+    maxRawTextBytes = MAX_RAW_TEXT_BYTES,
+  } = handlers;
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let rawText = '';
+  let totalBytes = 0;
   let sawDoneMarker = false;
+
+  const appendRawText = (str) => {
+    if (!collectRaw || !str) return;
+    const remaining = maxRawTextBytes - rawText.length;
+    if (remaining > 0) {
+      rawText += str.length > remaining ? str.slice(0, remaining) : str;
+    }
+  };
 
   const processLine = (rawLine) => {
     const line = rawLine.trim();
@@ -444,27 +630,42 @@ export async function consumeSseStream(body, handlers = {}) {
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (onActivity) onActivity();
-    const chunk = decoder.decode(value, { stream: true });
-    if (collectRaw) rawText += chunk;
-    buffer += chunk;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxTotalBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error(`上游流式响应体超过 ${Math.round(maxTotalBytes / (1024 * 1024))} MB 安全上限，已中止读取`);
+        }
+      }
+      if (onActivity) onActivity();
+      const chunk = decoder.decode(value, { stream: true });
+      appendRawText(chunk);
+      buffer += chunk;
 
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() || '';
-    for (const rawLine of lines) processLine(rawLine);
-  }
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      if (Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+        try { await reader.cancel(); } catch {}
+        throw new Error(`上游 SSE 单行数据超过 ${Math.round(maxLineBytes / (1024 * 1024))} MB 安全上限，已中止读取`);
+      }
+      for (const rawLine of lines) processLine(rawLine);
+    }
 
-  // 刷新 UTF-8 解码器残余字节与缺少末尾换行的尾行缓冲
-  const tail = decoder.decode();
-  if (tail) {
-    if (collectRaw) rawText += tail;
-    buffer += tail;
-  }
-  if (buffer.trim()) {
-    for (const rawLine of buffer.split(/\r?\n/)) processLine(rawLine);
+    // 刷新 UTF-8 解码器残余字节与缺少末尾换行的尾行缓冲
+    const tail = decoder.decode();
+    if (tail) {
+      appendRawText(tail);
+      buffer += tail;
+    }
+    if (buffer.trim()) {
+      for (const rawLine of buffer.split(/\r?\n/)) processLine(rawLine);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
   }
 
   return { sawDoneMarker, rawText };

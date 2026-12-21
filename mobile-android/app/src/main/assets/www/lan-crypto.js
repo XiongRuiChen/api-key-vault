@@ -186,7 +186,7 @@
     return out;
   }
 
-  // 生成加密安全的随机字节（优先使用 WebCrypto / Node crypto，带兜底）
+  // 生成加密安全的随机字节（仅允许 WebCrypto / Node crypto CSPRNG，严禁弱随机兜底）
   function randomBytes(length) {
     var buf = new Uint8Array(length);
     if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
@@ -200,16 +200,10 @@
         for (var i = 0; i < length; i++) buf[i] = nodeBuf[i];
         return buf;
       } catch (_) {
-        // 忽略并在下方使用兜底方案
+        // Node crypto 不可用时统一在下方抛出安全异常
       }
     }
-    // 极端环境兜底：混合时间戳与 Math.random 后经 SHA-256 扩散
-    var seed = utf8Encode(String(Date.now()) + ':' + String(Math.random()) + ':' + String(Math.random()));
-    var digest = sha256Bytes(seed);
-    for (var j = 0; j < length; j++) {
-      buf[j] = digest[j % digest.length] ^ ((Math.random() * 256) | 0);
-    }
-    return buf;
+    throw new Error('缺少加密安全随机源（CSPRNG），已拒绝生成弱随机数');
   }
 
   // 常量时间字节数组比较（防时序侧信道）
@@ -242,56 +236,60 @@
 
   var SHA256_W = new Uint32Array(64);
 
-  // 对单个 64 字节分块执行 SHA-256 压缩
+  // 对单个 64 字节分块执行 SHA-256 压缩（结束后立即擦除消息扩展表 W）
   function sha256Compress(state, block, offset) {
     var w = SHA256_W;
-    for (var i = 0; i < 16; i++) {
-      var o = offset + (i << 2);
-      w[i] = ((block[o] << 24) | (block[o + 1] << 16) | (block[o + 2] << 8) | block[o + 3]) >>> 0;
+    try {
+      for (var i = 0; i < 16; i++) {
+        var o = offset + (i << 2);
+        w[i] = ((block[o] << 24) | (block[o + 1] << 16) | (block[o + 2] << 8) | block[o + 3]) >>> 0;
+      }
+      for (var j = 16; j < 64; j++) {
+        var w15 = w[j - 15];
+        var w2 = w[j - 2];
+        var s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+        var s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
+      }
+
+      var a = state[0];
+      var b = state[1];
+      var c = state[2];
+      var d = state[3];
+      var e = state[4];
+      var f = state[5];
+      var g = state[6];
+      var h = state[7];
+
+      for (var k = 0; k < 64; k++) {
+        var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        var ch = (e & f) ^ (~e & g);
+        var temp1 = (h + S1 + ch + SHA256_K[k] + w[k]) >>> 0;
+        var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var temp2 = (S0 + maj) >>> 0;
+
+        h = g;
+        g = f;
+        f = e;
+        e = (d + temp1) >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (temp1 + temp2) >>> 0;
+      }
+
+      state[0] = (state[0] + a) >>> 0;
+      state[1] = (state[1] + b) >>> 0;
+      state[2] = (state[2] + c) >>> 0;
+      state[3] = (state[3] + d) >>> 0;
+      state[4] = (state[4] + e) >>> 0;
+      state[5] = (state[5] + f) >>> 0;
+      state[6] = (state[6] + g) >>> 0;
+      state[7] = (state[7] + h) >>> 0;
+    } finally {
+      w.fill(0);
     }
-    for (var j = 16; j < 64; j++) {
-      var w15 = w[j - 15];
-      var w2 = w[j - 2];
-      var s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
-      var s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
-      w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
-    }
-
-    var a = state[0];
-    var b = state[1];
-    var c = state[2];
-    var d = state[3];
-    var e = state[4];
-    var f = state[5];
-    var g = state[6];
-    var h = state[7];
-
-    for (var k = 0; k < 64; k++) {
-      var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      var ch = (e & f) ^ (~e & g);
-      var temp1 = (h + S1 + ch + SHA256_K[k] + w[k]) >>> 0;
-      var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      var maj = (a & b) ^ (a & c) ^ (b & c);
-      var temp2 = (S0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
-    }
-
-    state[0] = (state[0] + a) >>> 0;
-    state[1] = (state[1] + b) >>> 0;
-    state[2] = (state[2] + c) >>> 0;
-    state[3] = (state[3] + d) >>> 0;
-    state[4] = (state[4] + e) >>> 0;
-    state[5] = (state[5] + f) >>> 0;
-    state[6] = (state[6] + g) >>> 0;
-    state[7] = (state[7] + h) >>> 0;
   }
 
   // 从指定初始状态继续计算 SHA-256（支持 HMAC 中间态复用）
@@ -768,29 +766,33 @@
       throw new Error('AES-256 密钥长度必须为 32 字节');
     }
     var w = new Uint32Array(60);
-    for (var i = 0; i < 8; i++) {
-      w[i] = ((key[i * 4] << 24) | (key[i * 4 + 1] << 16) | (key[i * 4 + 2] << 8) | key[i * 4 + 3]) >>> 0;
-    }
-    for (var j = 8; j < 60; j++) {
-      var temp = w[j - 1];
-      if (j % 8 === 0) {
-        temp = ((temp << 8) | (temp >>> 24)) >>> 0;
-        temp = (aesSubWord(temp) ^ (AES_RCON[j / 8] << 24)) >>> 0;
-      } else if (j % 8 === 4) {
-        temp = aesSubWord(temp);
+    try {
+      for (var i = 0; i < 8; i++) {
+        w[i] = ((key[i * 4] << 24) | (key[i * 4 + 1] << 16) | (key[i * 4 + 2] << 8) | key[i * 4 + 3]) >>> 0;
       }
-      w[j] = (w[j - 8] ^ temp) >>> 0;
-    }
+      for (var j = 8; j < 60; j++) {
+        var temp = w[j - 1];
+        if (j % 8 === 0) {
+          temp = ((temp << 8) | (temp >>> 24)) >>> 0;
+          temp = (aesSubWord(temp) ^ (AES_RCON[j / 8] << 24)) >>> 0;
+        } else if (j % 8 === 4) {
+          temp = aesSubWord(temp);
+        }
+        w[j] = (w[j - 8] ^ temp) >>> 0;
+      }
 
-    var roundKeys = new Uint8Array(240);
-    for (var k = 0; k < 60; k++) {
-      var word = w[k];
-      roundKeys[k * 4] = (word >>> 24) & 0xff;
-      roundKeys[k * 4 + 1] = (word >>> 16) & 0xff;
-      roundKeys[k * 4 + 2] = (word >>> 8) & 0xff;
-      roundKeys[k * 4 + 3] = word & 0xff;
+      var roundKeys = new Uint8Array(240);
+      for (var k = 0; k < 60; k++) {
+        var word = w[k];
+        roundKeys[k * 4] = (word >>> 24) & 0xff;
+        roundKeys[k * 4 + 1] = (word >>> 16) & 0xff;
+        roundKeys[k * 4 + 2] = (word >>> 8) & 0xff;
+        roundKeys[k * 4 + 3] = word & 0xff;
+      }
+      return roundKeys;
+    } finally {
+      w.fill(0);
     }
-    return roundKeys;
   }
 
   function xtime(a) {
@@ -955,18 +957,23 @@
     var counter = new Uint8Array(initialCounter);
     var keystream = new Uint8Array(16);
 
-    for (var offset = 0; offset < input.length; offset += 16) {
-      aes256EncryptBlock(roundKeys, counter, keystream);
-      var chunkLen = Math.min(16, input.length - offset);
-      for (var i = 0; i < chunkLen; i++) {
-        out[offset + i] = input[offset + i] ^ keystream[i];
+    try {
+      for (var offset = 0; offset < input.length; offset += 16) {
+        aes256EncryptBlock(roundKeys, counter, keystream);
+        var chunkLen = Math.min(16, input.length - offset);
+        for (var i = 0; i < chunkLen; i++) {
+          out[offset + i] = input[offset + i] ^ keystream[i];
+        }
+        inc32(counter);
       }
-      inc32(counter);
+      return out;
+    } finally {
+      counter.fill(0);
+      keystream.fill(0);
     }
-    return out;
   }
 
-  // AES-256-GCM 加密，返回 { ciphertext, tag }
+  // AES-256-GCM 加密，返回 { ciphertext, tag }（结束后擦除轮密钥与敏感中间态）
   function aes256GcmEncrypt(key, iv, plaintext, aad) {
     if (iv.length !== IV_LENGTH) {
       throw new Error('AES-256-GCM IV 长度必须为 12 字节');
@@ -974,32 +981,43 @@
     var roundKeys = aes256ExpandKey(key);
     var zeroBlock = new Uint8Array(16);
     var h = new Uint8Array(16);
-    aes256EncryptBlock(roundKeys, zeroBlock, h);
-
-    // J0 = IV || 0x00000001
     var j0 = new Uint8Array(16);
-    j0.set(iv, 0);
-    j0[15] = 1;
-
-    // 加密从 inc32(J0) 开始
-    var icb = new Uint8Array(j0);
-    inc32(icb);
-    var ciphertext = gctrCrypt(roundKeys, icb, plaintext);
-
-    // Tag = GHASH(H, AAD, C) XOR AES_K(J0)
-    var s = computeGhash(h, aad, ciphertext);
+    var icb = new Uint8Array(16);
     var eJ0 = new Uint8Array(16);
-    aes256EncryptBlock(roundKeys, j0, eJ0);
+    var s = null;
+    try {
+      aes256EncryptBlock(roundKeys, zeroBlock, h);
 
-    var tag = new Uint8Array(TAG_LENGTH);
-    for (var i = 0; i < TAG_LENGTH; i++) {
-      tag[i] = s[i] ^ eJ0[i];
+      // J0 = IV || 0x00000001
+      j0.set(iv, 0);
+      j0[15] = 1;
+
+      // 加密从 inc32(J0) 开始
+      icb.set(j0);
+      inc32(icb);
+      var ciphertext = gctrCrypt(roundKeys, icb, plaintext);
+
+      // Tag = GHASH(H, AAD, C) XOR AES_K(J0)
+      s = computeGhash(h, aad, ciphertext);
+      aes256EncryptBlock(roundKeys, j0, eJ0);
+
+      var tag = new Uint8Array(TAG_LENGTH);
+      for (var i = 0; i < TAG_LENGTH; i++) {
+        tag[i] = s[i] ^ eJ0[i];
+      }
+
+      return { ciphertext: ciphertext, tag: tag };
+    } finally {
+      roundKeys.fill(0);
+      h.fill(0);
+      j0.fill(0);
+      icb.fill(0);
+      eJ0.fill(0);
+      if (s) s.fill(0);
     }
-
-    return { ciphertext: ciphertext, tag: tag };
   }
 
-  // AES-256-GCM 解密并校验认证标签
+  // AES-256-GCM 解密并校验认证标签（结束后擦除轮密钥与敏感中间态）
   function aes256GcmDecrypt(key, iv, ciphertext, tag, aad) {
     if (iv.length !== IV_LENGTH) {
       throw new Error('密文格式无效：IV 长度不正确');
@@ -1010,28 +1028,40 @@
     var roundKeys = aes256ExpandKey(key);
     var zeroBlock = new Uint8Array(16);
     var h = new Uint8Array(16);
-    aes256EncryptBlock(roundKeys, zeroBlock, h);
-
     var j0 = new Uint8Array(16);
-    j0.set(iv, 0);
-    j0[15] = 1;
-
-    var s = computeGhash(h, aad, ciphertext);
+    var icb = new Uint8Array(16);
     var eJ0 = new Uint8Array(16);
-    aes256EncryptBlock(roundKeys, j0, eJ0);
-
     var expectedTag = new Uint8Array(TAG_LENGTH);
-    for (var i = 0; i < TAG_LENGTH; i++) {
-      expectedTag[i] = s[i] ^ eJ0[i];
-    }
+    var s = null;
+    try {
+      aes256EncryptBlock(roundKeys, zeroBlock, h);
 
-    if (!constantTimeEqual(expectedTag, tag)) {
-      throw new Error('解密失败：PIN 码错误或密文已被篡改');
-    }
+      j0.set(iv, 0);
+      j0[15] = 1;
 
-    var icb = new Uint8Array(j0);
-    inc32(icb);
-    return gctrCrypt(roundKeys, icb, ciphertext);
+      s = computeGhash(h, aad, ciphertext);
+      aes256EncryptBlock(roundKeys, j0, eJ0);
+
+      for (var i = 0; i < TAG_LENGTH; i++) {
+        expectedTag[i] = s[i] ^ eJ0[i];
+      }
+
+      if (!constantTimeEqual(expectedTag, tag)) {
+        throw new Error('解密失败：PIN 码错误或密文已被篡改');
+      }
+
+      icb.set(j0);
+      inc32(icb);
+      return gctrCrypt(roundKeys, icb, ciphertext);
+    } finally {
+      roundKeys.fill(0);
+      h.fill(0);
+      j0.fill(0);
+      icb.fill(0);
+      eJ0.fill(0);
+      expectedTag.fill(0);
+      if (s) s.fill(0);
+    }
   }
 
   // ==================== 业务层协议封装 ====================
@@ -1067,8 +1097,13 @@
     var iv = randomBytes(IV_LENGTH);
     var key = deriveSessionKey(pin, sessionSalt, salt, PBKDF2_ITERATIONS);
     var aad = utf8Encode(AAD_STRING);
-
-    var encrypted = aes256GcmEncrypt(key, iv, plaintext, aad);
+    var encrypted;
+    try {
+      encrypted = aes256GcmEncrypt(key, iv, plaintext, aad);
+    } finally {
+      plaintext.fill(0);
+      key.fill(0);
+    }
 
     return {
       v: PROTOCOL_VERSION,
@@ -1119,18 +1154,24 @@
 
     var key = deriveSessionKey(pin, sessionSalt, salt, iter);
     var aad = utf8Encode(AAD_STRING);
-    var plaintext = aes256GcmDecrypt(key, iv, ct, tag, aad);
+    var plaintext = null;
+    try {
+      plaintext = aes256GcmDecrypt(key, iv, ct, tag, aad);
 
-    var jsonText;
-    try {
-      jsonText = utf8Decode(plaintext);
-    } catch (_) {
-      throw new Error('解密失败：明文 UTF-8 编码损坏');
-    }
-    try {
-      return JSON.parse(jsonText);
-    } catch (_) {
-      throw new Error('解密失败：明文不是有效的 JSON 数据');
+      var jsonText;
+      try {
+        jsonText = utf8Decode(plaintext);
+      } catch (_) {
+        throw new Error('解密失败：明文 UTF-8 编码损坏');
+      }
+      try {
+        return JSON.parse(jsonText);
+      } catch (_) {
+        throw new Error('解密失败：明文不是有效的 JSON 数据');
+      }
+    } finally {
+      key.fill(0);
+      if (plaintext) plaintext.fill(0);
     }
   }
 
@@ -1212,7 +1253,12 @@
     var plaintext = utf8Encode(jsonStr);
     var iv = randomBytes(IV_LENGTH);
     var aad = utf8Encode(AAD_STRING_V2);
-    var encrypted = aes256GcmEncrypt(key, iv, plaintext, aad);
+    var encrypted;
+    try {
+      encrypted = aes256GcmEncrypt(key, iv, plaintext, aad);
+    } finally {
+      plaintext.fill(0);
+    }
 
     return {
       v: PROTOCOL_VERSION_V2,
@@ -1249,17 +1295,20 @@
 
     var aad = utf8Encode(AAD_STRING_V2);
     var plaintext = aes256GcmDecrypt(key, iv, ct, tag, aad);
-
-    var jsonText;
     try {
-      jsonText = utf8Decode(plaintext);
-    } catch (_) {
-      throw new Error('解密失败：明文 UTF-8 编码损坏');
-    }
-    try {
-      return JSON.parse(jsonText);
-    } catch (_) {
-      throw new Error('解密失败：明文不是有效的 JSON 数据');
+      var jsonText;
+      try {
+        jsonText = utf8Decode(plaintext);
+      } catch (_) {
+        throw new Error('解密失败：明文 UTF-8 编码损坏');
+      }
+      try {
+        return JSON.parse(jsonText);
+      } catch (_) {
+        throw new Error('解密失败：明文不是有效的 JSON 数据');
+      }
+    } finally {
+      plaintext.fill(0);
     }
   }
 
@@ -1327,10 +1376,10 @@
   }
 
   function bigIntToBytes32(val) {
-    var hex = mod(val, P256_P + BIGINT_1).toString(16);
-    if (val >= BIGINT_0) {
-      hex = val.toString(16);
+    if (typeof val !== 'bigint' || val < BIGINT_0) {
+      throw new Error('整数必须为非负 BigInt');
     }
+    var hex = val.toString(16);
     if (hex.length > 64) {
       throw new Error('整数超出 32 字节范围');
     }
@@ -1501,9 +1550,15 @@
 
   // ==================== RFC 9382 SPAKE2 协议实现 ====================
 
+  // 生成无模偏差的 P-256 随机标量（48 字节宽归约，统计偏差 < 2^-128）
   function randomScalarP256() {
-    var rnd = bytesToBigInt(randomBytes(32));
-    return (rnd % (P256_N - BIGINT_1)) + BIGINT_1;
+    var buf = randomBytes(48);
+    try {
+      var rnd = bytesToBigInt(buf);
+      return (rnd % (P256_N - BIGINT_1)) + BIGINT_1;
+    } finally {
+      buf.fill(0);
+    }
   }
 
   // 解析 SPAKE2 PIN 派生参数（默认使用 RFC 7914 scrypt，兼容旧版 pbkdf2-sha256）
@@ -1670,9 +1725,23 @@
     };
   }
 
-  // 构造 LAN Drop v2 的 SPAKE2 密钥派生（基于 RFC 9382 Ke 经 HKDF-SHA256 派生 authKey / wrapKey）
-  function deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes) {
-    var saltBytes = utf8Encode(String(sessionSalt));
+  // 规范化 SPAKE2 MHF 绑定标签（用于绑定到转录 AAD，防止配对降级）
+  function formatSpake2MhfTag(opts) {
+    if (opts && typeof opts === 'object' && typeof opts.mhfTag === 'string' && opts.mhfTag.trim()) {
+      return opts.mhfTag.trim();
+    }
+    var cfg = resolveSpake2MhfOpts(opts);
+    if (cfg.mhf === 'pbkdf2-sha256') {
+      return 'pbkdf2-sha256:' + String(cfg.iterations);
+    }
+    return 'scrypt:' + String(cfg.N) + ':' + String(cfg.r) + ':' + String(cfg.p);
+  }
+
+  // 构造 LAN Drop v2 的 SPAKE2 密钥派生（基于 RFC 9382 Ke 经 HKDF-SHA256 派生 authKey / wrapKey，并将 MHF 参数绑定至 AAD）
+  function deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes, mhfInfo) {
+    var saltStr = String(sessionSalt);
+    var saltBytes = utf8Encode(saltStr);
+    var aadBytes = mhfInfo ? utf8Encode(saltStr + '|mhf=' + String(mhfInfo)) : saltBytes;
     var sched = evalSpake2Schedule(
       SPAKE2_LAN_ID_A,
       SPAKE2_LAN_ID_B,
@@ -1680,7 +1749,7 @@
       pBBytes,
       zBytes,
       wBytes,
-      saltBytes
+      aadBytes
     );
 
     var authKey = hkdfSha256(sched.ke, saltBytes, utf8Encode('akv-lan-drop-v2-auth'), 32);
@@ -1745,6 +1814,7 @@
 
   // 客户端发起 SPAKE2：生成随机标量 x 与盲化公钥 pA = x*G + w*M
   function spake2ClientInit(pin, sessionSalt, opts) {
+    var mhfTag = formatSpake2MhfTag(opts);
     var w = deriveSpake2W(pin, sessionSalt, opts);
     var x = randomScalarP256();
     var pA = pointAdd(scalarMul(x, P256_G), scalarMul(w, SPAKE2_M));
@@ -1754,12 +1824,14 @@
     return {
       xHex: bigIntToHex32(x),
       wHex: bigIntToHex32(w),
-      pAHex: bytesToHex(encodePoint(pA))
+      pAHex: bytesToHex(encodePoint(pA)),
+      mhfTag: mhfTag
     };
   }
 
   // 客户端异步发起 SPAKE2（使用异步 scrypt，避免阻塞前端 UI）
   async function spake2ClientInitAsync(pin, sessionSalt, opts) {
+    var mhfTag = formatSpake2MhfTag(opts);
     var wBytes = await spake2DeriveWAsync(pin, sessionSalt, opts);
     var w = bytesToBigInt(wBytes);
     var x = randomScalarP256();
@@ -1770,13 +1842,15 @@
     return {
       xHex: bigIntToHex32(x),
       wHex: bigIntToHex32(w),
-      pAHex: bytesToHex(encodePoint(pA))
+      pAHex: bytesToHex(encodePoint(pA)),
+      mhfTag: mhfTag
     };
   }
 
   // 服务端响应 SPAKE2：校验 pA，计算 pB = y*G + w*N、共享点 Z = y*(pA - w*M) 与派生密钥
   function spake2ServerReply(pin, sessionSalt, pAHex, opts) {
     var pA = decodePoint(pAHex);
+    var mhfTag = formatSpake2MhfTag(opts);
     var w;
     if (opts && opts.wBytes instanceof Uint8Array && opts.wBytes.length === 32) {
       w = reduceWBytesToScalar(opts.wBytes);
@@ -1797,7 +1871,7 @@
     var pBBytes = encodePoint(pB);
     var zBytes = encodePoint(z);
     var wBytes = bigIntToBytes32(w);
-    var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes);
+    var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes, mhfTag);
 
     return {
       pBHex: bytesToHex(pBBytes),
@@ -1809,10 +1883,15 @@
   }
 
   // 客户端完成 SPAKE2：校验 pB，计算 Z = x*(pB - w*N)，常量时间校验服务端确认标签 cB
-  function spake2ClientFinish(state, sessionSalt, pBHex, cBHex) {
+  function spake2ClientFinish(state, sessionSalt, pBHex, cBHex, opts) {
     if (!state || typeof state.xHex !== 'string' || typeof state.wHex !== 'string' || typeof state.pAHex !== 'string') {
       throw new Error('SPAKE2 客户端状态无效');
     }
+    var mhfTag = (opts && typeof opts.mhfTag === 'string' && opts.mhfTag.trim())
+      ? opts.mhfTag.trim()
+      : (typeof state.mhfTag === 'string' && state.mhfTag.trim()
+        ? state.mhfTag.trim()
+        : (opts ? formatSpake2MhfTag(opts) : 'scrypt:' + String(SCRYPT_DEFAULT_N) + ':' + String(SCRYPT_DEFAULT_R) + ':' + String(SCRYPT_DEFAULT_P)));
     var pA = decodePoint(state.pAHex);
     var pB = decodePoint(pBHex);
     var x = bytesToBigInt(hexToBytes(state.xHex));
@@ -1828,7 +1907,7 @@
     var pBBytes = encodePoint(pB);
     var zBytes = encodePoint(z);
     var wBytes = bigIntToBytes32(w);
-    var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes);
+    var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes, mhfTag);
 
     var providedCB;
     try {

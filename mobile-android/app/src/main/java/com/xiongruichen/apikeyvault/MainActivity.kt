@@ -21,6 +21,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 /**
  * 应用主容器 Activity
@@ -32,11 +34,14 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val ENTRY_URL = "https://appassets.androidplatform.net/assets/www/index.html"
         private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val MAX_IMPORT_BYTES = 10 * 1024 * 1024
     }
 
     private lateinit var webView: WebView
     private lateinit var biometricAuth: BiometricVaultAuth
     private lateinit var vaultBridge: VaultBridge
+    @Volatile
+    private var isInBackground = false
 
     // 待回调的异步原生请求状态
     private var qrResultCallback: ((ok: Boolean, content: String?, error: String?) -> Unit)? = null
@@ -98,8 +103,20 @@ class MainActivity : AppCompatActivity() {
 
         try {
             val filename = resolveDisplayName(uri)
-            val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                it.readText()
+            val content = contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read == -1) break
+                    total += read
+                    if (total > MAX_IMPORT_BYTES) {
+                        throw IllegalStateException("导入文件超过最大限制（10 MiB）")
+                    }
+                    out.write(chunk, 0, read)
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
             } ?: throw IllegalStateException("无法读取所选文件")
             callback(true, filename, content, null)
         } catch (e: Exception) {
@@ -163,8 +180,27 @@ class MainActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest
-            ): WebResourceResponse? {
+            ): WebResourceResponse {
+                val host = request.url.host
+                if (!host.equals(ASSET_HOST, ignoreCase = true)) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        403,
+                        "Forbidden",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0))
+                    )
+                }
                 return assetLoader.shouldInterceptRequest(request.url)
+                    ?: WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        404,
+                        "Not Found",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0))
+                    )
             }
 
             override fun shouldOverrideUrlLoading(
@@ -282,6 +318,22 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             uri.lastPathSegment
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isInBackground = false
+    }
+
+    override fun onStop() {
+        isInBackground = true
+        if (this::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "if (typeof window.__onAppBackground === 'function') { window.__onAppBackground(); }",
+                null
+            )
+        }
+        super.onStop()
     }
 
     override fun onDestroy() {

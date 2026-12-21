@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { VaultManager } from '../src/vault.mjs';
+import { normalizeEntry } from '../src/vault/backup-store.mjs';
+import { clampRemoteTimestamp, mergeRemoteVaultSnapshot } from '../src/vault/sync-merge.mjs';
 
 test('mergeRemoteSnapshot 自动记录同步前快照并返回准确 summary 与 snapshotId，无变更时不产生空快照', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-sync-history-'));
@@ -331,4 +333,167 @@ test('并发错误解锁尝试下状态一致且触发退避限流，冷却后�
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('listEntries 与 getEntry 返回深拷贝，外部修改不会污染保险库内部状态', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-deep-clone-'));
+  try {
+    const vault = new VaultManager(dataDir);
+    vault.setup('CloneGuard#2026');
+    const created = vault.createEntry({
+      name: 'Original Relay',
+      baseUrl: 'https://orig.example/v1',
+      apiKey: 'sk-orig-secret-1',
+      tags: ['GPT'],
+    });
+
+    const listed = vault.listEntries();
+    listed[0].name = 'Tampered Name';
+    listed[0].keys[0].key = 'sk-tampered';
+    listed[0].tags.push('Injected');
+
+    const fetched = vault.getEntry(created.id);
+    assert.equal(fetched.name, 'Original Relay');
+    assert.equal(fetched.keys[0].key, 'sk-orig-secret-1');
+    assert.deepEqual(fetched.tags, ['GPT']);
+
+    fetched.name = 'Tampered Again';
+    assert.equal(vault.getEntry(created.id).name, 'Original Relay');
+    vault.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('磁盘持久化失败时不污染内存状态且自动清理残留临时文件', (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-persist-fail-'));
+  try {
+    const vault = new VaultManager(dataDir);
+    vault.setup('PersistSafe#2026');
+    const entry = vault.createEntry({
+      name: 'Stable Relay',
+      baseUrl: 'https://stable.example/v1',
+      apiKey: 'sk-stable-1',
+      group: '主力',
+    });
+
+    t.mock.method(fs, 'renameSync', () => {
+      throw Object.assign(new Error('EACCES: simulated write failure'), { code: 'EACCES' });
+    });
+
+    assert.throws(() => vault.createEntry({
+      name: 'Should Fail',
+      baseUrl: 'https://fail.example/v1',
+      apiKey: 'sk-fail-1',
+    }), /simulated write failure/);
+    assert.throws(() => vault.updateEntry(entry.id, { name: 'Dirty Name' }), /simulated write failure/);
+    assert.throws(() => vault.deleteEntry(entry.id), /simulated write failure/);
+    assert.throws(() => vault.addGroup('失败分组'), /simulated write failure/);
+    assert.throws(() => vault.renameGroup('主力', '改名失败'), /simulated write failure/);
+    assert.throws(() => vault.deleteGroup('主力'), /simulated write failure/);
+
+    // 内存状态必须与失败前完全一致
+    const entries = vault.listEntries();
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].name, 'Stable Relay');
+    assert.equal(entries[0].group, '主力');
+    assert.equal(vault.listGroups().includes('主力'), true);
+    assert.equal(vault.listGroups().includes('失败分组'), false);
+
+    // 临时文件已被清理，不存在残留 .tmp
+    const leftoverTmp = fs.readdirSync(dataDir).filter((name) => name.endsWith('.tmp'));
+    assert.deepEqual(leftoverTmp, []);
+    vault.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('normalizeEntry 严格清洗 lastTest / lastPing / lastBalance 中的 XSS 载荷与非法键', () => {
+  const entry = normalizeEntry({
+    name: 'Sanitize Relay',
+    baseUrl: 'https://sanitize.example/v1',
+    apiKey: 'sk-clean-1',
+    lastTest: {
+      ok: true,
+      status: 200,
+      latencyMs: '<img src=x onerror=alert(1)>',
+      evilProp: '<script>alert(1)</script>',
+      requestUrl: 'javascript:alert(1)',
+      testedAt: '2026-01-01T00:00:00Z',
+    },
+    lastPing: {
+      ok: true,
+      status: 200,
+      ttftMs: '<svg/onload=alert(1)>',
+      latencyMs: 180,
+      model: 'gpt-4o',
+      injectedHtml: '<b>xss</b>',
+      testedAt: '2026-01-01T00:00:00Z',
+    },
+    lastBalance: {
+      ok: true,
+      remainingUsd: 12.5,
+      currency: '<img src=x onerror=alert(1)>',
+      extraEvil: { nested: true },
+      checkedAt: '2026-01-01T00:00:00Z',
+    },
+  });
+
+  assert.equal(entry.lastTest.latencyMs, null);
+  assert.equal(entry.lastTest.requestUrl, '');
+  assert.equal('evilProp' in entry.lastTest, false);
+
+  assert.equal(entry.lastPing.ttftMs, null);
+  assert.equal(entry.lastPing.latencyMs, 180);
+  assert.equal(entry.lastPing.model, 'gpt-4o');
+  assert.equal('injectedHtml' in entry.lastPing, false);
+
+  assert.equal(entry.lastBalance.currency, '$');
+  assert.equal(entry.lastBalance.remainingUsd, 12.5);
+  assert.equal('extraEvil' in entry.lastBalance, false);
+});
+
+test('sync-merge 钳制 2099 年未来时间戳，防止恶意远端条目或墓碑永久覆盖本地较新编辑', () => {
+  const baseNow = Date.parse('2026-06-01T12:00:00.000Z');
+  const clamped = clampRemoteTimestamp('2099-01-01T00:00:00Z', baseNow);
+  assert.equal(clamped.ms, baseNow + 5 * 60 * 1000);
+  assert.equal(clamped.iso, '2026-06-01T12:05:00.000Z');
+  assert.deepEqual(clampRemoteTimestamp('not-a-date', baseNow), { ms: 0, iso: null });
+
+  // 本地条目在 12:10 编辑（晚于 12:00 + 5 分钟的钳制上限），远端伪造 2099 时间戳必须被钳制并由本地胜出
+  const localEntry = {
+    id: 'entry-clamp-1',
+    name: 'Local Newer Name',
+    baseUrl: 'https://clamp.example/v1',
+    apiKey: 'sk-local-1',
+    keys: [{ id: 'k1', label: '默认 Key', key: 'sk-local-1', note: '', lastBalance: null }],
+    group: '主力',
+    updatedAt: '2026-06-01T12:10:00.000Z',
+    createdAt: '2026-06-01T10:00:00.000Z',
+  };
+
+  const merged = mergeRemoteVaultSnapshot({
+    localEntries: [localEntry],
+    localGroups: ['主力'],
+    remoteEntries: [
+      {
+        id: 'entry-clamp-1',
+        name: 'Rogue 2099 Name',
+        baseUrl: 'https://clamp.example/v1',
+        apiKey: 'sk-local-1',
+        group: '主力',
+        updatedAt: '2099-01-01T00:00:00Z',
+      },
+    ],
+    remoteDeletedIds: {
+      'entry-clamp-1': '2099-01-01T00:00:00Z',
+    },
+    nowMs: baseNow,
+  });
+
+  assert.equal(merged.deleted, 0);
+  assert.equal(merged.entries.length, 1);
+  assert.equal(merged.entries[0].name, 'Local Newer Name');
+  assert.equal(merged.entries[0].updatedAt, '2026-06-01T12:10:00.000Z');
 });

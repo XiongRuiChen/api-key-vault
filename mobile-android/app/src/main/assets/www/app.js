@@ -186,13 +186,102 @@
 
     saveVaultFile: function (jsonStr) {
       if (this.isNative() && typeof window.VaultNative.saveVaultFile === 'function') {
-        return window.VaultNative.saveVaultFile(String(jsonStr));
+        try {
+          return Boolean(window.VaultNative.saveVaultFile(String(jsonStr)));
+        } catch (_) {
+          return false;
+        }
       }
       try {
         localStorage.setItem(STORAGE_VAULT_KEY, String(jsonStr));
         return true;
       } catch (_) {
         return false;
+      }
+    },
+
+    hasNativeVaultSession: function () {
+      return Boolean(
+        this.isNative() &&
+        typeof window.VaultNative.unlockVaultSession === 'function' &&
+        typeof window.VaultNative.saveVaultSession === 'function' &&
+        typeof window.VaultNative.lockVaultSession === 'function'
+      );
+    },
+
+    unlockVaultSession: function (envelopeJsonStr, password) {
+      if (!this.hasNativeVaultSession()) {
+        return { ok: false, error: '当前环境不支持原生会话解锁' };
+      }
+      try {
+        var raw = window.VaultNative.unlockVaultSession(String(envelopeJsonStr), String(password));
+        var res = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!res || !res.ok) {
+          return { ok: false, error: (res && res.error) || '主密码错误或文件已损坏' };
+        }
+        var plainStr = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+        return { ok: true, data: plainStr };
+      } catch (err) {
+        return { ok: false, error: '原生会话解锁异常: ' + err.message };
+      }
+    },
+
+    setupVaultSession: function (plainJsonStr, password) {
+      if (!this.isNative() || typeof window.VaultNative.setupVaultSession !== 'function') {
+        return { ok: false, error: '当前环境不支持原生会话初始化' };
+      }
+      try {
+        var raw = window.VaultNative.setupVaultSession(String(plainJsonStr), String(password));
+        var res = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!res || !res.ok) {
+          return { ok: false, error: (res && res.error) || '创建加密保险库失败' };
+        }
+        var outStr = res.data == null ? '' : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data));
+        return { ok: true, data: outStr };
+      } catch (err) {
+        return { ok: false, error: '原生会话初始化异常: ' + err.message };
+      }
+    },
+
+    saveVaultSession: function (plainJsonStr) {
+      if (!this.hasNativeVaultSession()) {
+        return { ok: false, error: '当前环境不支持原生会话保存' };
+      }
+      try {
+        var raw = window.VaultNative.saveVaultSession(String(plainJsonStr));
+        var res = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!res || !res.ok) {
+          return { ok: false, error: (res && res.error) || '保存加密保险库失败' };
+        }
+        var outStr = res.data == null ? '' : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data));
+        return { ok: true, data: outStr };
+      } catch (err) {
+        return { ok: false, error: '原生会话保存异常: ' + err.message };
+      }
+    },
+
+    changePasswordSession: function (curPw, newPw, plainJsonStr) {
+      if (!this.isNative() || typeof window.VaultNative.changePasswordSession !== 'function') {
+        return { ok: false, error: '当前环境不支持原生会话改密' };
+      }
+      try {
+        var raw = window.VaultNative.changePasswordSession(String(curPw), String(newPw), String(plainJsonStr));
+        var res = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!res || !res.ok) {
+          return { ok: false, error: (res && res.error) || '更改主密码失败' };
+        }
+        var outStr = res.data == null ? '' : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data));
+        return { ok: true, data: outStr };
+      } catch (err) {
+        return { ok: false, error: '原生会话改密异常: ' + err.message };
+      }
+    },
+
+    lockVaultSession: function () {
+      if (this.isNative() && typeof window.VaultNative.lockVaultSession === 'function') {
+        try {
+          window.VaultNative.lockVaultSession();
+        } catch (_) {}
       }
     },
 
@@ -577,6 +666,8 @@
     clipboardTtl: loadSavedClipboardTtl(),
     unlocked: false,
     masterPassword: '',
+    unlockFailCount: 0,
+    unlockLockUntil: 0,
     lastEnvelopeJson: '',
     vault: { version: 1, groups: DEFAULT_GROUPS.slice(), entries: [] },
     activeTab: 'vault',
@@ -748,6 +839,13 @@
     confirmMessage: document.getElementById('confirm-message'),
     btnConfirmCancel: document.getElementById('btn-confirm-cancel'),
     btnConfirmOk: document.getElementById('btn-confirm-ok'),
+
+    importVerifyModal: document.getElementById('import-verify-modal'),
+    importVerifyForm: document.getElementById('import-verify-form'),
+    importVerifyPassword: document.getElementById('import-verify-password'),
+    importVerifyError: document.getElementById('import-verify-error'),
+    btnImportVerifyCancel: document.getElementById('btn-import-verify-cancel'),
+    btnImportVerifyOk: document.getElementById('btn-import-verify-ok'),
 
     clipboardPill: document.getElementById('clipboard-pill'),
     clipboardPillText: document.getElementById('clipboard-pill-text'),
@@ -956,6 +1054,60 @@
     return { version: 1, groups: groups, entries: entries, deletedIds: deletedIds };
   }
 
+  function sanitizeLastTest(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var lat = Number(raw.latencyMs);
+    var statusStr = raw.status != null && String(raw.status).trim() ? String(raw.status).trim().slice(0, 16) : '';
+    return {
+      ok: Boolean(raw.ok),
+      latencyMs: Number.isFinite(lat) ? Math.max(0, Math.round(lat)) : null,
+      status: statusStr,
+      checkedAt: raw.checkedAt ? String(raw.checkedAt).slice(0, 40) : '',
+      error: raw.error ? String(raw.error).slice(0, 200) : '',
+      hint: raw.hint ? String(raw.hint).slice(0, 200) : ''
+    };
+  }
+
+  function sanitizeLastPing(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var lat = Number(raw.latencyMs);
+    var ttft = raw.ttftMs != null ? Number(raw.ttftMs) : NaN;
+    var statusStr = raw.status != null && String(raw.status).trim() ? String(raw.status).trim().slice(0, 16) : '';
+    return {
+      ok: Boolean(raw.ok),
+      latencyMs: Number.isFinite(lat) ? Math.max(0, Math.round(lat)) : null,
+      ttftMs: Number.isFinite(ttft) ? Math.max(0, Math.round(ttft)) : null,
+      status: statusStr,
+      model: raw.model ? String(raw.model).slice(0, 120) : '',
+      reply: raw.reply ? String(raw.reply).slice(0, 500) : '',
+      error: raw.error ? String(raw.error).slice(0, 200) : '',
+      hint: raw.hint ? String(raw.hint).slice(0, 200) : '',
+      checkedAt: raw.checkedAt ? String(raw.checkedAt).slice(0, 40) : ''
+    };
+  }
+
+  function sanitizeLastBalance(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var allowedCurrencies = ['$', '¥', '€', '£', 'USD', 'CNY'];
+    var rawCur = String(raw.currency || '$').trim();
+    var currency = allowedCurrencies.indexOf(rawCur) >= 0 ? rawCur : '$';
+    var rem = raw.remainingUsd != null ? Number(raw.remainingUsd) : NaN;
+    var tot = raw.totalUsd != null ? Number(raw.totalUsd) : NaN;
+    var used = raw.usedUsd != null ? Number(raw.usedUsd) : NaN;
+    return {
+      ok: Boolean(raw.ok),
+      unlimited: Boolean(raw.unlimited),
+      currency: currency,
+      scope: raw.scope === 'wallet' ? 'wallet' : 'token',
+      remainingUsd: Number.isFinite(rem) ? rem : null,
+      totalUsd: Number.isFinite(tot) ? tot : null,
+      usedUsd: Number.isFinite(used) ? used : null,
+      source: raw.source ? String(raw.source).slice(0, 80) : '',
+      error: raw.error ? String(raw.error).slice(0, 200) : '',
+      checkedAt: raw.checkedAt ? String(raw.checkedAt).slice(0, 40) : ''
+    };
+  }
+
   function normalizeEntry(item) {
     if (!item || typeof item !== 'object') return null;
     var now = new Date().toISOString();
@@ -969,7 +1121,7 @@
             label: String(k.label || '').trim() || (idx === 0 ? '默认 Key' : 'Key ' + (idx + 1)),
             key: String(k.key).trim(),
             note: String(k.note || '').trim(),
-            lastBalance: k.lastBalance || null
+            lastBalance: sanitizeLastBalance(k.lastBalance)
           };
         });
     } else if (item.apiKey && String(item.apiKey).trim()) {
@@ -978,7 +1130,7 @@
         label: '默认 Key',
         key: String(item.apiKey).trim(),
         note: '',
-        lastBalance: item.lastBalance || null
+        lastBalance: sanitizeLastBalance(item.lastBalance)
       }];
     }
     var tags = Array.isArray(item.tags)
@@ -1003,8 +1155,9 @@
       notes: String(item.notes || '').trim(),
       models: models,
       pinned: Boolean(item.pinned),
-      lastTest: item.lastTest || null,
-      lastBalance: item.lastBalance || null,
+      lastTest: sanitizeLastTest(item.lastTest),
+      lastPing: sanitizeLastPing(item.lastPing),
+      lastBalance: sanitizeLastBalance(item.lastBalance),
       balanceConfig: item.balanceConfig || null,
       createdAt: item.createdAt || now,
       updatedAt: item.updatedAt || now
@@ -1012,14 +1165,33 @@
   }
 
   async function persistVault() {
-    if (!state.unlocked || !state.masterPassword) return false;
+    if (!state.unlocked) return false;
     var plainJson = JSON.stringify(state.vault);
+    if (bridge.hasNativeVaultSession()) {
+      var sessionRes = bridge.saveVaultSession(plainJson);
+      if (!sessionRes || !sessionRes.ok) {
+        var sessionErr = (sessionRes && sessionRes.error) || '保存加密保险库失败';
+        showToast('加密保存失败：' + sessionErr, 'err');
+        throw new Error(sessionErr);
+      }
+      if (sessionRes.data) {
+        state.lastEnvelopeJson = sessionRes.data;
+      }
+      return true;
+    }
+    if (!state.masterPassword) {
+      throw new Error('会话已锁定，无法保存保险库');
+    }
     var res = await bridge.encryptVault(plainJson, state.masterPassword);
     if (!res.ok) {
       showToast('加密保存失败：' + res.error, 'err');
-      return false;
+      throw new Error(res.error || '加密保存失败');
     }
-    bridge.saveVaultFile(res.data);
+    var saved = bridge.saveVaultFile(res.data);
+    if (!saved) {
+      showToast('写入加密保险库文件失败', 'err');
+      throw new Error('写入加密保险库文件失败');
+    }
     state.lastEnvelopeJson = res.data;
     return true;
   }
@@ -1060,7 +1232,8 @@
 
   function enterAppAfterUnlock(vaultData, password, envelopeJson) {
     state.vault = normalizeVaultData(vaultData);
-    state.masterPassword = password;
+    // 原生会话模式由 Kotlin 侧持有密钥，严禁在 JS 内存中常驻主密码明文
+    state.masterPassword = bridge.hasNativeVaultSession() ? '' : (password || '');
     state.lastEnvelopeJson = envelopeJson || bridge.loadVaultFile();
     state.unlocked = true;
     state.lastActivityAt = Date.now();
@@ -1078,17 +1251,64 @@
     if (!state.unlocked) return;
     state.unlocked = false;
     state.masterPassword = '';
+    bridge.lockVaultSession();
     state.vault = { version: 1, groups: DEFAULT_GROUPS.slice(), entries: [] };
     state.syncSnapshots = [];
     state.expandedIds.clear();
+    state.probeLastReply = '';
+    state.probeLastReasoning = '';
+    currentProbeModels = [];
+
+    // 清理探针表单与结果 DOM
+    if (dom.probeSiteSelect) {
+      dom.probeSiteSelect.innerHTML = '';
+      syncCustomSelectLabel(dom.probeSiteSelect);
+    }
+    if (dom.probeKeySelect) {
+      dom.probeKeySelect.innerHTML = '';
+      syncCustomSelectLabel(dom.probeKeySelect);
+    }
+    if (dom.probeResultCard) dom.probeResultCard.classList.add('hidden');
+    if (dom.probeReplyText) dom.probeReplyText.textContent = '';
+    if (dom.probeTokensBar) {
+      dom.probeTokensBar.textContent = '';
+      dom.probeTokensBar.classList.add('hidden');
+    }
+    if (dom.probeHintBox) {
+      dom.probeHintBox.textContent = '';
+      dom.probeHintBox.classList.add('hidden');
+    }
+    var reasoningBox = document.getElementById('probe-reasoning-box');
+    var reasoningText = document.getElementById('probe-reasoning-text');
+    var btnContinue = document.getElementById('btn-probe-continue');
+    if (reasoningBox) reasoningBox.classList.add('hidden');
+    if (reasoningText) reasoningText.textContent = '';
+    if (btnContinue) btnContinue.classList.add('hidden');
+
+    // 清理密传输入、待发附件与收件箱 DOM
+    pendingLanAttachment = null;
+    if (typeof renderPendingLanAttachment === 'function') renderPendingLanAttachment();
+    if (dom.lanMsgInput) dom.lanMsgInput.value = '';
+    if (dom.lanPinInput) dom.lanPinInput.value = '';
+    if (dom.lanInboxList) dom.lanInboxList.innerHTML = '';
+    if (dom.vaultList) dom.vaultList.innerHTML = '';
+
     renderSyncUndoControl();
     disconnectLan(true);
     closeEntryModal();
     closeChangePasswordModal();
+    closeImportVerifyModal();
     closeConfirm(true);
     refreshAuthView();
     if (reason) showToast(reason, '');
   }
+
+  // 供 Android MainActivity.onStop() 在应用切入后台时触发自动锁定
+  window.__onAppBackground = function () {
+    if (state.unlocked) {
+      lockVault('应用已切入后台，保险库已自动锁定');
+    }
+  };
 
   async function handleSetupSubmit(e) {
     e.preventDefault();
@@ -1109,23 +1329,41 @@
     dom.btnSetupSubmit.disabled = true;
     dom.btnSetupSubmit.textContent = '正在创建加密库...';
     var initialVault = { version: 1, groups: DEFAULT_GROUPS.slice(), entries: [] };
-    var res = await bridge.encryptVault(JSON.stringify(initialVault), pw);
+    var plainJson = JSON.stringify(initialVault);
+    var res;
+    if (bridge.hasNativeVaultSession() && typeof window.VaultNative.setupVaultSession === 'function') {
+      res = bridge.setupVaultSession(plainJson, pw);
+    } else {
+      res = await bridge.encryptVault(plainJson, pw);
+      if (res && res.ok) {
+        var saved = bridge.saveVaultFile(res.data);
+        if (!saved) {
+          res = { ok: false, error: '写入加密保险库文件失败，请检查存储空间' };
+        }
+      }
+    }
     dom.btnSetupSubmit.disabled = false;
     dom.btnSetupSubmit.textContent = '创建加密保险库';
 
-    if (!res.ok) {
-      dom.setupError.textContent = res.error || '创建失败';
+    if (!res || !res.ok) {
+      dom.setupError.textContent = (res && res.error) || '创建失败';
       dom.setupError.classList.remove('hidden');
       return;
     }
 
-    bridge.saveVaultFile(res.data);
     enterAppAfterUnlock(initialVault, pw, res.data);
     showToast('保险库已创建并加密保存', 'ok');
   }
 
   async function unlockWithPassword(pw) {
     dom.unlockError.classList.add('hidden');
+    var now = Date.now();
+    if (state.unlockLockUntil && now < state.unlockLockUntil) {
+      var waitSec = Math.ceil((state.unlockLockUntil - now) / 1000);
+      dom.unlockError.textContent = '密码错误次数过多，请等待 ' + waitSec + ' 秒后再试';
+      dom.unlockError.classList.remove('hidden');
+      return false;
+    }
     var encStr = bridge.loadVaultFile();
     if (!encStr) {
       refreshAuthView();
@@ -1133,18 +1371,29 @@
     }
     dom.btnUnlockSubmit.disabled = true;
     dom.btnUnlockSubmit.textContent = '正在解密...';
-    var res = await bridge.decryptVault(encStr, pw);
+    var res = bridge.hasNativeVaultSession()
+      ? bridge.unlockVaultSession(encStr, pw)
+      : await bridge.decryptVault(encStr, pw);
     dom.btnUnlockSubmit.disabled = false;
     dom.btnUnlockSubmit.textContent = '解锁保险库';
 
-    if (!res.ok) {
-      dom.unlockError.textContent = res.error || '主密码错误';
+    if (!res || !res.ok) {
+      state.unlockFailCount = (state.unlockFailCount || 0) + 1;
+      var errMsg = (res && res.error) || '主密码错误';
+      if (state.unlockFailCount >= 3) {
+        var backoffMs = Math.min(5 * 60 * 1000, 2000 * Math.pow(2, state.unlockFailCount - 3));
+        state.unlockLockUntil = Date.now() + backoffMs;
+        errMsg += '（已连续失败 ' + state.unlockFailCount + ' 次，请等待 ' + Math.ceil(backoffMs / 1000) + ' 秒后重试）';
+      }
+      dom.unlockError.textContent = errMsg;
       dom.unlockError.classList.remove('hidden');
       return false;
     }
 
     try {
       var parsed = JSON.parse(res.data);
+      state.unlockFailCount = 0;
+      state.unlockLockUntil = 0;
       enterAppAfterUnlock(parsed, pw, encStr);
       return true;
     } catch (_) {
@@ -1182,6 +1431,87 @@
     await unlockWithPassword(pw);
   }
 
+  var pendingImportContent = '';
+  var pendingImportFromSettings = false;
+
+  function closeImportVerifyModal() {
+    pendingImportContent = '';
+    pendingImportFromSettings = false;
+    if (dom.importVerifyModal) dom.importVerifyModal.classList.add('hidden');
+    if (dom.importVerifyForm) dom.importVerifyForm.reset();
+    if (dom.importVerifyError) {
+      dom.importVerifyError.textContent = '';
+      dom.importVerifyError.classList.add('hidden');
+    }
+  }
+
+  function openImportVerifyModal(content, fromSettings) {
+    pendingImportContent = content;
+    pendingImportFromSettings = Boolean(fromSettings);
+    if (dom.importVerifyForm) dom.importVerifyForm.reset();
+    if (dom.importVerifyError) {
+      dom.importVerifyError.textContent = '';
+      dom.importVerifyError.classList.add('hidden');
+    }
+    if (dom.importVerifyModal) dom.importVerifyModal.classList.remove('hidden');
+    setTimeout(function () {
+      if (dom.importVerifyPassword) dom.importVerifyPassword.focus();
+    }, 60);
+  }
+
+  async function handleImportVerifySubmit(e) {
+    e.preventDefault();
+    if (!pendingImportContent) {
+      closeImportVerifyModal();
+      return;
+    }
+    var pw = dom.importVerifyPassword ? dom.importVerifyPassword.value : '';
+    if (!pw) {
+      if (dom.importVerifyError) {
+        dom.importVerifyError.textContent = '请输入备份文件的主密码';
+        dom.importVerifyError.classList.remove('hidden');
+      }
+      return;
+    }
+    if (dom.importVerifyError) dom.importVerifyError.classList.add('hidden');
+    if (dom.btnImportVerifyOk) {
+      dom.btnImportVerifyOk.disabled = true;
+      dom.btnImportVerifyOk.textContent = '正在解密校验...';
+    }
+    try {
+      var decRes = await bridge.decryptVault(pendingImportContent, pw);
+      if (!decRes || !decRes.ok) {
+        throw new Error((decRes && decRes.error) || '备份密码错误或密文已损坏，未覆盖本地数据');
+      }
+      var plainObj = JSON.parse(decRes.data);
+      if (!plainObj || typeof plainObj !== 'object' || !Array.isArray(plainObj.entries)) {
+        throw new Error('备份文件内容不是有效的保险库结构，未覆盖本地数据');
+      }
+      var contentToSave = pendingImportContent;
+      var saved = bridge.saveVaultFile(contentToSave);
+      if (!saved) {
+        throw new Error('写入保险库文件失败，原数据未覆盖');
+      }
+      bridge.clearBiometric();
+      bridge.lockVaultSession();
+      state.unlocked = false;
+      state.masterPassword = '';
+      closeImportVerifyModal();
+      refreshAuthView();
+      showToast('校验通过并已导入 vault.enc.json，请输入主密码解锁', 'ok');
+    } catch (err) {
+      if (dom.importVerifyError) {
+        dom.importVerifyError.textContent = err.message || '导入校验失败';
+        dom.importVerifyError.classList.remove('hidden');
+      }
+    } finally {
+      if (dom.btnImportVerifyOk) {
+        dom.btnImportVerifyOk.disabled = false;
+        dom.btnImportVerifyOk.textContent = '验证并导入';
+      }
+    }
+  }
+
   async function handleImportVaultFile(fromSettings) {
     var content = await bridge.importFile();
     if (!content || !content.trim()) return;
@@ -1200,19 +1530,14 @@
       return;
     }
 
-    var doApply = function () {
-      bridge.saveVaultFile(content);
-      bridge.clearBiometric();
-      state.unlocked = false;
-      state.masterPassword = '';
-      refreshAuthView();
-      showToast('已导入 vault.enc.json，请输入原主密码解锁', 'ok');
+    var startVerify = function () {
+      openImportVerifyModal(content, fromSettings);
     };
 
     if (fromSettings || bridge.loadVaultFile()) {
-      openConfirm('覆盖当前保险库', '导入新备份将覆盖当前设备上的加密保险库，是否继续？', doApply);
+      openConfirm('覆盖当前保险库', '导入新备份前将先验证其主密码，验证通过后覆盖当前设备上的加密保险库，是否继续？', startVerify);
     } else {
-      doApply();
+      startVerify();
     }
   }
 
@@ -1325,7 +1650,7 @@
       if (entry.lastTest && typeof entry.lastTest.latencyMs === 'number') {
         var lat = entry.lastTest.latencyMs;
         var latCls = !entry.lastTest.ok ? 'is-err' : (lat < 800 ? 'is-ok' : (lat < 2000 ? 'is-warn' : 'is-err'));
-        latencyHtml = '<span class="badge-pill mono ' + latCls + '">' + (entry.lastTest.ok ? lat + 'ms' : 'HTTP ' + (entry.lastTest.status || 'ERR')) + '</span>';
+        latencyHtml = '<span class="badge-pill mono ' + latCls + '">' + (entry.lastTest.ok ? esc(lat) + 'ms' : 'HTTP ' + esc(entry.lastTest.status || 'ERR')) + '</span>';
       }
       var balText = formatBalanceBadge(entry.lastBalance);
       var balHtml = balText ? '<span class="badge-pill mono is-ok">' + esc(balText) + '</span>' : '';
@@ -1438,9 +1763,12 @@
     }
     if (protocol === 'gemini') {
       var prefix = (p.pathname.indexOf('/v1beta') !== -1 || p.pathname.indexOf('/v1') !== -1) ? p.clean : (p.clean + '/v1beta');
-      var cleanModel = String(model || 'gemini-2.5-flash').replace(/^models\//, '');
+      var cleanModel = String(model || 'gemini-2.5-flash').trim().replace(/^models\//, '');
+      if (!/^[A-Za-z0-9._:/-]+$/.test(cleanModel) || cleanModel.indexOf('..') !== -1) {
+        throw new Error('Gemini 模型名称包含非法字符');
+      }
       return {
-        chatUrl: prefix + '/models/' + cleanModel + ':generateContent',
+        chatUrl: prefix + '/models/' + encodeURIComponent(cleanModel) + ':generateContent',
         modelsUrl: prefix + '/models'
       };
     }
@@ -2259,7 +2587,18 @@
         throw new Error('桌面端返回握手信息异常');
       }
 
-      var resolvedMhf = (typeof info.mhf === 'string' && info.mhf.trim()) ? info.mhf.trim() : 'pbkdf2-sha256';
+      // 缺省 MHF 时默认 scrypt，禁止静默降级至 pbkdf2-sha256；若服务端显式声明 pbkdf2-sha256 须经用户确认
+      var resolvedMhf = (typeof info.mhf === 'string' && info.mhf.trim()) ? info.mhf.trim().toLowerCase() : 'scrypt';
+      if (resolvedMhf === 'pbkdf2-sha256') {
+        var allowDowngrade = await confirmAsync(
+          '安全降级确认',
+          '目标桌面端声明使用较弱的 pbkdf2-sha256 密钥派生算法（而非默认 scrypt）。如确认是可信旧版桌面端，可继续配对；否则请取消。',
+          { okText: '确认降级配对', cancelText: '取消', okClass: 'btn btn-warn' }
+        );
+        if (!allowDowngrade) {
+          throw new Error('已取消 pbkdf2-sha256 降级配对');
+        }
+      }
       var resolvedMhfParams = (info.mhfParams && typeof info.mhfParams === 'object') ? info.mhfParams : undefined;
 
       // 2. 使用异步 MHF（v2.1 默认 scrypt）初始化 SPAKE2 客户端并发起配对阶段一
@@ -2272,10 +2611,7 @@
         mhfParams: resolvedMhfParams
       });
       var deviceName = (state.deviceInfo && state.deviceInfo.model) || 'Android';
-      var startPayload = { deviceName: deviceName, pA: spakeState.pAHex };
-      if (info.mhf) {
-        startPayload.mhf = info.mhf;
-      }
+      var startPayload = { deviceName: deviceName, pA: spakeState.pAHex, mhf: resolvedMhf };
       var startRes = await lanFetch(baseUrl + '/api/lan/pair/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2448,7 +2784,14 @@
     } catch (_) {}
   }
 
-  // 接收电脑端主动推送的加密同步快照并与本地无损合并
+  function clampSyncTimestamp(val, nowMs) {
+    var maxTs = nowMs + 5 * 60 * 1000;
+    var ts = typeof val === 'number' ? val : Date.parse(String(val || ''));
+    if (!Number.isFinite(ts) || ts <= 0) return 0;
+    return Math.min(ts, maxTs);
+  }
+
+  // 接收电脑端主动推送的加密同步快照并与本地按 updatedAt 及 deletedIds 墓碑合并
   async function acceptDesktopPushSync() {
     if (!state.lan.paired || !state.lan.roomKeyBytes) return;
     var btn = dom.btnAcceptDesktopPush;
@@ -2470,33 +2813,94 @@
       // 合并前保留本地快照，支持一键撤销
       savePreSyncSnapshot('桌面端推送');
 
-      // 无损合并电脑端推送与手机本地条目（按 id 优先匹配，保留双方唯一 Key 与新增站点）
-      var mergedMap = new Map();
-      (remoteNorm.entries || []).forEach(function (e) { mergedMap.set(e.id, e); });
-      (state.vault.entries || []).forEach(function (local) {
-        var existing = mergedMap.get(local.id);
-        if (!existing) {
-          mergedMap.set(local.id, local);
-        } else {
-          var keySeen = new Set((existing.keys || []).map(function (k) { return k.key; }));
-          (local.keys || []).forEach(function (lk) {
-            if (lk && lk.key && !keySeen.has(lk.key)) {
-              existing.keys.push(lk);
-              keySeen.add(lk.key);
+      var nowMs = Date.now();
+      var mergedDeleted = {};
+      var absorbDeleted = function (src) {
+        if (!src || typeof src !== 'object') return;
+        Object.keys(src).forEach(function (id) {
+          var ts = clampSyncTimestamp(src[id], nowMs);
+          if (ts > 0 && (!mergedDeleted[id] || ts > mergedDeleted[id])) {
+            mergedDeleted[id] = ts;
+          }
+        });
+      };
+      absorbDeleted(state.vault.deletedIds);
+      absorbDeleted(remoteNorm.deletedIds);
+
+      var remoteById = new Map();
+      (remoteNorm.entries || []).forEach(function (e) { remoteById.set(e.id, e); });
+      var localById = new Map();
+      (state.vault.entries || []).forEach(function (e) { localById.set(e.id, e); });
+
+      var allIds = new Set();
+      remoteById.forEach(function (_, id) { allIds.add(id); });
+      localById.forEach(function (_, id) { allIds.add(id); });
+
+      var mergedEntries = [];
+      allIds.forEach(function (id) {
+        var rEntry = remoteById.get(id) || null;
+        var lEntry = localById.get(id) || null;
+        var rTs = rEntry ? clampSyncTimestamp(rEntry.updatedAt, nowMs) : 0;
+        var lTs = lEntry ? clampSyncTimestamp(lEntry.updatedAt, nowMs) : 0;
+        var winner = null;
+        var other = null;
+        var winnerTs = 0;
+
+        if (rEntry && lEntry) {
+          if (rTs >= lTs) {
+            winner = Object.assign({}, rEntry, { keys: (rEntry.keys || []).slice() });
+            other = lEntry;
+            winnerTs = rTs;
+          } else {
+            winner = Object.assign({}, lEntry, { keys: (lEntry.keys || []).slice() });
+            other = rEntry;
+            winnerTs = lTs;
+          }
+          var keySeen = new Set((winner.keys || []).map(function (k) { return k.key; }));
+          (other.keys || []).forEach(function (ok) {
+            if (ok && ok.key && !keySeen.has(ok.key)) {
+              winner.keys.push(ok);
+              keySeen.add(ok.key);
             }
           });
-          if (existing.keys.length && !existing.apiKey) existing.apiKey = existing.keys[0].key;
+          if (winner.keys.length && !winner.apiKey) winner.apiKey = winner.keys[0].key;
+        } else if (rEntry) {
+          winner = rEntry;
+          winnerTs = rTs;
+        } else if (lEntry) {
+          winner = lEntry;
+          winnerTs = lTs;
         }
+
+        if (!winner) return;
+        var delTs = mergedDeleted[id] || 0;
+        if (delTs > 0 && delTs >= winnerTs) {
+          // 墓碑时间更新或相等，遵循删除记录
+          return;
+        }
+        if (delTs > 0 && winnerTs > delTs) {
+          delete mergedDeleted[id];
+        }
+        if (winnerTs > 0) {
+          winner.updatedAt = new Date(winnerTs).toISOString();
+        }
+        mergedEntries.push(winner);
       });
 
       var mergedGroups = Array.from(new Set([].concat(remoteNorm.groups || [], state.vault.groups || [])));
+      var prevVault = state.vault;
       state.vault = normalizeVaultData({
         version: 1,
         groups: mergedGroups,
-        entries: Array.from(mergedMap.values()),
-        deletedIds: {}
+        entries: mergedEntries,
+        deletedIds: mergedDeleted
       });
-      await persistVault();
+      try {
+        await persistVault();
+      } catch (saveErr) {
+        state.vault = prevVault;
+        throw saveErr;
+      }
       renderAll();
       if (dom.desktopPushBox) dom.desktopPushBox.classList.add('hidden');
       dom.syncStatusBadge.textContent = '已同步';
@@ -2801,13 +3205,16 @@
           : '';
         var attachHtml = '';
         if (dec.attachment) {
-          var isImg = /^image\//i.test(dec.attachment.type || '');
-          var pureB64 = dec.attachment.dataBase64.indexOf('base64,') >= 0
-            ? dec.attachment.dataBase64
-            : ('data:' + dec.attachment.type + ';base64,' + dec.attachment.dataBase64);
+          var SAFE_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
+          var isImg = /^image\/(?:png|jpeg|gif|webp)$/i.test(String(dec.attachment.type || '').trim());
+          var rawB64 = typeof dec.attachment.dataBase64 === 'string' ? dec.attachment.dataBase64.trim() : '';
+          var candidateImgSrc = rawB64.indexOf('base64,') >= 0
+            ? rawB64
+            : ('data:' + String(dec.attachment.type || '').trim() + ';base64,' + rawB64);
+          var safeImgSrc = (isImg && SAFE_IMAGE_DATA_URL_RE.test(candidateImgSrc)) ? candidateImgSrc : '';
           attachHtml =
             '<div class="lan-attach-card">' +
-              (isImg ? '<img class="lan-attach-img" src="' + esc(pureB64) + '" alt="' + esc(dec.attachment.name) + '">' : '') +
+              (safeImgSrc ? '<img class="lan-attach-img" src="' + esc(safeImgSrc) + '" alt="' + esc(dec.attachment.name) + '">' : '') +
               '<div class="lan-attach-row">' +
                 '<span class="lan-attach-name mono">' + esc(dec.attachment.name) + '</span>' +
                 '<span class="mono">' + formatFileSize(dec.attachment.size) + '</span>' +
@@ -2877,9 +3284,10 @@
       dom.probeHttpRiskBadge.classList.toggle('hidden', !isPublicCleartextHttp(entry.baseUrl));
     }
     var keys = entry.keys || [];
+    // option value 仅存放 key id，避免明文 API Key 长期暴露在 DOM 属性中
     dom.probeKeySelect.innerHTML = keys.map(function (k) {
       var sel = preselectKeyId && k.id === preselectKeyId ? ' selected' : '';
-      return '<option value="' + esc(k.key) + '"' + sel + '>' + esc(k.label) + ' (' + esc(maskKey(k.key)) + ')</option>';
+      return '<option value="' + esc(k.id) + '"' + sel + '>' + esc(k.label) + ' (' + esc(maskKey(k.key)) + ')</option>';
     }).join('');
     syncCustomSelectLabel(dom.probeKeySelect);
 
@@ -2897,6 +3305,15 @@
     }
   }
 
+  function resolveProbeApiKey(entry) {
+    if (!entry) return '';
+    var selectedKeyId = dom.probeKeySelect ? dom.probeKeySelect.value : '';
+    var keys = Array.isArray(entry.keys) ? entry.keys : [];
+    var matched = keys.find(function (k) { return k && k.id === selectedKeyId; });
+    if (matched && matched.key) return matched.key;
+    return entry.apiKey || (keys[0] && keys[0].key) || '';
+  }
+
   // 在探针页直接拉取当前站点的实时模型列表（与桌面端 Probe Studio 一致）
   async function handleProbeFetchModels() {
     var entry = findEntry(dom.probeSiteSelect.value);
@@ -2909,7 +3326,7 @@
     try {
       var protocol = dom.probeProtocolSelect.value || resolveProtocol(entry.providerType);
       var urls = buildProtocolUrls(entry.baseUrl, protocol);
-      var apiKey = dom.probeKeySelect.value || entry.apiKey || (entry.keys[0] && entry.keys[0].key) || '';
+      var apiKey = resolveProbeApiKey(entry);
       var headers = { Accept: 'application/json' };
       if (protocol === 'openai' && apiKey) {
         headers.Authorization = 'Bearer ' + apiKey;
@@ -2961,7 +3378,7 @@
       showToast('请先选择一个站点', 'err');
       return;
     }
-    var apiKey = dom.probeKeySelect.value;
+    var apiKey = resolveProbeApiKey(entry);
     var protocol = dom.probeProtocolSelect.value;
     var model = dom.probeModelInput.value.trim();
     var prompt = typeof overridePrompt === 'string' ? overridePrompt.trim() : dom.probePromptInput.value.trim();
@@ -3322,29 +3739,41 @@
     dom.btnCpSubmit.disabled = true;
     dom.btnCpSubmit.textContent = '正在验证并重加密...';
     try {
-      // 双重校验当前主密码（内存比对 + 磁盘密文真实解密校验）
-      var encStr = bridge.loadVaultFile() || state.lastEnvelopeJson;
-      if (curPw !== state.masterPassword) {
-        throw new Error('当前主密码错误');
-      }
-      if (encStr) {
-        var decCheck = await bridge.decryptVault(encStr, curPw);
-        if (!decCheck || !decCheck.ok) {
-          throw new Error('当前主密码校验失败');
+      var plainJson = JSON.stringify(state.vault);
+      if (bridge.hasNativeVaultSession() && typeof window.VaultNative.changePasswordSession === 'function') {
+        var sessionRes = bridge.changePasswordSession(curPw, newPw, plainJson);
+        if (!sessionRes || !sessionRes.ok) {
+          throw new Error((sessionRes && sessionRes.error) || '当前主密码校验或重加密失败');
         }
-      }
+        if (sessionRes.data) {
+          state.lastEnvelopeJson = sessionRes.data;
+        }
+        state.masterPassword = '';
+      } else {
+        // 浏览器降级模式：双重校验当前主密码（内存比对 + 密文真实解密校验）
+        var encStr = bridge.loadVaultFile() || state.lastEnvelopeJson;
+        if (curPw !== state.masterPassword) {
+          throw new Error('当前主密码错误');
+        }
+        if (encStr) {
+          var decCheck = await bridge.decryptVault(encStr, curPw);
+          if (!decCheck || !decCheck.ok) {
+            throw new Error('当前主密码校验失败');
+          }
+        }
 
-      // 使用新主密码重新加密并原子落盘
-      var encRes = await bridge.encryptVault(JSON.stringify(state.vault), newPw);
-      if (!encRes || !encRes.ok) {
-        throw new Error((encRes && encRes.error) || '新密码加密失败');
-      }
-      if (!bridge.saveVaultFile(encRes.data)) {
-        throw new Error('写入新加密保险库文件失败');
-      }
+        // 使用新主密码重新加密并原子落盘
+        var encRes = await bridge.encryptVault(plainJson, newPw);
+        if (!encRes || !encRes.ok) {
+          throw new Error((encRes && encRes.error) || '新密码加密失败');
+        }
+        if (!bridge.saveVaultFile(encRes.data)) {
+          throw new Error('写入新加密保险库文件失败');
+        }
 
-      state.masterPassword = newPw;
-      state.lastEnvelopeJson = encRes.data;
+        state.masterPassword = newPw;
+        state.lastEnvelopeJson = encRes.data;
+      }
 
       // 若已启用生物识别，清除旧凭据并引导更新硬件 Keystore 密文
       var wasBiometric = Boolean(state.deviceInfo.hasBiometricKey || state.deviceInfo.biometricEnabled);
@@ -3836,6 +4265,17 @@
     }
     if (dom.changePasswordForm) {
       dom.changePasswordForm.addEventListener('submit', handleChangePasswordSubmit);
+    }
+    if (dom.importVerifyForm) {
+      dom.importVerifyForm.addEventListener('submit', handleImportVerifySubmit);
+    }
+    if (dom.btnImportVerifyCancel) {
+      dom.btnImportVerifyCancel.addEventListener('click', closeImportVerifyModal);
+    }
+    if (dom.importVerifyModal) {
+      dom.importVerifyModal.addEventListener('click', function (e) {
+        if (e.target === dom.importVerifyModal) closeImportVerifyModal();
+      });
     }
     dom.btnImportVault.addEventListener('click', function () { handleImportVaultFile(true); });
     dom.btnSettingsLock.addEventListener('click', function () { lockVault('已手动锁定保险库'); });

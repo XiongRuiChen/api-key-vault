@@ -111,4 +111,40 @@ class NetworkPolicyTest {
         assertFalse(publicHttp.allowed)
         assertFalse(publicHttp.isLan)
     }
+
+    @Test
+    fun okHttpUrlParserEdgeCasesPreventHostConfusion() {
+        // 带凭据 @ 的 URL：真正主机是 evil.com 而非前面的 192.168.1.1，必须识别为公网并拦截
+        val userInfoPublicHttp = NetworkPolicy.checkUrlPolicy(
+            "http://192.168.1.1@evil.com/v1/models",
+            allowInsecurePublicHttp = false
+        )
+        assertFalse(userInfoPublicHttp.allowed)
+        assertFalse(userInfoPublicHttp.isLan)
+        assertEquals("evil.com", NetworkPolicy.parseHost("http://192.168.1.1@evil.com/v1/models"))
+
+        val userInfoLanCheck = NetworkPolicy.checkLanUrlPolicy("https://127.0.0.1@api.example.com/lan/pull")
+        assertFalse(userInfoLanCheck.allowed)
+        assertFalse(userInfoLanCheck.isLan)
+
+        // 反斜杠混淆 URL：OkHttp 将 \ 视作路径分隔符，真正主机是 evil.com
+        val backslashConfusion = NetworkPolicy.checkUrlPolicy(
+            "http://evil.com\\@192.168.1.1/lan/status",
+            allowInsecurePublicHttp = false
+        )
+        assertFalse(backslashConfusion.allowed)
+        assertFalse(backslashConfusion.isLan)
+        assertEquals("evil.com", NetworkPolicy.parseHost("http://evil.com\\@192.168.1.1/lan/status"))
+
+        // 非标准十进制整数 IPv4 形式不被视作可信私网主机，按默认拒绝处理（fail-closed）
+        val decimalLoopback = NetworkPolicy.checkUrlPolicy("http://2130706433/lan/status")
+        assertEquals("2130706433", NetworkPolicy.parseHost("http://2130706433/lan/status"))
+        assertFalse(decimalLoopback.allowed)
+        assertFalse(decimalLoopback.isLan)
+
+        // IPv6 回环与非法 URL 的 parseHost 边界
+        assertEquals("::1", NetworkPolicy.parseHost("https://[::1]:8443/health"))
+        assertNull(NetworkPolicy.parseHost("javascript:alert(1)"))
+        assertNull(NetworkPolicy.parseHost(""))
+    }
 }

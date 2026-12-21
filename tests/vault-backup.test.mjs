@@ -107,12 +107,18 @@ test('加密备份导出、明文二次验密导出，以及合并/覆盖恢复�
     assert.equal(dupRes.imported, 0);
     assert.equal(dst.listEntries().length, 2);
 
-    // replace 模式全量覆盖恢复
+    // replace 模式全量覆盖恢复，应记录导入前快照支持回滚
     const replaceRes = dst.importBackup(plainBackup, { mode: 'replace' });
     assert.equal(replaceRes.total, 1);
+    assert.ok(replaceRes.snapshotId);
     assert.equal(dst.listEntries().length, 1);
     assert.equal(dst.listEntries()[0].name, 'Relay Alpha');
     assert.equal(dst.listEntries()[0].keys.length, 2);
+
+    // 验证可通过 importBackup 返回的 snapshotId 回滚到覆盖前状态
+    const rollbackRes = dst.rollbackSyncSnapshot(replaceRes.snapshotId);
+    assert.equal(rollbackRes.restored, true);
+    assert.equal(dst.listEntries().length, 2);
 
     src.lock();
     dst.lock();
@@ -151,6 +157,79 @@ test('同站多记录按入口无损合并 Key 并保留原命名', () => {
     assert.equal(merged.keys.length, 2);
     assert.ok(merged.tags.includes('GPT'));
     assert.ok(merged.tags.includes('Claude'));
+    vault.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('changePassword 立即轮换 sessionToken，且 setup / changePassword 拒绝非字符串与纯空白密码', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-pass-rotate-'));
+  try {
+    const vault = new VaultManager(dataDir);
+
+    // setup 拒绝非字符串与纯空白密码
+    assert.throws(() => vault.setup({}), /非空白字符串/);
+    assert.throws(() => vault.setup(12345678), /非空白字符串/);
+    assert.throws(() => vault.setup('        '), /非空白字符串/);
+    assert.equal(vault.isInitialized(), false);
+
+    const oldToken = vault.setup('OldMasterPass#2026');
+    assert.equal(vault.verifyToken(oldToken), true);
+
+    // changePassword 拒绝非字符串与纯空白新密码
+    assert.throws(() => vault.changePassword('OldMasterPass#2026', {}), /非空白字符串/);
+    assert.throws(() => vault.changePassword('OldMasterPass#2026', 12345678), /非空白字符串/);
+    assert.throws(() => vault.changePassword('OldMasterPass#2026', '        '), /非空白字符串/);
+    assert.equal(vault.verifyToken(oldToken), true);
+
+    const newToken = vault.changePassword('OldMasterPass#2026', 'NewMasterPass#2026');
+    assert.equal(typeof newToken, 'string');
+    assert.notEqual(newToken, oldToken);
+    assert.equal(vault.verifyToken(oldToken), false);
+    assert.equal(vault.verifyToken(newToken), true);
+
+    vault.lock();
+    const reopened = new VaultManager(dataDir);
+    assert.throws(() => reopened.unlock('OldMasterPass#2026'), (err) => err.statusCode === 401);
+    reopened.unlock('NewMasterPass#2026');
+    assert.equal(reopened.isUnlocked(), true);
+    reopened.lock();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('旧版低成本 KDF 保险库在只读目录（自动升级回写失败）下仍可正常解锁', (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-ro-upgrade-'));
+  try {
+    const legacyPayload = {
+      version: 1,
+      groups: ['主力'],
+      entries: [
+        {
+          id: 'legacy-ro-1',
+          name: 'ReadOnly Legacy Relay',
+          baseUrl: 'https://ro-legacy.example/v1',
+          apiKey: 'sk-ro-legacy-999',
+        },
+      ],
+    };
+    const { envelope, key } = encryptWithPassword(legacyPayload, 'LegacyRO#2026', { N: 16384, r: 8, p: 1 });
+    key.fill(0);
+    fs.writeFileSync(path.join(dataDir, 'vault.enc.json'), JSON.stringify(envelope), 'utf8');
+
+    // 模拟只读文件系统导致 KDF 升级回写失败
+    t.mock.method(fs, 'openSync', () => {
+      throw Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' });
+    });
+
+    const vault = new VaultManager(dataDir);
+    const token = vault.unlock('LegacyRO#2026');
+    assert.equal(vault.isUnlocked(), true);
+    assert.equal(vault.verifyToken(token), true);
+    assert.equal(vault.listEntries().length, 1);
+    assert.equal(vault.listEntries()[0].apiKey, 'sk-ro-legacy-999');
     vault.lock();
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });

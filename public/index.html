@@ -615,6 +615,10 @@
             <input id="import-password" type="password" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="明文备份留空" />
           </div>
         </div>
+        <div class="field">
+          <label for="import-master-password">当前主密码 *（二次验密授权导入）</label>
+          <input id="import-master-password" type="password" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="请输入当前主密码以确认导入" required />
+        </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-glass" data-close-modal="backup-modal">关闭</button>
           <button type="submit" class="btn btn-primary">开始导入</button>
@@ -815,9 +819,19 @@
               </div>
             </div>
 
-            <button type="button" id="btn-lan-sync-push" class="btn btn-glass btn-block" title="将当前电脑端保险库加密推送到已连接的手机端">
-              向手机推送加密同步快照
-            </button>
+            <div class="lan-sync-push-wrap">
+              <div id="lan-push-pw-box" class="lan-sync-pw-wrap hidden">
+                <input type="password" id="lan-push-password" class="lan-sync-pw-input" autocomplete="off" data-lpignore="true" data-form-type="other" placeholder="输入电脑端主密码以授权加密推送" />
+                <div id="lan-push-pw-err" class="lan-sync-pw-err hidden" role="alert"></div>
+                <div class="lan-sync-actions">
+                  <button type="button" id="btn-lan-sync-push-confirm" class="btn btn-xs btn-primary">验密并推送</button>
+                  <button type="button" id="btn-lan-sync-push-cancel" class="btn btn-xs btn-glass">取消</button>
+                </div>
+              </div>
+              <button type="button" id="btn-lan-sync-push" class="btn btn-glass btn-block" title="将当前电脑端保险库加密推送到已连接的手机端">
+                向手机推送加密同步快照
+              </button>
+            </div>
 
             <div class="lan-pin-card">
               <div class="lan-pin-head">

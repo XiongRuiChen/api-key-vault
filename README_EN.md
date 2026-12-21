@@ -22,7 +22,7 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 
 **API Key Vault** is a **local-first, encrypted workspace** I built from scratch with **zero npm runtime dependencies**! Every key is encrypted with your master password right on your own machine—wrapped in four gorgeous frosted-glass themes, a native Windows 11 WebView2 desktop client with live theme-synced titlebars, a native Android companion app, multi-protocol live chat probing, and balance checking! *Whoosh~* Everything stays neat, fast, and locked tight!
 
-### Security Model & Scope (v0.1.7)
+### Security Model & Scope (v0.1.8)
 
 | Layer | Implementation | Explicit Boundary |
 | :--- | :--- | :--- |
@@ -101,8 +101,8 @@ Tried a dozen different AI API relays and now your API keys are scattered across
 - Windows native desktop `.exe`: Windows 10/11 (uses built-in WebView2 Runtime; `.NET Framework 4.x` `csc.exe` is only needed if building from source)
 
 ### Option 1: Download Portable Windows / Android Releases (Recommended)
-1. **Windows Desktop**: Download the latest `APIKeyVault-v0.1.7-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest), extract it anywhere, and double-click **`APIKeyVault.exe`**.
-2. **Android Mobile App**: Download `APIKeyVault-v0.1.7-android.apk` from the same Release page for stably signed in-place updates, biometric unlock, SPAKE2 (P-256 + `scrypt` MHF) LAN bidirectional encrypted vault sync, private-LAN HTTPS certificate fingerprint pinning, and 100% `vault.enc.json` compatibility with Desktop.
+1. **Windows Desktop**: Download the latest `APIKeyVault-v0.1.8-win-x64.zip` from [GitHub Releases](https://github.com/XiongRuiChen/api-key-vault/releases/latest), extract it anywhere, and double-click **`APIKeyVault.exe`**.
+2. **Android Mobile App**: Download `APIKeyVault-v0.1.8-android.apk` from the same Release page for stably signed in-place updates, biometric unlock, SPAKE2 (P-256 + `scrypt` MHF) LAN bidirectional encrypted vault sync, private-LAN HTTPS certificate fingerprint pinning, and 100% `vault.enc.json` compatibility with Desktop.
 3. Right-click the Windows system tray icon to create a Desktop shortcut, open the `data` directory, toggle minimize-to-tray, or lock & exit.
 > Upgrading: keep your existing `data/` folder and overwrite the remaining files; legacy vaults automatically upgrade their `scrypt` parameters to `N=65536` on next unlock.
 
@@ -125,7 +125,7 @@ This script generates the HD multi-size icon, fetches the official `Microsoft.We
 ```bash
 npm test
 ```
-- **Node.js Server & Protocol Suite (64 zero-dep `node:test` cases across 10 files)**: Covers crypto compatibility (including legacy `N=16384` auto-upgrade & v2 AAD), RFC 7914 `scrypt` official vectors 1/2/3 & Node native parity, RFC 9382 SPAKE2 official test vectors, LAN Drop v2.1 (single-NIC binding, cross-IP 12-fail automatic PIN rotation, ephemeral self-signed X.509 v3 HTTPS & `setTls`), tri-protocol SSE streaming & HTTP 400 smart fallbacks, expanded sandbox denylist & `delete` TOCTOU defense, server auth/anti-rebinding guards, and sync snapshot rollback.
+- **Node.js Server & Protocol Suite (80 zero-dep `node:test` cases across 10 files)**: Covers crypto compatibility (including legacy `N=16384` auto-upgrade, strict `salt/iv/authTag` length checks & v2 AAD), RFC 7914 `scrypt` official vectors 1/2/3 & Node native parity, RFC 9382 SPAKE2 official test vectors, LAN Drop v2.1 (single-NIC binding, MHF anti-downgrade, `roomKeyHex` rotation on revoke, session-isolated sync results, cross-IP 12-fail automatic PIN rotation, ephemeral self-signed X.509 v3 HTTPS & `setTls`), tri-protocol SSE streaming with SSRF/302 redirect blocking, server-locked sandbox root & cross-file restore prevention, strict main-vault CSP, password-change token rotation, persist-before-commit atomicity, and sync snapshot rollback.
 - **Android Native JUnit Suite (18 tests, automated via `./gradlew testDebugUnitTest` in CI)**: Includes `VaultCryptoTest` (7 tests), `NetworkPolicyTest` (5 tests), and `Spake2VectorTest` (6 tests covering RFC 7914 vectors and `LanCertPinning` private-LAN HTTPS pinning enforcement).
 
 ---
@@ -169,7 +169,7 @@ api-key-vault/
 ├── docs/
 │   ├── LAN_PROTOCOL_v2.md      # LAN Drop v2.1 cryptographic protocol specification & trust boundaries
 │   └── screenshots/            # Showcase screenshots for README
-├── tests/                      # 64 zero-dep node:test cases (10 test files)
+├── tests/                      # 80 zero-dep node:test cases (10 test files)
 ├── CHANGELOG.md                # Release changelog
 ├── start.bat                   # Windows quick launcher
 ├── package.json

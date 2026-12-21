@@ -1,6 +1,26 @@
 import { generateId } from '../crypto.mjs';
 import { DEFAULT_GROUPS, normalizeBalanceConfig, normalizeEntry } from './backup-store.mjs';
 
+// 远端时间戳允许的最大未来时钟偏移（5 分钟）
+const MAX_REMOTE_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * 安全解析并钳制远端时间戳，防止异常未来时间（如 2099 年）永久覆盖本地编辑或删除
+ * @param {any} rawIso
+ * @param {number} [nowMs]
+ * @returns {{ ms: number, iso: string | null }}
+ */
+export function clampRemoteTimestamp(rawIso, nowMs = Date.now()) {
+  if (typeof rawIso !== 'string') return { ms: 0, iso: null };
+  const trimmed = rawIso.trim();
+  if (!trimmed) return { ms: 0, iso: null };
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return { ms: 0, iso: null };
+  const maxAllowedMs = nowMs + MAX_REMOTE_FUTURE_SKEW_MS;
+  const clampedMs = Math.min(parsed, maxAllowedMs);
+  return { ms: clampedMs, iso: new Date(clampedMs).toISOString() };
+}
+
 /**
  * 规范化站点归并键：按协议 + 域名 + 端口 + 去除末尾 /v1 /v1beta /chat/completions /messages 后的路径归一
  * @param {string} baseUrl
@@ -336,6 +356,7 @@ export function mergeRemoteVaultSnapshot({
   remoteEntries = [],
   remoteGroups = [],
   remoteDeletedIds = {},
+  nowMs = Date.now(),
 }) {
   const incomingEntries = Array.isArray(remoteEntries) ? remoteEntries : [];
   const incomingGroups = Array.isArray(remoteGroups) ? remoteGroups : [];
@@ -368,7 +389,7 @@ export function mergeRemoteVaultSnapshot({
   let deleted = 0;
   let mergedKeys = 0;
 
-  // 先处理远端删除墓碑：若远端删除时间晚于或等于本地条目最后修改时间，则同步删除本地条目
+  // 先处理远端删除墓碑：若钳制后的远端删除时间晚于或等于本地条目最后修改时间，则同步删除本地条目
   let nextEntries = Array.isArray(localEntries) ? [...localEntries] : [];
   const deletedKeys = Object.keys(incomingDeleted);
   if (deletedKeys.length > 0) {
@@ -376,7 +397,7 @@ export function mergeRemoteVaultSnapshot({
     for (const local of nextEntries) {
       const delTsRaw = incomingDeleted[local.id];
       if (typeof delTsRaw === 'string' && delTsRaw) {
-        const delTime = Date.parse(delTsRaw) || 0;
+        const { ms: delTime } = clampRemoteTimestamp(delTsRaw, nowMs);
         const localTime = Date.parse(local.updatedAt || local.createdAt || '') || 0;
         if (delTime > 0 && delTime >= localTime) {
           deleted += 1;
@@ -391,13 +412,15 @@ export function mergeRemoteVaultSnapshot({
   for (const rawRemote of incomingEntries) {
     if (!rawRemote || typeof rawRemote !== 'object') continue;
 
-    // 规范化远端条目并保留其原始 updatedAt / createdAt 以便精确比较新旧
+    // 规范化远端条目并对 updatedAt / createdAt 进行未来时钟偏移钳制
     const normalizedRemote = normalizeEntry(rawRemote, null, false);
-    if (rawRemote.updatedAt) {
-      normalizedRemote.updatedAt = String(rawRemote.updatedAt);
+    const clampedUpdated = clampRemoteTimestamp(rawRemote.updatedAt, nowMs);
+    if (clampedUpdated.iso) {
+      normalizedRemote.updatedAt = clampedUpdated.iso;
     }
-    if (rawRemote.createdAt) {
-      normalizedRemote.createdAt = String(rawRemote.createdAt);
+    const clampedCreated = clampRemoteTimestamp(rawRemote.createdAt, nowMs);
+    if (clampedCreated.iso) {
+      normalizedRemote.createdAt = clampedCreated.iso;
     }
 
     if (!normalizedRemote.name && !normalizedRemote.baseUrl) continue;
@@ -423,7 +446,11 @@ export function mergeRemoteVaultSnapshot({
 
     const local = nextEntries[matchIdx];
     const localTime = Date.parse(local.updatedAt || local.createdAt || '') || 0;
-    const remoteTime = Date.parse(normalizedRemote.updatedAt || normalizedRemote.createdAt || '') || 0;
+    const remoteTime =
+      clampedUpdated.ms ||
+      clampedCreated.ms ||
+      Date.parse(normalizedRemote.updatedAt || normalizedRemote.createdAt || '') ||
+      0;
     const remoteIsNewer = remoteTime > localTime;
 
     const { combinedKeys, newlyMergedKeys } = reconcileEntryKeys(local, normalizedRemote);
@@ -515,10 +542,10 @@ export function mergeRemoteVaultSnapshot({
       createdAt: local.createdAt || normalizedRemote.createdAt || new Date().toISOString(),
       updatedAt:
         newlyMergedKeys > 0
-          ? new Date(Math.max(localTime, remoteTime, Date.now())).toISOString()
+          ? new Date(Math.max(localTime, remoteTime, nowMs)).toISOString()
           : remoteIsNewer
             ? normalizedRemote.updatedAt
-            : local.updatedAt || new Date().toISOString(),
+            : local.updatedAt || new Date(nowMs).toISOString(),
     };
 
     if (newlyMergedKeys > 0 || JSON.stringify(mergedEntry) !== JSON.stringify(local)) {

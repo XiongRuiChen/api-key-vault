@@ -33,7 +33,7 @@ export function buildWebManifest(theme) {
  * @returns {Promise<boolean>} 是否已匹配并处理
  */
 export async function handlePublicVaultRoutes(ctx) {
-  const { req, res, pathname, method, vault, lanDrop, sendJson, readJsonBody, requireAuth, setUiTheme } = ctx;
+  const { req, res, pathname, method, vault, lanDrop, sendJson, readJsonBody, requireAuth, clearAuthorizedSandboxRoot } = ctx;
 
   if (pathname === '/api/status' && method === 'GET') {
     const token = req.headers['x-vault-token'];
@@ -62,28 +62,20 @@ export async function handlePublicVaultRoutes(ctx) {
     return true;
   }
 
+  // 注意：desktop/Launcher.cs 退出时会不带 token 调用 POST /api/lock 以确保后端立即上锁
   if (pathname === '/api/lock' && method === 'POST') {
     vault.lock();
+    clearAuthorizedSandboxRoot?.();
     lanDrop.stop().catch(() => {});
     sendJson(res, 200, { ok: true });
-    return true;
-  }
-
-  // 通知桌面启动器同步原生标题栏主题色
-  if (pathname === '/api/ui/theme' && method === 'POST') {
-    const body = await readJsonBody(req);
-    const theme = Object.prototype.hasOwnProperty.call(THEME_META, body.theme) ? body.theme : 'obsidian';
-    setUiTheme(theme);
-    console.log(`VAULT_THEME=${theme}`);
-    sendJson(res, 200, { ok: true, theme });
     return true;
   }
 
   if (pathname === '/api/password' && method === 'POST') {
     if (!requireAuth(req, res)) return true;
     const body = await readJsonBody(req);
-    vault.changePassword(body.currentPassword, body.newPassword);
-    sendJson(res, 200, { ok: true });
+    const newToken = vault.changePassword(body.currentPassword, body.newPassword);
+    sendJson(res, 200, { ok: true, token: newToken || vault.sessionToken });
     return true;
   }
 
@@ -96,7 +88,17 @@ export async function handlePublicVaultRoutes(ctx) {
  * @returns {Promise<boolean>} 是否已匹配并处理
  */
 export async function handleProtectedVaultRoutes(ctx) {
-  const { req, res, pathname, method, urlObj, vault, sendJson, readJsonBody } = ctx;
+  const { req, res, pathname, method, urlObj, vault, sendJson, readJsonBody, setUiTheme } = ctx;
+
+  // 通知桌面启动器同步原生标题栏主题色（需已认证）
+  if (pathname === '/api/ui/theme' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const theme = Object.prototype.hasOwnProperty.call(THEME_META, body.theme) ? body.theme : 'obsidian';
+    setUiTheme(theme);
+    console.log(`VAULT_THEME=${theme}`);
+    sendJson(res, 200, { ok: true, theme });
+    return true;
+  }
 
   // 前端有交互时续期会话（requireAuth 已刷新活动时间）
   if (pathname === '/api/session/touch' && method === 'POST') {
@@ -204,11 +206,23 @@ export async function handleProtectedVaultRoutes(ctx) {
 
   if (pathname === '/api/backup/import' && method === 'POST') {
     const body = await readJsonBody(req);
+    if (!body.password) {
+      sendJson(res, 400, { ok: false, error: '导入备份必须验证当前主密码' });
+      return true;
+    }
+    vault.verifyMasterPassword(String(body.password));
     const summary = vault.importBackup(body.data, {
       mode: body.mode,
       backupPassword: body.backupPassword,
+      recordSnapshot: true,
     });
-    sendJson(res, 200, { ok: true, summary, entries: vault.listEntries(), groups: vault.listGroups() });
+    sendJson(res, 200, {
+      ok: true,
+      summary,
+      entries: vault.listEntries(),
+      groups: vault.listGroups(),
+      history: vault.listSyncHistory(),
+    });
     return true;
   }
 

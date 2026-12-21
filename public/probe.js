@@ -36,6 +36,7 @@
     previewCode: '',
     previewLang: 'html',
     sandboxRoot: localStorage.getItem(SANDBOX_DIR_KEY) || '',
+    authorizedSandboxRoot: '',
     sandboxSubPath: '',
     sandboxEnabled: false,
     showReasoning: localStorage.getItem(SHOW_REASONING_KEY) !== '0',
@@ -152,6 +153,7 @@
   }
 
   function showLockMask() {
+    state.authorizedSandboxRoot = '';
     $('studio-lock-mask')?.classList.remove('hidden');
     setTimeout(() => $('studio-unlock-pwd')?.focus(), 50);
   }
@@ -700,11 +702,23 @@
   }
 
   // ---------------- 本地沙箱文件操作与人工审批 ----------------
+  async function ensureSandboxAuthorized(rootDir) {
+    const cleanRoot = String(rootDir || '').trim();
+    if (!cleanRoot) throw new Error('请先在「沙箱与设定」中填写本地沙箱目录');
+    if (state.authorizedSandboxRoot === cleanRoot) return;
+    await api('/api/sandbox/authorize', {
+      method: 'POST',
+      body: { rootDir: cleanRoot },
+    });
+    state.authorizedSandboxRoot = cleanRoot;
+  }
+
   async function runSandboxFs(action, relPath = '', content = undefined, backupId = undefined) {
     const rootDir = ($('st-sandbox-dir').value || '').trim();
     if (!rootDir) throw new Error('请先在「沙箱与设定」中填写本地沙箱目录');
     localStorage.setItem(SANDBOX_DIR_KEY, rootDir);
     state.sandboxRoot = rootDir;
+    await ensureSandboxAuthorized(rootDir);
     const body = { rootDir, action, path: relPath };
     if (content !== undefined) body.content = content;
     if (backupId !== undefined) body.backupId = backupId;

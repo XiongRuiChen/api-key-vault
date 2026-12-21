@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
   executeChatProbe,
+  queryCustomBalance,
   resolveProtocol,
   streamChatStudio,
   testConnectivityAndModels,
 } from '../src/probe.mjs';
+import { assertSafeOutboundUrl, USER_AGENT } from '../src/providers/sse.mjs';
+import { buildOpenAiResponsesRequest } from '../src/providers/openai.mjs';
+import { normalizeGeminiUrls } from '../src/providers/gemini.mjs';
 
 /**
  * 启动本地临时 Mock 上游 HTTP 服务（自动跟踪连接，关闭时立即销毁防止句柄悬挂）
@@ -93,7 +97,7 @@ test('1. OpenAI 正常流式输出：验证 reasoning_content、正文、usage �
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-openai-test', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-openai-test', providerType: 'openai', allowLocalRelay: true },
       {
         model: 'deepseek-reasoner',
         systemPrompt: '你是严谨的助手',
@@ -137,7 +141,7 @@ test('2. OpenAI 流式 tool_calls 跨多个分片正确拼装（支持并行多�
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-openai-tools', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-openai-tools', providerType: 'openai', allowLocalRelay: true },
       {
         model: 'gpt-4o',
         enableTools: true,
@@ -190,7 +194,7 @@ test('3a. OpenAI HTTP 400 智能回退：max_tokens 自动转换为 max_completi
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-o3', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-o3', providerType: 'openai', allowLocalRelay: true },
       { model: 'o3-mini', maxTokens: 4096, messages: [{ role: 'user', content: 'hi' }], stream: true },
       emit,
     );
@@ -229,7 +233,7 @@ test('3b. OpenAI HTTP 400 智能回退：自动剥离不支持的 stream_options
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-relay', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-relay', providerType: 'openai', allowLocalRelay: true },
       { model: 'compat-model', maxTokens: 32768, messages: [{ role: 'user', content: 'hi' }], stream: true },
       emit,
     );
@@ -267,7 +271,7 @@ test('3c. OpenAI HTTP 400 智能回退：中文「始终思考，不支持关闭
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-think', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-think', providerType: 'openai', allowLocalRelay: true },
       { model: 'always-think-model', reasoningEffort: 'off', messages: [{ role: 'user', content: 'hi' }], stream: true },
       emit,
     );
@@ -306,7 +310,7 @@ test('4. Anthropic 流式输出：完整解析 thinking_delta、text_delta、too
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-ant-key', providerType: 'anthropic' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-ant-key', providerType: 'anthropic', allowLocalRelay: true },
       {
         model: 'claude-sonnet-4-20250514',
         reasoningEffort: 'low',
@@ -362,7 +366,7 @@ test('5. Anthropic HTTP 400 智能回退：不支持 thinking budget 时自动�
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-ant-fallback', providerType: 'claude' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-ant-fallback', providerType: 'claude', allowLocalRelay: true },
       {
         model: 'claude-3-5-haiku',
         reasoningEffort: 'medium',
@@ -408,7 +412,7 @@ test('6. Gemini 流式输出：解析 thought/text/functionCall 与 finishReason
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'AIza-mock-key', providerType: 'google' },
+      { baseUrl: mock.baseUrl, apiKey: 'AIza-mock-key', providerType: 'google', allowLocalRelay: true },
       {
         model: 'gemini-2.5-pro',
         reasoningEffort: 'high',
@@ -450,7 +454,7 @@ test('7a. 中途静默 EOF 断流准确标记 streamDropped=true、truncated=tru
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-drop', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-drop', providerType: 'openai', allowLocalRelay: true },
       { model: 'gpt-4o-mini', messages: [{ role: 'user', content: '写一篇长文' }], stream: true },
       emit,
     );
@@ -476,7 +480,7 @@ test('7b. AbortSignal 取消流式请求：正确标记 aborted=true 且不误�
   try {
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-abort', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-abort', providerType: 'openai', allowLocalRelay: true },
       { model: 'gpt-4o', messages: [{ role: 'user', content: '长输出' }], stream: true },
       (evt, data) => {
         emit(evt, data);
@@ -526,12 +530,12 @@ test('8. 门面回归：resolveProtocol、testConnectivityAndModels、executeCha
   });
 
   try {
-    const modelsRes = await testConnectivityAndModels({ baseUrl: mock.baseUrl, apiKey: 'sk-test', providerType: 'openai' });
+    const modelsRes = await testConnectivityAndModels({ baseUrl: mock.baseUrl, apiKey: 'sk-test', providerType: 'openai', allowLocalRelay: true });
     assert.equal(modelsRes.lastTest.ok, true);
     assert.deepEqual(modelsRes.models, ['gpt-4.1', 'o3-mini']);
 
     const probeRes = await executeChatProbe(
-      { baseUrl: mock.baseUrl, apiKey: 'sk-test', providerType: 'openai' },
+      { baseUrl: mock.baseUrl, apiKey: 'sk-test', providerType: 'openai', allowLocalRelay: true },
       { model: 'gpt-4.1', stream: true },
     );
     assert.equal(probeRes.ok, true);
@@ -540,7 +544,7 @@ test('8. 门面回归：resolveProtocol、testConnectivityAndModels、executeCha
 
     const { state, emit } = createCollector();
     await streamChatStudio(
-      { baseUrl: `${mock.baseUrl}/responses`, apiKey: 'sk-test', providerType: 'openai' },
+      { baseUrl: `${mock.baseUrl}/responses`, apiKey: 'sk-test', providerType: 'openai', allowLocalRelay: true },
       { model: 'gpt-4.1', systemPrompt: '保持简洁', messages: [{ role: 'user', content: 'hi' }], stream: true },
       emit,
     );
@@ -551,5 +555,123 @@ test('8. 门面回归：resolveProtocol、testConnectivityAndModels、executeCha
     assert.equal(state.done.streamDropped, false);
   } finally {
     await mock.close();
+  }
+});
+
+test('9. 安全加固：SSRF 拦截（169.254.169.254 / 内网 / 本机）、302 重定向拦截与动态 USER_AGENT', async () => {
+  assert.match(USER_AGENT, /^api-key-vault\/\d+\.\d+\.\d+/);
+
+  // 云元数据地址即使开启 allowLocalRelay 也必须拦截
+  assert.throws(() => assertSafeOutboundUrl('http://169.254.169.254/latest/meta-data/', { allowLocalRelay: true }), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('http://127.0.0.1:8080/v1/models'), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('http://localhost:11434/v1/models'), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('http://10.0.0.1/v1/models'), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('http://172.16.0.1/v1/models'), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('http://192.168.1.1/v1/models'), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('http://[::1]:8080/v1/models'), /安全限制/);
+  assert.throws(() => assertSafeOutboundUrl('file:///etc/passwd'), /安全限制/);
+
+  // 探测云元数据应返回安全拦截错误
+  const metaProbe = await testConnectivityAndModels({
+    baseUrl: 'http://169.254.169.254/latest',
+    apiKey: 'sk-secret',
+    providerType: 'openai',
+  });
+  assert.equal(metaProbe.lastTest.ok, false);
+  assert.match(metaProbe.lastTest.error, /安全限制/);
+
+  // 302 重定向必须被拦截（防止自动跟随泄露 API Key 或绕过 SSRF）
+  const redirectMock = await startMockServer((req, res) => {
+    res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
+    res.end();
+  });
+  try {
+    const modelsRedirect = await testConnectivityAndModels({
+      baseUrl: redirectMock.baseUrl,
+      apiKey: 'sk-secret-key',
+      providerType: 'openai',
+      allowLocalRelay: true,
+    });
+    assert.equal(modelsRedirect.lastTest.ok, false);
+    assert.match(modelsRedirect.lastTest.error, /上游返回重定向，已按安全策略拦截/);
+
+    const { state, emit } = createCollector();
+    await streamChatStudio(
+      { baseUrl: redirectMock.baseUrl, apiKey: 'sk-secret-key', providerType: 'openai', allowLocalRelay: true },
+      { model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }], stream: true },
+      emit,
+    );
+    assert.equal(state.done.ok, false);
+    assert.match(state.done.error, /上游返回重定向，已按安全策略拦截/);
+  } finally {
+    await redirectMock.close();
+  }
+});
+
+test('10. 协议安全加固：Gemini 路径注入拦截、query 鉴权余额脱敏与 OpenAI Responses 多轮 toolCalls', async () => {
+  // Gemini 模型名禁止 ../ 路径穿越、查询参数与空白
+  assert.throws(() => normalizeGeminiUrls('https://generativelanguage.googleapis.com', '../secret', false), /非法 Gemini 模型名称/);
+  assert.throws(() => normalizeGeminiUrls('https://generativelanguage.googleapis.com', 'gemini-2.5-flash?key=evil', false), /非法 Gemini 模型名称/);
+  assert.throws(() => normalizeGeminiUrls('https://generativelanguage.googleapis.com', 'gemini 2.5', false), /非法 Gemini 模型名称/);
+  const validGem = normalizeGeminiUrls('https://generativelanguage.googleapis.com', 'gemini-2.5-pro', true);
+  assert.equal(validGem.chatUrl, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse');
+
+  // OpenAI Responses API 正确将 assistant.toolCalls 转为 function_call 项
+  const respReq = buildOpenAiResponsesRequest(
+    { baseUrl: 'https://api.openai.com/v1/responses', apiKey: 'sk-test' },
+    {
+      model: 'gpt-4.1',
+      stream: true,
+      maxTokens: 1024,
+      messages: [
+        { role: 'user', content: '读取 README.md' },
+        {
+          role: 'assistant',
+          content: '好的，我来读取',
+          toolCalls: [{ id: 'call_read_1', name: 'read_file', arguments: '{"path":"README.md"}' }],
+        },
+        { role: 'tool', toolCallId: 'call_read_1', content: '# Hello' },
+      ],
+    },
+  );
+  assert.deepEqual(respReq.payload.input[1], { role: 'assistant', content: '好的，我来读取' });
+  assert.deepEqual(respReq.payload.input[2], {
+    type: 'function_call',
+    call_id: 'call_read_1',
+    name: 'read_file',
+    arguments: '{"path":"README.md"}',
+  });
+  assert.deepEqual(respReq.payload.input[3], {
+    type: 'function_call_output',
+    call_id: 'call_read_1',
+    output: '# Hello',
+  });
+
+  // query 鉴权模式自定义余额查询返回中必须对 apiKey 脱敏
+  const balMock = await startMockServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ balance: 42.5 }));
+  }, '');
+  try {
+    const bal = await queryCustomBalance(
+      {
+        baseUrl: balMock.baseUrl,
+        apiKey: 'sk-super-secret-query-token',
+        balanceConfig: {
+          url: '/api/balance',
+          method: 'GET',
+          authType: 'query',
+          queryParam: 'token',
+          remainingPath: 'balance',
+        },
+      },
+      { includeRaw: true, allowLocalRelay: true },
+    );
+    assert.equal(bal.ok, true);
+    assert.equal(bal.remainingUsd, 42.5);
+    assert.ok(bal.requestUrl.includes('token=***'), `requestUrl 应脱敏为 ***: ${bal.requestUrl}`);
+    assert.equal(bal.requestUrl.includes('sk-super-secret-query-token'), false);
+  } finally {
+    await balMock.close();
   }
 });

@@ -210,6 +210,8 @@ class Spake2VectorTest {
             "https://api.openai.com/v1/models",
             "https://8.8.8.8/resolve",
             "https://172.32.0.1/lan/status",
+            "https://192.168.1.10@evil.com/lan/status",
+            "https://evil.com\\@192.168.1.10/lan/status",
             "http://192.168.1.10:39123/lan/status",
             "http://localhost:39123/lan/status",
             "file:///etc/passwd",

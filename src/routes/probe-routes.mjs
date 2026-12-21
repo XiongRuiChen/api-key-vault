@@ -6,7 +6,7 @@ import {
   streamChatStudio,
   testConnectivityAndModels,
 } from '../probe.mjs';
-import { executeSandboxFs } from '../sandbox-fs.mjs';
+import { executeSandboxFs, resolveSandboxRoot } from '../sandbox-fs.mjs';
 
 /**
  * 根据可选 keyId 解析目标 Key，并构造用于探测的条目快照
@@ -28,7 +28,10 @@ function resolveTargetKey(entry, keyId) {
  * @returns {Promise<boolean>} 是否已匹配并处理
  */
 export async function handleProbeRoutes(ctx) {
-  const { req, res, pathname, method, vault, sendJson, readJsonBody, securityHeaders } = ctx;
+  const {
+    req, res, pathname, method, vault, sendJson, readJsonBody, securityHeaders,
+    getAuthorizedSandboxRoot, setAuthorizedSandboxRoot,
+  } = ctx;
 
   // 连通性测试 & 模型列表拉取
   const testMatch = pathname.match(/^\/api\/entries\/([^/]+)\/test$/);
@@ -42,7 +45,9 @@ export async function handleProbeRoutes(ctx) {
 
     const body = await readJsonBody(req);
     const { probeEntry } = resolveTargetKey(entry, body.keyId);
-    const result = await testConnectivityAndModels(probeEntry);
+    const result = await testConnectivityAndModels(probeEntry, {
+      allowLocalRelay: Boolean(entry.allowLocalRelay || body.allowLocalRelay),
+    });
     const patch = { lastTest: result.lastTest };
     if (Array.isArray(result.models)) {
       patch.models = result.models;
@@ -70,6 +75,7 @@ export async function handleProbeRoutes(ctx) {
       stream: body.stream,
       maxTokens: body.maxTokens,
       protocol: body.protocol,
+      allowLocalRelay: Boolean(entry.allowLocalRelay || body.allowLocalRelay),
     });
 
     const updated = vault.updateEntry(id, { lastPing: pingResult });
@@ -97,7 +103,7 @@ export async function handleProbeRoutes(ctx) {
     res.writeHead(200, {
       ...securityHeaders,
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-store, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
@@ -109,8 +115,8 @@ export async function handleProbeRoutes(ctx) {
       if (!res.writableEnded) abortController.abort();
     });
 
+    // 仅发送 SSE 心跳注释保活连接，不在后台定时续期保险库闲置超时
     const keepAliveTimer = setInterval(() => {
-      vault.touch();
       if (!res.writableEnded) {
         res.write(': keepalive\n\n');
       }
@@ -122,7 +128,12 @@ export async function handleProbeRoutes(ctx) {
     };
 
     try {
-      await streamChatStudio(probeEntry, body, emit, abortController.signal);
+      await streamChatStudio(
+        probeEntry,
+        { ...body, allowLocalRelay: Boolean(entry.allowLocalRelay || body.allowLocalRelay) },
+        emit,
+        abortController.signal,
+      );
     } finally {
       clearInterval(keepAliveTimer);
       if (!res.writableEnded) res.end();
@@ -130,10 +141,40 @@ export async function handleProbeRoutes(ctx) {
     return true;
   }
 
-  // 独立探针工作台：受控本地沙箱目录文件操作（严格限制在用户指定目录内）
+  // 独立探针工作台：授权并锁定当前会话允许访问的本地沙箱根目录
+  if (pathname === '/api/sandbox/authorize' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const resolvedRoot = resolveSandboxRoot(body.rootDir);
+    setAuthorizedSandboxRoot(resolvedRoot);
+    sendJson(res, 200, { ok: true, rootDir: resolvedRoot });
+    return true;
+  }
+
+  // 独立探针工作台：受控本地沙箱目录文件操作（严格绑定服务端已授权目录）
   if (pathname === '/api/sandbox/fs' && method === 'POST') {
     const body = await readJsonBody(req);
-    const result = executeSandboxFs(body);
+    const authorizedRoot = getAuthorizedSandboxRoot ? getAuthorizedSandboxRoot() : '';
+    if (!authorizedRoot) {
+      sendJson(res, 403, { ok: false, error: '尚未授权沙箱工作目录，请先在工作台中授权沙箱根目录' });
+      return true;
+    }
+    if (body.rootDir !== undefined && String(body.rootDir).trim() !== '') {
+      let requestedRoot = '';
+      try {
+        requestedRoot = resolveSandboxRoot(body.rootDir);
+      } catch {
+        sendJson(res, 403, { ok: false, error: '拒绝访问：请求的沙箱目录与已授权目录不匹配' });
+        return true;
+      }
+      const sameRoot = process.platform === 'win32'
+        ? requestedRoot.toLowerCase() === authorizedRoot.toLowerCase()
+        : requestedRoot === authorizedRoot;
+      if (!sameRoot) {
+        sendJson(res, 403, { ok: false, error: '拒绝访问：请求的沙箱目录与已授权目录不匹配' });
+        return true;
+      }
+    }
+    const result = executeSandboxFs({ ...body, rootDir: authorizedRoot });
     sendJson(res, 200, result);
     return true;
   }
@@ -152,7 +193,7 @@ export async function handleProbeRoutes(ctx) {
         apiKey: String(body.apiKey || '').trim(),
         balanceConfig,
       },
-      { includeRaw: true },
+      { includeRaw: true, allowLocalRelay: Boolean(body.allowLocalRelay) },
     );
     sendJson(res, 200, { ok: true, result });
     return true;
@@ -169,19 +210,30 @@ export async function handleProbeRoutes(ctx) {
 
     const body = await readJsonBody(req);
     const { targetKeyObj, probeEntry } = resolveTargetKey(entry, body.keyId);
-    const balance = await queryBalance(probeEntry);
+    const balance = await queryBalance(probeEntry, {
+      allowLocalRelay: Boolean(entry.allowLocalRelay || body.allowLocalRelay),
+    });
+
+    // 异步网络查询返回后重新读取最新条目，避免并发编辑或并发查余额触发 Lost Update
+    const latestEntry = vault.getEntry(id);
+    if (!latestEntry) {
+      sendJson(res, 200, { ok: true, entry: null, balance });
+      return true;
+    }
 
     const patch = {};
-    if (Array.isArray(entry.keys) && targetKeyObj) {
-      patch.keys = entry.keys.map((k) =>
-        k.id === targetKeyObj.id ? { ...k, lastBalance: balance } : k,
-      );
+    if (Array.isArray(latestEntry.keys) && targetKeyObj) {
+      if (latestEntry.keys.some((k) => k.id === targetKeyObj.id)) {
+        patch.keys = latestEntry.keys.map((k) =>
+          k.id === targetKeyObj.id ? { ...k, lastBalance: balance } : k,
+        );
+      }
     }
-    const isPrimaryKey = !targetKeyObj || !body.keyId || entry.keys?.[0]?.id === targetKeyObj.id;
+    const isPrimaryKey = !targetKeyObj || !body.keyId || latestEntry.keys?.[0]?.id === targetKeyObj.id;
     if (isPrimaryKey || balance.scope === 'wallet') {
       patch.lastBalance = balance;
     }
-    if (balance.ok && balance.expiresAt && !entry.expiresAt) {
+    if (balance.ok && balance.expiresAt && !latestEntry.expiresAt) {
       patch.expiresAt = balance.expiresAt;
     }
     const updated = vault.updateEntry(id, patch, { touch: false });

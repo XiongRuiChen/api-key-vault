@@ -1,6 +1,128 @@
 # API Key Vault 待办清单
 
-> 状态：`v0.1.6` 全部 9 项（P0 / P1 / P2）与 `v0.1.7` 全部 3 项安全演进及架构模块化重构均已落地完成，并通过双端自动化测试套件（64 项 Node.js `node:test` + 18 项 Android JUnit）。
+> 状态：`v0.1.6`、`v0.1.7` 及 **`v0.1.8` P0 + P1 全链路安全审计修复项**均已落地完成（80 项 Node.js `node:test` + 21 项 Android JUnit）；仅余 P2 架构治理项排期后续迭代。
+
+---
+
+## v0.1.8 安全审计与修复清单（P0 + P1 已完成，P2 待排期）
+
+### P0 · 致命安全漏洞与毁库风险（全部已完成）
+
+#### 1. 密码学核心校验与随机源加固
+- [x] **`src/crypto.mjs`**：在 `decryptWithPassword` 中强制校验 `iv.length === 12`、`authTag.length === 16`、`salt.length === 16`，创建 `decipher` 时显式传入 `{ authTagLength: 16 }`，防止 Node.js AES-GCM 截断标签攻击。
+- [x] **`src/crypto.mjs` & `VaultCrypto.kt`**：修复 `resolveScryptParams` 遇到非法或越界参数时静默降级到 `N=16384` 的问题，非法参数必须直接 `throw` 拒绝；同时在 `VaultCrypto.kt` 中补全 `iv.size == 12` 校验。
+- [x] **`public/lan-crypto.js`**：彻底删除 `randomBytes()` 中退化到 `Date.now() + Math.random()` 的兜底逻辑；缺少加密安全随机源（CSPRNG）时必须直接抛出异常。
+
+#### 2. 存储型 XSS 与主金库 CSP 补全
+- [x] **`src/server.mjs`**：为主金库服务的 `SECURITY_HEADERS` 补上严格的 `Content-Security-Policy`（至少包含 `default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'`）。
+- [x] **`public/app.js`**：对所有拼入 `innerHTML` 的数值/状态字段统一做 `esc()` 转义，重点修复 `testChip()`（`latencyMs` / `status`）、`balanceChip()`（`currency`）、`pingChip()`（`ttftMs` / `latencyMs`）和 `renderPingResult()`（`status`）。
+- [x] **`mobile-android/.../www/app.js`**：
+  - 修复 `renderVaultTab()` 中 `entry.lastTest.status` 未转义直接拼入 `innerHTML` 的存储型 XSS。
+  - 修复 `renderLanInbox()` 中图片附件 `src` 允许任意带 `base64,` 的外链 URL 注入，必须严格校验 `^data:image\/(png|jpeg|gif|webp);base64,` 白名单前缀。
+- [x] **`src/vault/backup-store.mjs` & `mobile-android/.../www/app.js`**：在 `normalizeEntry()` 中对导入/同步的 `lastTest`、`lastPing`、`lastBalance` 做严格的白名单字段与类型清洗，禁止原样透传任意对象。
+
+#### 3. 金库原子落盘与防毁库改造
+- [x] **`src/vault/backup-store.mjs`**：重写 `writeEnvelopeAtomic()`，废弃固定文件名 `vault.enc.json.tmp`，改为随机临时文件名 + `O_EXCL` + `fsyncSync`，防止并发写入写花文件或断电变 0 字节。
+- [x] **`src/vault.mjs`**：所有写操作（`createEntry` / `updateEntry` / `deleteEntry` / `renameGroup` / `importBackup` / `mergeRemoteSnapshot`）改为先基于克隆副本加密并落盘成功，最后再替换 `this.data`，杜绝落盘失败导致的内存脑裂。
+- [x] **`VaultBridge.kt` & `BiometricVaultAuth.kt`**：删除 `saveVaultFile()` 和 `saveWrapFile()` 中在 `tempFile.renameTo(target)` 之前执行的 `target.delete()`，利用 Linux 原子 `rename` 直接覆盖，消除原文件已删、新文件未就位的毁库窗口。
+- [x] **`mobile-android/.../www/app.js`**：`persistVault()`、`handleSetupSubmit()` 和 `handleImportVaultFile()` 必须检查 `bridge.saveVaultFile()` 的布尔返回值，写入失败时明确报错且不更新成功状态。
+
+#### 4. 鉴权、会话轮换与高危操作边界
+- [x] **`src/vault.mjs` & `src/routes/vault-routes.mjs`**：`changePassword()` 成功后必须立即轮换 `this.sessionToken` 并返回给前端刷新，使旧会话 Token 立刻失效。
+- [x] **`src/routes/vault-routes.mjs` & `public/app.js`**：`POST /api/backup/import`（尤其是 `mode: 'replace'`）强制要求二次校验主密码、在导入前留存回滚快照，并在前端增加二次确认弹窗。
+- [x] **`src/routes/probe-routes.mjs`**：`POST /api/sandbox/fs` 禁止由前端请求体任意指定 `rootDir`，改为在服务端绑定用户经 `POST /api/sandbox/authorize` 显式授权的单一沙箱根目录。
+- [x] **`mobile-android/.../www/app.js` & `VaultBridge.kt`**：移除常驻 WebView JS 内存的明文主密码 `state.masterPassword`，改为解锁后仅在原生层内存保留派生密钥（加自动锁定清零），避免 XSS 直接窃取主密码及每次保存重复执行 64 MiB `scrypt`。
+
+#### 5. 局域网协议防降级与会话隔离
+- [x] **`src/lan-drop.mjs` & `public/lan-crypto.js`**：
+  - 禁止未认证客户端在 `POST /api/lan/pair/start` 中通过 `body.mhf` 强行降级为 `pbkdf2-sha256`，MHF 算法必须由服务端配置强制决定。
+  - 将 `mhf` 与 `mhfParams` 编入 SPAKE2 Transcript / AAD，使算法降级在密码学确认阶段即可被检测。
+- [x] **`src/lan-drop.mjs`**：
+  - `revokeDevice()` 吊销设备时必须同步轮换 `roomKeyHex`，防止被吊销设备继续用旧 `roomKeyHex` 解密后续密文。
+  - 将 `syncResults` 与 `desktopPush` 绑定到发起者 `sessionId`，并在 `GET /api/lan/sync/result/:id` 与 `POST /api/lan/sync/desktop-pull` 中校验归属，防止其他已配对设备截胡同步密文。
+- [x] **`mobile-android/.../www/app.js`**：`connectLan()` 遇到 `/api/lan/info` 缺失 `mhf` 时禁止静默降级为 `pbkdf2-sha256`，默认要求 `scrypt`，遇显式降级需弹窗确认。
+
+#### 6. Android 原生网络隔离与 WebView 加固
+- [x] **`VaultBridge.kt`**：共享 `httpClient` 默认关闭 `.followRedirects(false)` / `.followSslRedirects(false)`，防止 302 重定向绕过明文 HTTP 拦截与局域网边界。
+- [x] **`MainActivity.kt`**：
+  - 在 `shouldInterceptRequest` 中对非 `ASSET_HOST` 的外部子资源请求直接返回空 `403` 响应，锁死 WebView 绕过桥接层直接联网的通道。
+  - 重写 `onStart()` / `onStop()`，切后台时触发前端自动上锁并清理敏感内存。
+
+---
+
+### P1 · 高中危缺陷与纵深防御补全（已完成 15/16，余 1 项渐进式改造）
+
+#### 1. SSRF 防护与出站请求安全
+- [x] **`src/probe.mjs` & `src/providers/sse.mjs`**：
+  - 为所有出站 `fetch()` 增加目标地址校验，默认拦截回环与内网段（`127.0.0.0/8`、`::1`、`169.254.0.0/16`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`），仅在用户显式开启“允许本地/内网中转站”时放行。
+  - 所有出站 `fetch()` 显式设置 `redirect: 'manual'`，防止恶意中转站通过 302 跳转拐带 API Key 或探测内网。
+- [x] **`src/providers/gemini.mjs` & `mobile-android/.../www/app.js`**：对拼入 URL 路径的 `cleanModel` 执行 `encodeURIComponent()` 并校验字符集，堵死路径穿越与查询参数注入。
+- [x] **`src/providers/openai.mjs`**：`queryCustomBalance` 在 `authType === 'query'` 时，返回给前端预览的 `requestUrl` 必须对查询参数中的 `apiKey` 做脱敏遮罩。
+
+#### 2. 内存、DOM 与剪贴板敏感残留清理
+- [x] **`public/app.js`**：
+  - `handleLocked()` 补全清理：重置所有包含明文 Key/密码的表单与文本域；重置 `lanDropState`（清空 `roomKeyHex` / `pin`）；停止 `stopLanDropPolling()` 并将 `#lan-drop-iframe` 置为 `about:blank`。
+  - 桌面端复制 API Key / 环境变量后增加 30 秒倒计时自动清空剪贴板；展开明文 Key（`revealedIds`）增加 30 秒自动重新遮罩。
+  - `password-form` 提交成功后调用 `.reset()` 清空输入值。
+- [x] **`mobile-android/.../www/app.js`**：
+  - `lockVault()` 补全清理：清空 `dom.probeKeySelect` 选项、`state.probeLastReply` / `state.probeLastReasoning`、探针结果 DOM、`pendingLanAttachment` 及 `dom.lanMsgInput` / `dom.lanPinInput`。
+  - `syncProbeSiteDetails()` 中 `<option value>` 改为存 `k.id` 而非明文 `k.key`，避免明文密钥进入 DOM 属性与自定义选择器全局状态。
+- [x] **`src/crypto.mjs` & `VaultCrypto.kt` & `public/lan-crypto.js`**：
+  - `crypto.mjs` 与 `VaultCrypto.kt` 在 `finally` 中清零加解密产生的 `plaintext` / `decrypted` 缓冲。
+  - `lan-crypto.js` 清零 `SHA256_W` 与 AES `roundKeys`、`h`、`eJ0` 与 `plaintext`。
+
+#### 3. 并发竞态、同步一致性与防爆破
+- [x] **`src/routes/probe-routes.mjs`**：修复 `POST /api/entries/:id/balance` 异步覆盖竞态——在 `await queryBalance()` 返回后重新读取最新 `vault.getEntry(id)` 再合并更新 `lastBalance`，避免覆写期间新增的 Key。
+- [x] **`src/vault.mjs`**：`listEntries()` 与 `getEntry()` 返回深拷贝，防止外部调用方意外修改内部内存态。
+- [x] **`src/vault/sync-merge.mjs`**：对远端传入的 `updatedAt` 和 `deletedIds` 时间戳增加上限钳位（拒绝超过 `Date.now() + 5 分钟` 的未来时间），防止时钟偏差或恶意未来时间戳永久霸占冲突裁决。
+- [x] **`src/routes/lan-routes.mjs` & `public/app.js`**：
+  - `/api/lan-drop/sync/apply` 改为由服务端直接解密 `pendingSync.envelope` 获取待合并数据，不再信任浏览器回传的明文；`/api/lan-drop/sync/push` 补上二次主密码校验。
+  - 将 `pendingSync` 改为按 `id` 索引的 Map（设上限 5 条），避免多设备并发提案互相覆盖。
+- [x] **`mobile-android/.../www/app.js`**：
+  - 为 `unlockWithPassword()` 补上连续失败指数退避限速（与桌面端对齐）。
+  - `handleImportVaultFile()` 改为先验证目标文件结构并在安全状态下解密校验，确认有效后再覆盖本地金库。
+  - `acceptDesktopPushSync()` 对齐桌面端 `sync-merge.mjs` 逻辑，正确比较 `updatedAt` 并处理 `deletedIds` 墓碑。
+
+#### 4. 沙箱、OOM 防护与接口收口
+- [x] **`src/providers/sse.mjs` & `VaultBridge.kt` & `MainActivity.kt`**：为上游响应体读取（`fetchWithTimeout` / `consumeSseStream` / OkHttp `response.body`）、`saveToDownloads` Base64 解码和 SAF `importFileLauncher` 统一加上严格的字节上限（10 MiB / 2 MiB 行缓冲），防止恶意大包导致 OOM 崩溃。
+- [x] **`src/sandbox-fs.mjs`**：
+  - `restore` 操作增加备份文件与目标路径的绑定校验（防止拿 A 文件的备份覆写 B 文件），且恢复前先备份原目标文件。
+  - 扩充敏感文件黑名单（`.aws/credentials`、`.ssh/config`、`*.ppk`、`*.ovpn`、`tokens.txt` 等）。
+- [x] **`src/server.mjs` & `src/routes/vault-routes.mjs`**：
+  - `readJsonBodyWithLimit` 超限时暂停并销毁连接。
+  - 将 `POST /api/ui/theme` 移入鉴权保护（`POST /api/lock` 保留供原生 `Launcher.cs` 退出时锁库）。
+- [ ] **`src/routes/vault-routes.mjs`（P1 渐进项）**：`GET /api/entries` 逐步改造为列表返回脱敏掩码、按需单条取明文，减少浏览器全量明文暴露面。
+- [x] **`src/routes/probe-routes.mjs`**：`chat-stream` 响应头改为 `Cache-Control: no-store, no-transform`；移除 20 秒心跳自动 `vault.touch()`，避免长流架空闲置自动上锁。
+- [x] **`NetworkPolicy.kt`**：统一使用 OkHttp `toHttpUrlOrNull()` 替代 `java.net.URI` 解析 URL，消除解析器差异。
+
+---
+
+### P2 · 架构治理、功能缺陷与工程卫生（排期重构）
+
+#### 1. 双端代码收敛与防脑裂
+- [ ] **消除 `public/` 与 `mobile-android/app/src/main/assets/www/` 手动复制分叉**：抽离公共模块（尤其是 `lan-crypto.js`、同步合并、协议解析、转义工具），通过构建脚本自动同步，杜绝“修了一端漏了另一端”。
+- [ ] **拆分 158KB / 166KB 单文件 `app.js`**：按功能域（认证、金库 CRUD、局域网同步、探针、设置）拆分为 ES Modules，提升可审计性与可维护性。
+
+#### 2. 协议与功能 Bug 修复
+- [ ] **`src/providers/openai.mjs`**：
+  - 修复 `buildOpenAiResponsesRequest()` 缺失 `assistant.toolCalls` 转换逻辑，补齐 `/responses` 端点下的多轮工具调用。
+  - 修复 `queryBalance()` 中 `maxVal > 10000 ? 500000 : 1` 的硬编码启发式误判（低余额 50 万单位制会被误算为数千美元）。
+- [ ] **`src/vault.mjs`**：
+  - `setup()` 与 `changePassword()` 严格校验 `typeof password === 'string'` 且禁止纯空白密码。
+  - `unlock()` 自动升级旧库 scrypt 参数时，若磁盘只读导致回写失败，应降级为只读解锁并提示用户，而非直接锁死打不开金库。
+- [ ] **`public/app.js`**：
+  - `postMessage` 接收 `akv-lan-import` 时补上 `event.source === $('lan-drop-iframe')?.contentWindow` 校验；`commitTheme()` 向 iframe 发消息时指定精确 `targetOrigin` 替代 `'*'`。
+  - `btn-lan-copy-url` 改为复用带降级的 `copyText()`。
+- [ ] **`mobile-android/.../www/app.js`**：
+  - 统一 `STORAGE_LAN_URL_KEY` 与 `akv_mobile_last_lan_url` 两个冲突的 `localStorage` 键名。
+  - `genId()` 移除 `Math.random()` 弱随机回退，改用 `crypto.getRandomValues`。
+- [ ] **`src/providers/sse.mjs`**：将硬编码的 `USER_AGENT = 'api-key-vault/0.1.6'` 改为从 `package.json` 动态读取版本号。
+
+#### 3. 性能、安全细节与仓库卫生
+- [ ] **`src/crypto.mjs`**：将同步阻塞事件循环的 `crypto.scryptSync` 逐步迁移为异步 `crypto.scrypt`（Promise 封装）。
+- [ ] **`public/lan-crypto.js`**：在安全上下文（HTTPS / `localhost` / Node.js）优先调用硬件加速的 WebCrypto / Node `crypto` 执行 AES-GCM 与 SHA-256，纯 JS 仅作为非 HTTPS 局域网降级方案；修复 `randomScalarP256()` 模偏差（改用宽归约或拒绝采样）。
+- [ ] **`VaultBridge.kt`**：将无上限的 `Executors.newCachedThreadPool()` 替换为有界线程池；合并重复暴露的 `httpRequest` / `nativeHttpRequest`；`saveToDownloads` 限制危险可执行扩展名（如 `.apk`）。
+- [ ] **仓库瘦身与文档归档**：将根目录的 `RELEASE_v0.1.3.md` ~ `RELEASE_v0.1.7.md` 归档至 `docs/releases/`；压缩 246KB 的 `favicon.ico` 与重复存放的 745KB `app-icon.png`。
 
 ---
 

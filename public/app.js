@@ -292,10 +292,19 @@
       headers: { 'Content-Type': 'application/json', 'X-Vault-Client': '1' },
       body: JSON.stringify({ theme: target }),
     }).catch(() => {});
-    // 同步局域网密传内嵌面板主题
+    // 同步局域网密传内嵌面板主题（严格限定目标 origin，禁止使用通配符 '*'）
     const lanFrame = $('lan-drop-iframe');
     if (lanFrame && lanFrame.contentWindow) {
-      lanFrame.contentWindow.postMessage({ type: 'akv-theme', theme: target }, '*');
+      let targetOrigin = '';
+      const rawLanUrl = (typeof lanDropState !== 'undefined' && lanDropState?.url) || lanFrame.getAttribute('src') || '';
+      if (rawLanUrl && /^https?:\/\//i.test(rawLanUrl)) {
+        try {
+          targetOrigin = new URL(rawLanUrl).origin;
+        } catch {}
+      }
+      if (targetOrigin) {
+        lanFrame.contentWindow.postMessage({ type: 'akv-theme', theme: target }, targetOrigin);
+      }
     }
   }
 
@@ -361,18 +370,71 @@
     }, 3200);
   }
 
-  async function copyText(text, label = '内容') {
+  const CLIPBOARD_CLEAR_DELAY_MS = 30 * 1000;
+  const REVEAL_AUTO_MASK_MS = 30 * 1000;
+  let clipboardClearTimer = null;
+  let lastCopiedSensitiveText = '';
+  const revealTimers = new Map();
+
+  function clearRevealTimer(revealKey) {
+    const timerId = revealTimers.get(revealKey);
+    if (timerId) {
+      clearTimeout(timerId);
+      revealTimers.delete(revealKey);
+    }
+  }
+
+  function clearAllRevealTimers() {
+    for (const timerId of revealTimers.values()) {
+      clearTimeout(timerId);
+    }
+    revealTimers.clear();
+  }
+
+  async function clearClipboardIfMatching(expectedText) {
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const current = await navigator.clipboard.readText();
+        if (current !== expectedText) return;
+      }
+    } catch {
+      // 无读取权限或失焦时尽力覆盖清空剪贴板
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText('');
+      }
+    } catch {
+      // 后台页面受浏览器剪贴板策略限制时静默忽略
+    }
+  }
+
+  async function copyText(text, label = '内容', options = {}) {
+    const rawText = String(text ?? '');
+    const sensitive = options && options.sensitive !== undefined ? Boolean(options.sensitive) : true;
+    try {
+      await navigator.clipboard.writeText(rawText);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = text;
+      ta.value = rawText;
       document.body.appendChild(ta);
       ta.select();
       document.execCommand('copy');
       ta.remove();
     }
-    showToast(`已复制${label}`);
+    if (sensitive && rawText) {
+      if (clipboardClearTimer) clearTimeout(clipboardClearTimer);
+      lastCopiedSensitiveText = rawText;
+      clipboardClearTimer = setTimeout(() => {
+        const expected = lastCopiedSensitiveText;
+        lastCopiedSensitiveText = '';
+        clipboardClearTimer = null;
+        clearClipboardIfMatching(expected);
+      }, CLIPBOARD_CLEAR_DELAY_MS);
+      showToast(`已复制${label}（30 秒后自动清空剪贴板）`);
+    } else {
+      showToast(`已复制${label}`);
+    }
   }
 
   // ---------------- API ----------------
@@ -514,10 +576,73 @@
     state.expandedSiteIds.clear();
     state.expandedInitialized = false;
     state.inlineAddSiteIds.clear();
+    clearAllRevealTimers();
     state.revealedIds.clear();
     state.activeKeyByEntryId.clear();
     state.busyIds.clear();
     state.busyKeyIds.clear();
+
+    // 清理所有可能残留密钥、环境变量或密码的 DOM 输入框与容器
+    [
+      'env-dotenv',
+      'env-ps',
+      'env-bash',
+      'pwd-current',
+      'pwd-new',
+      'pwd-confirm',
+      'plain-export-password',
+      'lan-sync-password',
+      'lan-push-password',
+      'import-password',
+      'import-master-password',
+      'unlock-password',
+      'auth-password',
+      'auth-password-confirm',
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
+    if ($('entry-keys-list')) $('entry-keys-list').innerHTML = '';
+    if ($('lan-push-pw-box')) $('lan-push-pw-box').classList.add('hidden');
+    if ($('lan-push-pw-err')) {
+      $('lan-push-pw-err').textContent = '';
+      $('lan-push-pw-err').classList.add('hidden');
+    }
+
+    // 停止局域网密传轮询并清零前端内存中的敏感状态与 iframe
+    if (typeof stopLanDropPolling === 'function') stopLanDropPolling();
+    if (typeof lanDropState !== 'undefined' && lanDropState) {
+      lanDropState = {
+        running: false,
+        mhf: 'scrypt',
+        mhfParams: null,
+        tlsEnabled: false,
+        certFingerprint: null,
+        port: null,
+        ip: null,
+        bindIp: null,
+        ips: [],
+        pin: null,
+        roomKeyHex: null,
+        sessionSalt: null,
+        url: null,
+        urlWithPin: null,
+        devices: [],
+        pendingSync: null,
+        pinAutoRotatedCount: 0,
+        globalFailCount: 0,
+        globalFailThreshold: 12,
+      };
+      lanDropIframeKey = '';
+      lanDropLastQrUrl = '';
+      lanDropLastIpKey = '';
+      lanDropLastDevicesKey = '';
+      lanSyncHistory = [];
+      lanActiveRollbackId = '';
+    }
+    const lanFrame = $('lan-drop-iframe');
+    if (lanFrame) lanFrame.src = 'about:blank';
+
     closeAllSelects();
     sessionStorage.removeItem(TOKEN_KEY);
     document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
@@ -829,9 +954,9 @@
     if (!t) return `<span class="metric-chip"><span class="dot"></span>未测速</span>`;
     if (t.ok) {
       return `<span class="metric-chip clickable" data-action="models" data-id="${esc(entry.id)}" title="查看可用模型">
-        <span class="dot dot-ok"></span>${t.latencyMs}ms · ${modelCount} 模型</span>`;
+        <span class="dot dot-ok"></span>${esc(t.latencyMs)}ms · ${modelCount} 模型</span>`;
     }
-    return `<span class="metric-chip" title="${esc(t.hint || t.error || '')}"><span class="dot dot-err"></span>连接失败 ${t.status || ''}</span>`;
+    return `<span class="metric-chip" title="${esc(t.hint || t.error || '')}"><span class="dot dot-err"></span>连接失败 ${esc(t.status || '')}</span>`;
   }
 
   function balanceChip(entry, activeKey = null) {
@@ -845,16 +970,16 @@
     const rem = typeof b.remainingUsd === 'number' ? formatMoney(b.remainingUsd, cur) : '未知';
     const tot = typeof b.totalUsd === 'number' ? ` / ${formatMoney(b.totalUsd, cur)}` : '';
     const usedTip = b.usedUsd != null ? `已用 ${formatMoney(b.usedUsd, cur)}` : (b.scope === 'wallet' ? '账号钱包余额' : 'Key 额度');
-    return `<span class="metric-chip" title="${esc(`${usedTip}${b.source ? ` · ${b.source}` : ''}`)}"><span class="dot dot-ok"></span>${prefix}${rem}${tot}</span>`;
+    return `<span class="metric-chip" title="${esc(`${usedTip}${b.source ? ` · ${b.source}` : ''}`)}"><span class="dot dot-ok"></span>${esc(prefix)}${esc(rem)}${esc(tot)}</span>`;
   }
 
   function pingChip(entry) {
     const p = entry.lastPing;
     if (!p) return '';
     if (p.ok) {
-      const ttft = p.ttftMs != null ? `TTFT ${p.ttftMs}ms · ` : '';
+      const ttft = p.ttftMs != null ? `TTFT ${esc(p.ttftMs)}ms · ` : '';
       return `<span class="metric-chip clickable" data-action="ping" data-id="${esc(entry.id)}" title="${esc(p.model)}：${esc(p.reply || '')}">
-        <span class="dot dot-ok"></span>${ttft}${p.latencyMs}ms</span>`;
+        <span class="dot dot-ok"></span>${ttft}${esc(p.latencyMs)}ms</span>`;
     }
     return `<span class="metric-chip clickable" data-action="ping" data-id="${esc(entry.id)}" title="${esc(p.hint || p.error || '')}">
       <span class="dot dot-err"></span>探针异常</span>`;
@@ -1619,8 +1744,8 @@
     const out = $('ping-output');
     out.classList.remove('hidden');
     const badge = r.ok
-      ? `<span class="badge badge-ok">HTTP ${r.status} · 正常</span>`
-      : `<span class="badge badge-err">HTTP ${r.status || 'ERR'} · 失败</span>`;
+      ? `<span class="badge badge-ok">HTTP ${esc(r.status)} · 正常</span>`
+      : `<span class="badge badge-err">HTTP ${esc(r.status || 'ERR')} · 失败</span>`;
     const timing = [
       r.ttftMs != null ? `TTFT ${r.ttftMs}ms` : null,
       r.latencyMs != null ? `总耗时 ${r.latencyMs}ms` : null,
@@ -2193,13 +2318,25 @@
           state.inlineAddSiteIds.delete(id);
           return patchEntry(id);
         case 'copy-url':
-          return copyText(entry.baseUrl, ' Base URL');
+          return copyText(entry.baseUrl, ' Base URL', { sensitive: false });
         case 'copy-key':
-          return copyText(targetKey.key, keys.length > 1 ? ` ${targetKey.label} Key` : ' API Key');
+          return copyText(targetKey.key, keys.length > 1 ? ` ${targetKey.label} Key` : ' API Key', { sensitive: true });
         case 'toggle-key': {
           const revealKey = `${id}:${targetKey.id}`;
-          if (state.revealedIds.has(revealKey)) state.revealedIds.delete(revealKey);
-          else state.revealedIds.add(revealKey);
+          if (state.revealedIds.has(revealKey)) {
+            state.revealedIds.delete(revealKey);
+            clearRevealTimer(revealKey);
+          } else {
+            state.revealedIds.add(revealKey);
+            clearRevealTimer(revealKey);
+            const timerId = setTimeout(() => {
+              revealTimers.delete(revealKey);
+              if (state.revealedIds.delete(revealKey)) {
+                patchEntry(id);
+              }
+            }, REVEAL_AUTO_MASK_MS);
+            revealTimers.set(revealKey, timerId);
+          }
           return patchEntry(id);
         }
         case 'pin':
@@ -2479,12 +2616,12 @@
 
   $('models-copy-all').addEventListener('click', () => {
     const entry = state.entries.find((item) => item.id === state.activeModelsEntryId);
-    if (entry && (entry.models || []).length) copyText(entry.models.join('\n'), '全部模型');
+    if (entry && (entry.models || []).length) copyText(entry.models.join('\n'), '全部模型', { sensitive: false });
   });
 
   $('models-list').addEventListener('click', (e) => {
     const copyBtn = e.target.closest('[data-copy-model]');
-    if (copyBtn) return copyText(copyBtn.dataset.copyModel, ` ${copyBtn.dataset.copyModel}`);
+    if (copyBtn) return copyText(copyBtn.dataset.copyModel, ` ${copyBtn.dataset.copyModel}`, { sensitive: false });
     const pingBtn = e.target.closest('[data-ping-model]');
     if (pingBtn) {
       const entry = state.entries.find((item) => item.id === state.activeModelsEntryId);
@@ -2678,11 +2815,32 @@
     e.preventDefault();
     const file = $('import-file').files?.[0];
     if (!file) return showToast('请选择备份文件', 'err');
+    const masterPassword = String($('import-master-password')?.value || '');
+    if (!masterPassword) {
+      $('import-master-password')?.focus();
+      return showToast('请输入当前主密码以授权导入', 'err');
+    }
+    const mode = $('import-mode').value;
+    if (mode === 'replace') {
+      const confirmed = await confirmDialog({
+        title: '覆盖当前全部记录',
+        message: '「覆盖」模式将清空并替换保险库中现有的全部站点与 API Key，此操作不可撤销。确定要继续吗？',
+        danger: true,
+        confirmText: '确认覆盖导入',
+        armedText: '再点一次确认覆盖',
+      });
+      if (!confirmed) return;
+    }
     try {
       const data = JSON.parse(await file.text());
       const res = await api('/api/backup/import', {
         method: 'POST',
-        body: { data, mode: $('import-mode').value, backupPassword: $('import-password').value },
+        body: {
+          data,
+          mode,
+          password: masterPassword,
+          backupPassword: $('import-password').value,
+        },
       });
       state.entries = res.entries || [];
       if (Array.isArray(res.groups)) state.groups = res.groups;
@@ -2704,7 +2862,13 @@
     if (newPassword.length < state.minPasswordLength) return showToast(`新主密码至少 ${state.minPasswordLength} 位`, 'err');
     if (newPassword !== $('pwd-confirm').value) return showToast('两次输入的新密码不一致', 'err');
     try {
-      await api('/api/password', { method: 'POST', body: { currentPassword: $('pwd-current').value, newPassword } });
+      const res = await api('/api/password', { method: 'POST', body: { currentPassword: $('pwd-current').value, newPassword } });
+      if (res && res.token) {
+        state.token = res.token;
+        sessionStorage.setItem(TOKEN_KEY, res.token);
+      }
+      $('password-form')?.reset();
+      renderPasswordStrength('pwd-new-strength', '');
       closeModal('password-modal');
       showToast('主密码已修改，保险库已重新加密');
     } catch (err) {
@@ -3537,20 +3701,53 @@
     }
   });
 
-  // 桌面端主动加密推送保险库快照至手机端
-  $('btn-lan-sync-push')?.addEventListener('click', async () => {
-    const btn = $('btn-lan-sync-push');
+  // 桌面端主动加密推送保险库快照至手机端（需二次验密）
+  let lanPushBusy = false;
+
+  function hideLanPushPasswordBox() {
+    const box = $('lan-push-pw-box');
+    const input = $('lan-push-password');
+    const errEl = $('lan-push-pw-err');
+    if (input) input.value = '';
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+    if (box) box.classList.add('hidden');
+  }
+
+  async function executeLanSyncPush() {
+    if (lanPushBusy) return;
     if (!lanDropState.running || !lanDropState.roomKeyHex) {
       return showToast('请先开启局域网密传服务', 'err');
     }
     if (!window.LanCrypto || typeof window.LanCrypto.encryptWithRawKey !== 'function') {
       return showToast('端到端加密模块未加载，请刷新页面重试', 'err');
     }
-    const origText = btn?.textContent || '向手机推送加密同步快照';
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '加密推送中...';
+    const pwInput = $('lan-push-password');
+    const pwErr = $('lan-push-pw-err');
+    const confirmBtn = $('btn-lan-sync-push-confirm');
+    const cancelBtn = $('btn-lan-sync-push-cancel');
+    const password = String(pwInput?.value || '');
+    if (pwErr) {
+      pwErr.textContent = '';
+      pwErr.classList.add('hidden');
     }
+    if (!password) {
+      if (pwErr) {
+        pwErr.textContent = '请输入电脑端主密码以授权推送';
+        pwErr.classList.remove('hidden');
+      }
+      pwInput?.focus();
+      return;
+    }
+
+    lanPushBusy = true;
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = '加密推送中...';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
     try {
       const snapshot = {
         version: 1,
@@ -3561,16 +3758,50 @@
       const envelope = window.LanCrypto.encryptWithRawKey(lanDropState.roomKeyHex, snapshot);
       await api('/api/lan-drop/sync/push', {
         method: 'POST',
-        body: { envelope, entryCount: snapshot.entries.length },
+        body: { envelope, entryCount: snapshot.entries.length, password },
       });
+      hideLanPushPasswordBox();
       showToast(`已加密推送 ${snapshot.entries.length} 个站点，请在手机「同步密传」页点击接收合并`);
     } catch (err) {
-      showToast(err.message || '推送同步快照失败', 'err');
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = origText;
+      const msg = err.message || '推送同步快照失败';
+      if (/主密码|密码错误/.test(msg) && pwErr) {
+        pwErr.textContent = msg;
+        pwErr.classList.remove('hidden');
+        pwInput?.focus();
+        pwInput?.select();
+      } else {
+        showToast(msg, 'err');
       }
+    } finally {
+      lanPushBusy = false;
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '验密并推送';
+      }
+      if (cancelBtn) cancelBtn.disabled = false;
+    }
+  }
+
+  $('btn-lan-sync-push')?.addEventListener('click', () => {
+    if (!lanDropState.running || !lanDropState.roomKeyHex) {
+      return showToast('请先开启局域网密传服务', 'err');
+    }
+    const box = $('lan-push-pw-box');
+    if (box) {
+      box.classList.remove('hidden');
+      $('lan-push-password')?.focus();
+    }
+  });
+
+  $('btn-lan-sync-push-confirm')?.addEventListener('click', executeLanSyncPush);
+  $('btn-lan-sync-push-cancel')?.addEventListener('click', hideLanPushPasswordBox);
+  $('lan-push-password')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      executeLanSyncPush();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      hideLanPushPasswordBox();
     }
   });
 
@@ -3667,7 +3898,7 @@
   $('btn-lan-copy-fp')?.addEventListener('click', async () => {
     const fp = String(lanDropState.certFingerprint || '').trim();
     if (!fp) return;
-    await copyText(fp, 'SHA-256 证书指纹');
+    await copyText(fp, 'SHA-256 证书指纹', { sensitive: false });
   });
 
   $('btn-lan-open-https')?.addEventListener('click', () => {
@@ -3856,12 +4087,7 @@
   $('btn-lan-copy-url')?.addEventListener('click', async () => {
     const val = $('lan-url-input')?.value;
     if (!val) return;
-    try {
-      await navigator.clipboard.writeText(val);
-      showToast('已复制局域网密传链接');
-    } catch {
-      showToast('复制失败，请手动全选复制', 'err');
-    }
+    await copyText(val, '局域网链接', { sensitive: false });
   });
 
   $('btn-lan-rotate')?.addEventListener('click', async () => {
@@ -3888,6 +4114,8 @@
   window.addEventListener('message', (event) => {
     const data = event?.data;
     if (!data || data.type !== 'akv-lan-import') return;
+    const lanFrame = $('lan-drop-iframe');
+    if (!lanFrame || !lanFrame.contentWindow || event.source !== lanFrame.contentWindow) return;
     const lanHost = lanDropState.bindIp || lanDropState.ip || '127.0.0.1';
     const allowedOrigins = new Set([
       `http://${lanHost}:${lanDropState.port}`,

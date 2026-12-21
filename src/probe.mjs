@@ -7,7 +7,10 @@ import {
   DEFAULT_TIMEOUT_MS,
   DELIVER_FILE_TOOL_DEF,
   DIAG_HEADER_KEYS,
+  MAX_RESPONSE_BYTES,
   SANDBOX_TOOL_DEFS,
+  assertNoRedirect,
+  assertSafeOutboundUrl,
   buildStreamErrorDone,
   consumeSseStream,
   createIdleAbortController,
@@ -18,6 +21,7 @@ import {
   extractUpstreamError,
   fetchWithTimeout,
   getActiveToolDefs,
+  readResponseTextWithLimit,
 } from './providers/sse.mjs';
 import { openaiProvider, queryBalance, queryCustomBalance } from './providers/openai.mjs';
 import { anthropicProvider } from './providers/anthropic.mjs';
@@ -56,16 +60,21 @@ export function resolveProtocol(providerType) {
  * 测试中转站连通性并拉取可用模型列表（支持 OpenAI / Anthropic / Gemini）
  * @param {{ baseUrl: string, apiKey: string, providerType?: string }} entry
  */
-export async function testConnectivityAndModels(entry) {
+export async function testConnectivityAndModels(entry, options = {}) {
   const testedAt = new Date().toISOString();
   const protocol = resolveProtocol(entry.providerType);
   const provider = PROVIDERS[protocol];
+  const allowLocalRelay = Boolean(options?.allowLocalRelay ?? entry?.allowLocalRelay);
   let url = '';
 
   try {
     const req = provider.buildModelsRequest(entry);
     url = req.url;
-    const res = await fetchWithTimeout(url, { method: 'GET', headers: req.headers }, DEFAULT_TIMEOUT_MS);
+    const res = await fetchWithTimeout(
+      url,
+      { method: 'GET', headers: req.headers, allowLocalRelay },
+      DEFAULT_TIMEOUT_MS,
+    );
 
     if (!res.ok) {
       const detail = res.json?.error?.message || res.json?.message || res.text.slice(0, 180) || `HTTP ${res.status}`;
@@ -130,9 +139,12 @@ export async function executeChatProbe(entry, options = {}) {
     return { ok: false, protocol, model: '', status: 0, testedAt, hint: '请先选择或填写要测试的模型名称。', error: '缺少模型名称' };
   }
 
+  const allowLocalRelay = Boolean(options?.allowLocalRelay ?? entry?.allowLocalRelay);
+
   let req;
   try {
     req = provider.buildProbeRequest(entry, { model, prompt, stream, maxTokens });
+    assertSafeOutboundUrl(req.url, { allowLocalRelay });
   } catch (err) {
     return { ok: false, protocol, model, status: 0, testedAt, hint: `地址解析失败：${err.message}`, error: err.message };
   }
@@ -146,13 +158,14 @@ export async function executeChatProbe(entry, options = {}) {
 
   try {
     const res = await fetch(req.url, {
-      method: 'POST', headers: req.headers, body: JSON.stringify(req.payload), signal: controller.signal,
+      method: 'POST', headers: req.headers, body: JSON.stringify(req.payload), redirect: 'manual', signal: controller.signal,
     });
+    assertNoRedirect(res);
     const diagHeaders = extractDiagHeaders(res.headers);
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
 
     if (!res.ok) {
-      const body = await res.text();
+      const body = await readResponseTextWithLimit(res, MAX_RESPONSE_BYTES);
       return makeFail(res.status, Math.round(performance.now() - startedAt), diagHeaders, diagnoseHttpError(res.status, body), body.slice(0, 400) || `HTTP ${res.status}`);
     }
 
@@ -194,7 +207,7 @@ export async function executeChatProbe(entry, options = {}) {
       };
     }
 
-    const rawText = await res.text();
+    const rawText = await readResponseTextWithLimit(res, MAX_RESPONSE_BYTES);
     const latencyMs = Math.round(performance.now() - startedAt);
     let data = null;
     try {
@@ -241,11 +254,29 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     return;
   }
 
-  const { url, headers, payload } = provider.buildStudioRequest(
-    entry,
-    { model, stream, maxTokens, reasoningEffort, systemPrompt, messages },
-    activeToolDefs
-  );
+  const allowLocalRelay = Boolean(options?.allowLocalRelay ?? entry?.allowLocalRelay);
+
+  let built;
+  try {
+    built = provider.buildStudioRequest(
+      entry,
+      { model, stream, maxTokens, reasoningEffort, systemPrompt, messages },
+      activeToolDefs
+    );
+    assertSafeOutboundUrl(built.url, { allowLocalRelay });
+  } catch (err) {
+    emit('done', {
+      ok: false,
+      aborted: false,
+      latencyMs: 0,
+      ttftMs: null,
+      error: err?.message || '请求地址校验失败',
+      hint: '请检查 Base URL、模型名称与安全策略设置',
+    });
+    return;
+  }
+
+  const { url, headers, payload } = built;
   const idleCtrl = createIdleAbortController(idleTimeoutMs, externalSignal);
   const start = performance.now();
   const { sink, getState } = createStreamSink(emit, start);
@@ -253,11 +284,14 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
 
   try {
     let activePayload = payload;
-    let res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(activePayload), signal: idleCtrl.signal });
+    let res = await fetch(url, {
+      method: 'POST', headers, body: JSON.stringify(activePayload), redirect: 'manual', signal: idleCtrl.signal,
+    });
+    assertNoRedirect(res);
 
     // 针对常见中转站 HTTP 400 参数兼容差异，自动降级不兼容字段并静默重试（最多两轮以兼容连续字段校验）
     for (let attempt = 0; attempt < 2 && res.status === 400; attempt++) {
-      const firstRaw = await res.text();
+      const firstRaw = await readResponseTextWithLimit(res, MAX_RESPONSE_BYTES);
       const { patched, payload: retryPayload } = provider.patchRetryPayload(activePayload, firstRaw, { reasoningEffort });
       if (!patched) {
         const diagHeaders = extractDiagHeaders(res.headers);
@@ -270,13 +304,16 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       }
       activePayload = retryPayload;
       idleCtrl.resetIdleTimer();
-      res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(activePayload), signal: idleCtrl.signal });
+      res = await fetch(url, {
+        method: 'POST', headers, body: JSON.stringify(activePayload), redirect: 'manual', signal: idleCtrl.signal,
+      });
+      assertNoRedirect(res);
     }
 
     const diagHeaders = extractDiagHeaders(res.headers);
     emit('meta', { status: res.status, headers: diagHeaders, model, protocol });
     if (!res.ok) {
-      const rawText = await res.text();
+      const rawText = await readResponseTextWithLimit(res, MAX_RESPONSE_BYTES);
       emit('done', {
         ok: false, status: res.status, latencyMs: Math.round(performance.now() - start), ttftMs: getState().ttftMs, headers: diagHeaders,
         error: extractUpstreamError(rawText) || `HTTP ${res.status}`, hint: diagnoseHttpError(res.status, rawText),
@@ -287,7 +324,7 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     isSseStream = stream && (ct.includes('text/event-stream') || ct.includes('text/plain'));
     if (!isSseStream || !res.body) {
-      const rawText = await res.text();
+      const rawText = await readResponseTextWithLimit(res, MAX_RESPONSE_BYTES);
       let data = null;
       try {
         data = JSON.parse(rawText);

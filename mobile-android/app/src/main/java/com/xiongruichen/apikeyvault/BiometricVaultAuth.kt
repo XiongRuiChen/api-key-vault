@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
 import java.util.Arrays
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -337,7 +338,7 @@ class BiometricVaultAuth(private val activity: FragmentActivity) {
     }
 
     /**
-     * 原子写入生物识别封装文件，避免中途中断留下半截文件
+     * 原子写入生物识别封装文件，先落盘同步唯一临时文件再直接原子 rename，避免中途中断丢失原文件
      */
     private fun saveWrapFile(iv: ByteArray, ciphertext: ByteArray, authRequired: Boolean) {
         val payload = JSONObject().apply {
@@ -346,18 +347,20 @@ class BiometricVaultAuth(private val activity: FragmentActivity) {
             put("authRequired", authRequired)
         }.toString()
 
-        val tempFile = File(activity.filesDir, "$WRAP_FILE_NAME.tmp")
-        FileOutputStream(tempFile).use { fos ->
-            fos.write(payload.toByteArray(Charsets.UTF_8))
-            fos.flush()
-            fos.fd.sync()
-        }
-        if (wrapFile.exists()) {
-            wrapFile.delete()
-        }
-        if (!tempFile.renameTo(wrapFile)) {
-            tempFile.copyTo(wrapFile, overwrite = true)
-            tempFile.delete()
+        val tempFile = File(activity.filesDir, "$WRAP_FILE_NAME.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(payload.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                fos.fd.sync()
+            }
+            if (!tempFile.renameTo(wrapFile)) {
+                runCatching { tempFile.delete() }
+                throw IllegalStateException("原子替换生物识别封装文件失败")
+            }
+        } catch (e: Exception) {
+            runCatching { tempFile.delete() }
+            throw e
         }
     }
 }

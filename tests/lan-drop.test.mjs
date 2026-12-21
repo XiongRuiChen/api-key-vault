@@ -534,6 +534,7 @@ test('LAN v2 双向加密同步：SPAKE2 配对 + roomKey 加密提案 -> 桌面
     const mobile = await pairDevice(base, status.pin, 'Pixel 9 Pro');
 
     // 3. 移动端使用 256-bit roomKey 加密本地快照并发起同步提案
+    const mobileNewerAt = new Date(Date.now() + 60_000).toISOString();
     const mobileSnapshot = {
       groups: ['主力', '移动端分组'],
       entries: [
@@ -550,7 +551,7 @@ test('LAN v2 双向加密同步：SPAKE2 配对 + roomKey 加密提案 -> 桌面
           notes: '',
           models: ['gpt-4o', 'claude-3-7-sonnet'],
           pinned: false,
-          updatedAt: '2026-06-01T12:00:00.000Z',
+          updatedAt: mobileNewerAt,
         },
         {
           id: 'mobile-new-site-id',
@@ -559,7 +560,7 @@ test('LAN v2 双向加密同步：SPAKE2 配对 + roomKey 加密提案 -> 桌面
           apiKey: 'sk-mobile-site-888',
           group: '移动端分组',
           tags: ['手机'],
-          updatedAt: '2026-06-01T12:05:00.000Z',
+          updatedAt: mobileNewerAt,
         },
       ],
     };
@@ -786,33 +787,17 @@ test('LAN Drop v0.1.7：默认 scrypt MHF 广播与配对、异步客户端初�
     const unwrappedScrypt = LanCrypto.decryptWithRawKey(scryptClientFinish.wrapKeyHex, scryptFinish.wrappedRoomKey);
     assert.equal(unwrappedScrypt.roomKeyHex, status.roomKeyHex);
 
-    // 3. legacy 客户端显式请求 pbkdf2-sha256 回退配对同样可解包一致的 roomKeyHex
+    // 3. v0.1.8 安全加固：服务端锁定 scrypt 时，客户端请求 pbkdf2-sha256 降级必须返回 HTTP 400
     const legacyState = LanCrypto.spake2ClientInit(status.pin, info.sessionSalt, { mhf: 'pbkdf2-sha256' });
     const legacyStartRes = await fetch(`${base}/api/lan/pair/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceName: 'LegacyClient', pA: legacyState.pAHex, mhf: 'pbkdf2-sha256' }),
     });
-    assert.equal(legacyStartRes.status, 200);
-    const legacyStart = await legacyStartRes.json();
-    assert.equal(legacyStart.mhf, 'pbkdf2-sha256');
-    assert.deepEqual(legacyStart.mhfParams, { iterations: 20000 });
-
-    const legacyFinish = LanCrypto.spake2ClientFinish(
-      legacyState,
-      legacyStart.sessionSalt,
-      legacyStart.pB,
-      legacyStart.cB,
-    );
-    const legacyFinishRes = await fetch(`${base}/api/lan/pair/finish`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pairId: legacyStart.pairId, cA: legacyFinish.cAHex }),
-    });
-    assert.equal(legacyFinishRes.status, 200);
-    const legacyFinishJson = await legacyFinishRes.json();
-    const unwrappedLegacy = LanCrypto.decryptWithRawKey(legacyFinish.wrapKeyHex, legacyFinishJson.wrappedRoomKey);
-    assert.equal(unwrappedLegacy.roomKeyHex, status.roomKeyHex);
+    assert.equal(legacyStartRes.status, 400);
+    const legacyStartErr = await legacyStartRes.json();
+    assert.equal(legacyStartErr.ok, false);
+    assert.match(legacyStartErr.error, /强制锁定配对算法|拒绝降级/);
 
     // 4. 未知 MHF 算法必须被拒绝（HTTP 400）
     const badMhfRes = await fetch(`${base}/api/lan/pair/start`, {
@@ -1082,6 +1067,171 @@ test('LAN Drop v0.1.7：可选本地自签名 HTTPS 模式（TLS 配对、加密
     });
     assert.equal(infoAgain.statusCode, 200);
     assert.equal(infoAgain.peerFingerprint, tlsAgainStatus.certFingerprint);
+  } finally {
+    await manager.stop();
+  }
+});
+
+test('LAN Drop v0.1.8：MHF AAD 绑定、revokeDevice 轮换 roomKeyHex、多提案不覆盖及跨设备同步结果隔离（403）', async () => {
+  const manager = createLanDropManager({ publicDir: PUBLIC_DIR });
+  try {
+    const status = await manager.start({ bindIp: '127.0.0.1' });
+    const base = `http://127.0.0.1:${status.port}`;
+
+    // 1. 验证 LanCrypto SPAKE2 MHF AAD 绑定：篡改 state.mhfTag 即使 w 相同也必须确认失败
+    const cInit = LanCrypto.spake2ClientInit(status.pin, status.sessionSalt);
+    assert.equal(cInit.mhfTag, 'scrypt:16384:8:1');
+    const sReply = LanCrypto.spake2ServerReply(status.pin, status.sessionSalt, cInit.pAHex);
+    assert.throws(
+      () => LanCrypto.spake2ClientFinish({ ...cInit, mhfTag: 'pbkdf2-sha256:20000' }, status.sessionSalt, sReply.pBHex, sReply.cBHex),
+      /确认失败/,
+    );
+
+    // 2. 配对两台独立设备 A 与 B
+    const deviceA = await pairDevice(base, status.pin, 'Device-A');
+    const deviceB = await pairDevice(base, status.pin, 'Device-B');
+
+    // 3. 建立设备 A 与 B 的 SSE 连接以验证 sync_ready 仅定向发送给发起会话
+    const readSseEvent = (url, targetEvent, timeoutMs = 1500) => {
+      const controller = new AbortController();
+      const events = [];
+      let resolveTarget;
+      const targetPromise = new Promise((resolve) => {
+        resolveTarget = resolve;
+      });
+      const timer = setTimeout(() => resolveTarget(null), timeoutMs);
+      const streamPromise = fetch(url, { signal: controller.signal })
+        .then(async (res) => {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const blocks = buf.split('\n\n');
+            buf = blocks.pop() || '';
+            for (const block of blocks) {
+              const evMatch = block.match(/^event:\s*(.+)$/m);
+              if (evMatch) {
+                const evName = evMatch[1].trim();
+                events.push(evName);
+                if (evName === targetEvent) {
+                  clearTimeout(timer);
+                  resolveTarget(block);
+                }
+              }
+            }
+          }
+        })
+        .catch(() => {});
+      return {
+        events,
+        waitForTarget: () => targetPromise,
+        close: async () => {
+          clearTimeout(timer);
+          controller.abort();
+          await streamPromise;
+        },
+      };
+    };
+
+    const { res: tARes } = await signedFetch(base, deviceA, 'POST', '/api/lan/sse-ticket');
+    const { res: tBRes } = await signedFetch(base, deviceB, 'POST', '/api/lan/sse-ticket');
+    const ticketA = (await tARes.json()).ticket;
+    const ticketB = (await tBRes.json()).ticket;
+    const sseA = readSseEvent(`${base}/api/lan/events?ticket=${encodeURIComponent(ticketA)}`, 'sync_ready', 1000);
+    const sseB = readSseEvent(`${base}/api/lan/events?ticket=${encodeURIComponent(ticketB)}`, 'sync_ready', 300);
+
+    try {
+      // 4. 多设备并发提交 pendingSyncs（保留最多 5 条，不互相覆盖，第 6 条返回 409）
+      const envA = LanCrypto.encryptWithRawKey(deviceA.roomKeyHex, { from: 'A', entries: [] });
+      const envB = LanCrypto.encryptWithRawKey(deviceB.roomKeyHex, { from: 'B', entries: [] });
+
+      const { res: propARes } = await signedFetch(base, deviceA, 'POST', '/api/lan/sync/propose', {
+        deviceName: 'Device-A',
+        envelope: envA,
+      });
+      assert.equal(propARes.status, 201);
+      const propA = await propARes.json();
+
+      const { res: propBRes } = await signedFetch(base, deviceB, 'POST', '/api/lan/sync/propose', {
+        deviceName: 'Device-B',
+        envelope: envB,
+      });
+      assert.equal(propBRes.status, 201);
+      const propB = await propBRes.json();
+
+      // 两条提案共存，且 decryptPendingSync 可直接在服务端解密指定提案
+      assert.equal(manager.listPendingSyncs().length, 2);
+      assert.equal(manager.getPendingSync(propA.id).deviceName, 'Device-A');
+      assert.equal(manager.getPendingSync(propB.id).deviceName, 'Device-B');
+      assert.deepEqual(manager.decryptPendingSync(propA.id).payload, { from: 'A', entries: [] });
+
+      // 再提交 3 条填满上限（共 5 条），第 6 条必须返回 409
+      const extraIds = [];
+      for (let i = 0; i < 3; i++) {
+        const { res: r } = await signedFetch(base, deviceB, 'POST', '/api/lan/sync/propose', {
+          deviceName: `Device-B-${i}`,
+          envelope: envB,
+        });
+        assert.equal(r.status, 201);
+        extraIds.push((await r.json()).id);
+      }
+      assert.equal(manager.listPendingSyncs().length, 5);
+      const { res: overflowRes } = await signedFetch(base, deviceB, 'POST', '/api/lan/sync/propose', {
+        deviceName: 'Overflow',
+        envelope: envB,
+      });
+      assert.equal(overflowRes.status, 409);
+
+      // 5. 设备 B 尝试轮询设备 A 尚未完成的提案 -> 必须返回 403
+      const { res: stealPending } = await signedFetch(base, deviceB, 'GET', `/api/lan/sync/result/${propA.id}`);
+      assert.equal(stealPending.status, 403);
+
+      // 6. 发布设备 A 的同步结果：sync_ready 仅推送给设备 A，设备 B 窃取返回 403 且不销毁结果
+      manager.publishSyncResult(propA.id, { mergedFor: 'A', entries: [{ id: '1' }] });
+      const gotA = await sseA.waitForTarget();
+      const gotB = await sseB.waitForTarget();
+      assert.ok(gotA && gotA.includes(propA.id), '设备 A 应收到定向 sync_ready SSE');
+      assert.equal(gotB, null, '设备 B 不应收到设备 A 的 sync_ready SSE');
+
+      const { res: stealResult } = await signedFetch(base, deviceB, 'GET', `/api/lan/sync/result/${propA.id}`);
+      assert.equal(stealResult.status, 403);
+      const stealJson = await stealResult.json();
+      assert.match(stealJson.error, /无权获取其他设备的同步结果/);
+
+      // 设备 A 仍可正常一次性取回并解密自己的同步结果
+      const { res: okResultA } = await signedFetch(base, deviceA, 'GET', `/api/lan/sync/result/${propA.id}`);
+      assert.equal(okResultA.status, 200);
+      const okResultAJson = await okResultA.json();
+      assert.deepEqual(LanCrypto.decryptWithRawKey(deviceA.roomKeyHex, okResultAJson.envelope), {
+        mergedFor: 'A',
+        entries: [{ id: '1' }],
+      });
+    } finally {
+      await sseA.close();
+      await sseB.close();
+    }
+
+    // 7. revokeDevice(deviceB) 必须立即轮换 roomKeyHex、清空旧消息，且二次吊销不重复轮换
+    const oldRoomKey = manager.getStatus().roomKeyHex;
+    const msgEnv = LanCrypto.encryptWithRawKey(deviceA.roomKeyHex, { text: 'before-revoke' });
+    const { res: postBeforeRevoke } = await signedFetch(base, deviceA, 'POST', '/api/lan/messages', {
+      envelope: msgEnv,
+      sender: 'Device-A',
+    });
+    assert.equal(postBeforeRevoke.status, 201);
+    assert.equal(manager.getStatus().messageCount, 1);
+
+    assert.equal(manager.revokeDevice(deviceB.sessionId), true);
+    const afterRevokeStatus = manager.getStatus();
+    assert.notEqual(afterRevokeStatus.roomKeyHex, oldRoomKey, '吊销活跃设备必须轮换 roomKeyHex');
+    assert.equal(afterRevokeStatus.messageCount, 0, '吊销活跃设备必须清空旧 roomKey 下的消息');
+
+    // 再次调用 revokeDevice(deviceB)（已吊销状态）不应再次轮换 roomKeyHex
+    assert.equal(manager.revokeDevice(deviceB.sessionId), true);
+    assert.equal(manager.getStatus().roomKeyHex, afterRevokeStatus.roomKeyHex);
   } finally {
     await manager.stop();
   }

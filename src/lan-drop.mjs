@@ -23,6 +23,7 @@ const MIN_TTL_SECONDS = 60;
 const MAX_TTL_SECONDS = 3600;
 const CLEANUP_INTERVAL_MS = 15 * 1000;
 const SYNC_RESULT_TTL_MS = 5 * 60 * 1000; // 双向同步结果在内存中的最长保留时长（5 分钟）
+const MAX_PENDING_SYNCS = 5; // 最多同时保留 5 条待桌面端确认的同步提案
 const SSE_KEEPALIVE_MS = 25 * 1000;
 
 // PAKE 配对限流与防重放常量
@@ -390,11 +391,11 @@ export function createLanDropManager({
   // 一次性 SSE 票据 Map<ticket, { sessionId, expiresAt }>
   const sseTickets = new Map();
 
-  // 待桌面端确认的双向同步提案 { id, deviceName, summary, envelope, createdAt } | null
-  let pendingSync = null;
-  // 桌面端主动推送的加密同步快照 { id, envelope, entryCount, createdAt, expiresAt } | null
+  // 待桌面端确认的双向同步提案队列 Map<id, { id, sessionId, deviceName, summary, envelope, createdAt }>
+  const pendingSyncs = new Map();
+  // 桌面端主动推送的加密同步快照 { id, envelope, entryCount, targetSessionId, deliveredSessionIds, createdAt, expiresAt } | null
   let desktopPush = null;
-  // 已发布待移动端一次性拉取的同步结果 Map<id, { id, envelope, createdAt, expiresAt }>
+  // 已发布待移动端一次性拉取的同步结果 Map<id, { id, sessionId, envelope, createdAt, expiresAt }>
   const syncResults = new Map();
 
   /**
@@ -404,6 +405,26 @@ export function createLanDropManager({
     if (sseClients.size === 0) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of Array.from(sseClients)) {
+      if (client.res.writableEnded || client.res.destroyed) {
+        cleanupSseClient(client);
+        continue;
+      }
+      try {
+        client.res.write(frame);
+      } catch {
+        cleanupSseClient(client);
+      }
+    }
+  }
+
+  /**
+   * 仅向指定会话的 SSE 客户端定向发送事件（防止跨设备泄露同步通知）
+   */
+  function sendSseToSession(sessionId, event, data) {
+    if (!sessionId || sseClients.size === 0) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      if (client.sessionId !== sessionId) continue;
       if (client.res.writableEnded || client.res.destroyed) {
         cleanupSseClient(client);
         continue;
@@ -851,19 +872,11 @@ export function createLanDropManager({
           return sendJson(res, 400, { ok: false, error: '缺少客户端 SPAKE2 盲化公钥 pA' });
         }
 
-        // 支持默认 scrypt 与显式请求的 legacy pbkdf2-sha256 回退
-        let reqMhf = activeMhf;
-        let reqMhfParams = activeMhfParams;
-        if (typeof body.mhf === 'string' && body.mhf.trim()) {
-          const requestedMhf = body.mhf.trim();
-          if (requestedMhf === 'pbkdf2-sha256') {
-            reqMhf = 'pbkdf2-sha256';
-            reqMhfParams = { ...LEGACY_PBKDF2_PARAMS };
-          } else if (requestedMhf === 'scrypt') {
-            reqMhf = 'scrypt';
-            reqMhfParams = activeMhf === 'scrypt' ? { ...activeMhfParams } : { ...DEFAULT_SCRYPT_PARAMS };
-          } else {
-            return sendJson(res, 400, { ok: false, error: `不支持的 SPAKE2 MHF 算法：${requestedMhf}` });
+        // 强制锁定服务端配置的 MHF 算法，拒绝任何未认证的客户端算法降级或切换请求
+        if (body.mhf !== undefined && body.mhf !== null && String(body.mhf).trim() !== '') {
+          const requestedMhf = String(body.mhf).trim();
+          if (requestedMhf !== activeMhf) {
+            return sendJson(res, 400, { ok: false, error: '服务端已强制锁定配对算法，拒绝降级请求' });
           }
         }
 
@@ -872,10 +885,19 @@ export function createLanDropManager({
           return sendJson(res, 429, { ok: false, error: '当前配对请求过多，请稍后重试' });
         }
 
+        const mhfTag = activeMhf === 'pbkdf2-sha256'
+          ? `pbkdf2-sha256:${activeMhfParams.iterations}`
+          : `scrypt:${activeMhfParams.N}:${activeMhfParams.r}:${activeMhfParams.p}`;
+
         let reply;
         try {
-          const wBytes = deriveServerSpake2W(reqMhf, reqMhfParams);
-          reply = LanCrypto.spake2ServerReply(pin, sessionSalt, pA, { wBytes });
+          const wBytes = deriveServerSpake2W(activeMhf, activeMhfParams);
+          reply = LanCrypto.spake2ServerReply(pin, sessionSalt, pA, {
+            wBytes,
+            mhf: activeMhf,
+            mhfParams: activeMhfParams,
+            mhfTag,
+          });
         } catch {
           if (recordPairFailure(clientIp, res)) return;
           return sendJson(res, 400, { ok: false, error: '无效的 SPAKE2 公钥点 pA' });
@@ -901,8 +923,8 @@ export function createLanDropManager({
           pB: reply.pBHex,
           cB: reply.cBHex,
           sessionSalt,
-          mhf: reqMhf,
-          mhfParams: { ...reqMhfParams },
+          mhf: activeMhf,
+          mhfParams: { ...activeMhfParams },
         });
       }
 
@@ -1039,12 +1061,16 @@ export function createLanDropManager({
       // 6b. 列出暂存消息元数据
       if (pathname === '/api/lan/messages' && method === 'GET') {
         const msgs = listMessageMetas();
+        const visibleDesktopPush =
+          desktopPush &&
+          (!desktopPush.targetSessionId || desktopPush.targetSessionId === session.sessionId) &&
+          !desktopPush.deliveredSessionIds.has(session.sessionId)
+            ? { id: desktopPush.id, entryCount: desktopPush.entryCount, createdAt: desktopPush.createdAt }
+            : null;
         return sendJson(res, 200, {
           ok: true,
           messages: msgs,
-          desktopPush: desktopPush
-            ? { id: desktopPush.id, entryCount: desktopPush.entryCount, createdAt: desktopPush.createdAt }
-            : null,
+          desktopPush: visibleDesktopPush,
         });
       }
 
@@ -1128,13 +1154,21 @@ export function createLanDropManager({
         return sendJson(res, 200, { ok: true, id, deleted: existed });
       }
 
-      // 6f. 移动端发起加密双向同步提案
+      // 6f. 移动端发起加密双向同步提案（最多保留 5 条，不覆盖其他设备提案）
       if (pathname === '/api/lan/sync/propose' && method === 'POST') {
         const body = parseJsonBody(rawBody);
         if (!validateEnvelope(body.envelope)) {
           return sendJson(res, 400, {
             ok: false,
             error: '无效的加密信封（必须包含非空字符串字段 ct、iv、tag）',
+          });
+        }
+
+        purgeExpired();
+        if (pendingSyncs.size >= MAX_PENDING_SYNCS) {
+          return sendJson(res, 409, {
+            ok: false,
+            error: `待确认的同步提案已达上限（${MAX_PENDING_SYNCS} 条），请先在桌面端处理`,
           });
         }
 
@@ -1148,19 +1182,20 @@ export function createLanDropManager({
           : null;
         const createdAt = Date.now();
 
-        pendingSync = {
+        pendingSyncs.set(id, {
           id,
+          sessionId: session.sessionId,
           deviceName,
           summary,
           envelope: body.envelope,
           createdAt,
-        };
+        });
 
         broadcastSse('sync_request', { id, deviceName, summary, createdAt });
         return sendJson(res, 201, { ok: true, id, createdAt });
       }
 
-      // 6g. 移动端轮询并一次性取回合并后的加密同步结果（阅后即焚）
+      // 6g. 移动端轮询并一次性取回合并后的加密同步结果（严格绑定发起会话，阅后即焚）
       const syncResultMatch = pathname.match(/^\/api\/lan\/sync\/result\/([^/]+)$/);
       if (syncResultMatch && method === 'GET') {
         const id = decodeURIComponent(syncResultMatch[1]);
@@ -1168,6 +1203,9 @@ export function createLanDropManager({
 
         const record = syncResults.get(id);
         if (record) {
+          if (record.sessionId && record.sessionId !== session.sessionId) {
+            return sendJson(res, 403, { ok: false, error: '无权获取其他设备的同步结果' });
+          }
           syncResults.delete(id);
           return sendJson(res, 200, {
             ok: true,
@@ -1176,21 +1214,49 @@ export function createLanDropManager({
           });
         }
 
-        if (pendingSync && pendingSync.id === id) {
+        const pending = pendingSyncs.get(id);
+        if (pending) {
+          if (pending.sessionId && pending.sessionId !== session.sessionId) {
+            return sendJson(res, 403, { ok: false, error: '无权获取其他设备的同步结果' });
+          }
           return sendJson(res, 202, { ok: true, pending: true });
         }
 
         return sendJson(res, 404, { ok: false, error: '同步结果不存在、已取走或已被拒绝' });
       }
 
-      // 6h. 移动端拉取电脑端主动发起的加密同步推送（阅后即焚）
+      // 6h. 移动端拉取电脑端主动发起的加密同步推送（按会话隔离投递状态）
       if (pathname === '/api/lan/sync/desktop-pull' && method === 'POST') {
         purgeExpired();
         if (!desktopPush) {
           return sendJson(res, 404, { ok: false, error: '暂无电脑端同步推送或已过期' });
         }
+        if (desktopPush.targetSessionId && desktopPush.targetSessionId !== session.sessionId) {
+          return sendJson(res, 403, { ok: false, error: '无权拉取定向给其他设备的同步推送' });
+        }
+        if (desktopPush.deliveredSessionIds.has(session.sessionId)) {
+          return sendJson(res, 404, { ok: false, error: '当前设备已拉取过该次同步推送' });
+        }
+
         const pulled = desktopPush;
-        desktopPush = null;
+        pulled.deliveredSessionIds.add(session.sessionId);
+
+        // 定向推送在目标设备拉取后即清除；广播推送在所有在线活跃会话均已拉取后清除
+        if (pulled.targetSessionId === session.sessionId) {
+          desktopPush = null;
+        } else {
+          let hasUndeliveredActiveSession = false;
+          for (const s of sessions.values()) {
+            if (!s.revoked && !pulled.deliveredSessionIds.has(s.sessionId)) {
+              hasUndeliveredActiveSession = true;
+              break;
+            }
+          }
+          if (!hasUndeliveredActiveSession) {
+            desktopPush = null;
+          }
+        }
+
         return sendJson(res, 200, {
           ok: true,
           id: pulled.id,
@@ -1229,19 +1295,32 @@ export function createLanDropManager({
     }
     srv.requestTimeout = 0;
 
-    await new Promise((resolve, reject) => {
-      const onError = (err) => {
-        srv.off('listening', onListening);
-        reject(err);
-      };
-      const onListening = () => {
-        srv.off('error', onError);
-        resolve();
-      };
-      srv.once('error', onError);
-      srv.once('listening', onListening);
-      srv.listen(0, targetIp);
-    });
+    // WHATWG Fetch / 浏览器禁用端口黑名单，避免随机分配到如 6000 / 6666 / 10080 导致浏览器报 ERR_UNSAFE_PORT
+    const BROWSER_BAD_PORTS = new Set([
+      1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+      6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+    ]);
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise((resolve, reject) => {
+        const onError = (err) => {
+          srv.off('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          srv.off('error', onError);
+          resolve();
+        };
+        srv.once('error', onError);
+        srv.once('listening', onListening);
+        srv.listen(0, targetIp);
+      });
+      const assignedPort = srv.address()?.port;
+      if (!BROWSER_BAD_PORTS.has(assignedPort) || attempt === 5) {
+        break;
+      }
+      await closeServerInstance(srv);
+    }
 
     return { srv, certBundle };
   }
@@ -1289,18 +1368,36 @@ export function createLanDropManager({
   }
 
   /**
-   * 吊销指定设备会话并立即断开其 SSE 连接
+   * 吊销指定设备会话：断开其 SSE、吊销票据，并立即轮换 roomKeyHex 清空旧密文以阻断前向/后向窃听
    */
   function revokeDevice(sessionId) {
     const id = String(sessionId || '').trim();
     const session = sessions.get(id);
     if (!session) return false;
+    const wasActive = !session.revoked;
     session.revoked = true;
     disconnectSessionSseClients(id, 'revoked');
     for (const [ticket, entry] of sseTickets.entries()) {
       if (entry.sessionId === id) {
         sseTickets.delete(ticket);
       }
+    }
+    if (wasActive && running) {
+      roomKeyHex = generateRoomKeyHex();
+      messages.clear();
+      desktopPush = null;
+      const rotatedAt = Date.now();
+      recordAuditEvent({
+        type: 'room_key_rotated',
+        reason: 'device_revoked',
+        revokedSessionId: id,
+        at: rotatedAt,
+      });
+      broadcastSse('room_key_rotated', {
+        reason: 'device_revoked',
+        revokedSessionId: id,
+        at: rotatedAt,
+      });
     }
     return true;
   }
@@ -1360,6 +1457,7 @@ export function createLanDropManager({
         connectedClients: 0,
         devices: [],
         pendingSync: null,
+        pendingSyncs: [],
         pinAutoRotatedCount,
         lastAutoRotateAt,
         lastAutoRotateReason,
@@ -1377,6 +1475,7 @@ export function createLanDropManager({
         ? `${url}/#pin=${encodeURIComponent(pin)}&fp=${encodeURIComponent(certFingerprint)}`
         : `${url}/#pin=${encodeURIComponent(pin)}`;
 
+    const latestPendingSync = getPendingSync();
     return {
       running: true,
       protocolVersion: 2,
@@ -1398,14 +1497,15 @@ export function createLanDropManager({
       startedAt,
       connectedClients: sseClients.size,
       devices: listDevices(),
-      pendingSync: pendingSync
+      pendingSync: latestPendingSync
         ? {
-            id: pendingSync.id,
-            deviceName: pendingSync.deviceName,
-            summary: pendingSync.summary || null,
-            createdAt: pendingSync.createdAt,
+            id: latestPendingSync.id,
+            deviceName: latestPendingSync.deviceName,
+            summary: latestPendingSync.summary || null,
+            createdAt: latestPendingSync.createdAt,
           }
         : null,
+      pendingSyncs: listPendingSyncs(),
       pinAutoRotatedCount,
       lastAutoRotateAt,
       lastAutoRotateReason,
@@ -1543,7 +1643,7 @@ export function createLanDropManager({
     sessions.clear();
     seenNonces.clear();
     sseTickets.clear();
-    pendingSync = null;
+    pendingSyncs.clear();
     desktopPush = null;
     syncResults.clear();
     clearCachedW();
@@ -1560,7 +1660,7 @@ export function createLanDropManager({
    */
   function clearMessages() {
     messages.clear();
-    pendingSync = null;
+    pendingSyncs.clear();
     desktopPush = null;
     syncResults.clear();
     broadcastSse('cleared', { clearedAt: Date.now() });
@@ -1568,14 +1668,59 @@ export function createLanDropManager({
   }
 
   /**
-   * 获取当前待处理的移动端同步提案（含加密信封）
+   * 列出当前所有待处理的移动端同步提案元数据（不含密文信封）
    */
-  function getPendingSync() {
-    return pendingSync;
+  function listPendingSyncs() {
+    const list = [];
+    for (const item of pendingSyncs.values()) {
+      list.push({
+        id: item.id,
+        sessionId: item.sessionId,
+        deviceName: item.deviceName,
+        summary: item.summary || null,
+        createdAt: item.createdAt,
+      });
+    }
+    return list;
   }
 
   /**
-   * 桌面端发布合并后的加密同步结果（支持传入密文信封或明文对象自动用 roomKey 加密）
+   * 获取指定 ID 或最新一条待处理的移动端同步提案（含加密信封）
+   */
+  function getPendingSync(id) {
+    if (id !== undefined && id !== null && String(id).trim() !== '') {
+      return pendingSyncs.get(String(id).trim()) || null;
+    }
+    let latest = null;
+    for (const item of pendingSyncs.values()) {
+      latest = item;
+    }
+    return latest;
+  }
+
+  /**
+   * 使用当前 roomKeyHex 直接在服务端解密指定待处理同步提案的密文信封
+   */
+  function decryptPendingSync(id) {
+    if (!running || !roomKeyHex) {
+      throw httpError('局域网快传服务未启动', 400);
+    }
+    const pending = getPendingSync(id);
+    if (!pending) {
+      throw httpError('待处理的同步提案不存在或已过期', 404);
+    }
+    return {
+      id: pending.id,
+      sessionId: pending.sessionId,
+      deviceName: pending.deviceName,
+      summary: pending.summary || null,
+      createdAt: pending.createdAt,
+      payload: LanCrypto.decryptWithRawKey(roomKeyHex, pending.envelope),
+    };
+  }
+
+  /**
+   * 桌面端发布合并后的加密同步结果（支持传入密文信封或明文对象自动用 roomKey 加密，并仅向发起会话定向通知）
    */
   function publishSyncResult(id, envelopeOrPayload) {
     const syncId = String(id || '').trim();
@@ -1591,36 +1736,47 @@ export function createLanDropManager({
       }
     }
 
-    if (pendingSync && pendingSync.id === syncId) {
-      pendingSync = null;
+    const pending = pendingSyncs.get(syncId) || null;
+    const ownerSessionId = pending ? pending.sessionId : null;
+    if (pending) {
+      pendingSyncs.delete(syncId);
     }
 
     const now = Date.now();
     syncResults.set(syncId, {
       id: syncId,
+      sessionId: ownerSessionId,
       envelope,
       createdAt: now,
       expiresAt: now + SYNC_RESULT_TTL_MS,
     });
 
-    broadcastSse('sync_ready', { id: syncId });
+    if (ownerSessionId) {
+      sendSseToSession(ownerSessionId, 'sync_ready', { id: syncId });
+    }
     return { ok: true, id: syncId };
   }
 
   /**
-   * 桌面端拒绝待处理的同步提案并通知移动端
+   * 桌面端拒绝待处理的同步提案并定向通知发起移动端
    */
   function rejectPendingSync(id) {
-    const syncId = String(id || pendingSync?.id || '').trim() || null;
-    pendingSync = null;
-    broadcastSse('sync_rejected', { id: syncId });
+    const target = getPendingSync(id);
+    const syncId = String(id || target?.id || '').trim() || null;
+    const ownerSessionId = target ? target.sessionId : null;
+    if (syncId) {
+      pendingSyncs.delete(syncId);
+    }
+    if (ownerSessionId) {
+      sendSseToSession(ownerSessionId, 'sync_rejected', { id: syncId });
+    }
     return { ok: true };
   }
 
   /**
-   * 桌面端主动发布加密同步推送（支持传入 envelope 或明文 payload 自动用 roomKey 加密）
+   * 桌面端主动发布加密同步推送（支持传入 envelope 或明文 payload 自动用 roomKey 加密，支持可选定向 targetSessionId）
    */
-  function publishDesktopPush({ envelope, payload, entryCount = 0 } = {}) {
+  function publishDesktopPush({ envelope, payload, entryCount = 0, sessionId: targetSessionOpt = null } = {}) {
     if (!running) {
       throw httpError('局域网密传服务未启动', 400);
     }
@@ -1632,19 +1788,29 @@ export function createLanDropManager({
         throw httpError('无效的加密信封（必须包含非空字符串字段 ct、iv、tag）', 400);
       }
     }
+    const targetSessionId = typeof targetSessionOpt === 'string' && targetSessionOpt.trim()
+      ? targetSessionOpt.trim()
+      : null;
     const now = Date.now();
     desktopPush = {
       id: crypto.randomBytes(12).toString('hex'),
       envelope: finalEnvelope,
       entryCount: Number(entryCount) || 0,
+      targetSessionId,
+      deliveredSessionIds: new Set(),
       createdAt: now,
       expiresAt: now + SYNC_RESULT_TTL_MS,
     };
-    broadcastSse('desktop_sync_push', {
+    const ssePayload = {
       id: desktopPush.id,
       entryCount: desktopPush.entryCount,
       createdAt: desktopPush.createdAt,
-    });
+    };
+    if (targetSessionId) {
+      sendSseToSession(targetSessionId, 'desktop_sync_push', ssePayload);
+    } else {
+      broadcastSse('desktop_sync_push', ssePayload);
+    }
     return { ok: true, id: desktopPush.id, entryCount: desktopPush.entryCount, createdAt: desktopPush.createdAt };
   }
 
@@ -1665,7 +1831,7 @@ export function createLanDropManager({
     sessions.clear();
     seenNonces.clear();
     sseTickets.clear();
-    pendingSync = null;
+    pendingSyncs.clear();
     desktopPush = null;
     syncResults.clear();
     clearCachedW();
@@ -1708,6 +1874,8 @@ export function createLanDropManager({
     decryptWithRoomKey,
     decryptMessage: decryptWithRoomKey,
     getPendingSync,
+    listPendingSyncs,
+    decryptPendingSync,
     publishSyncResult,
     setSyncResult: publishSyncResult,
     publishDesktopPush,

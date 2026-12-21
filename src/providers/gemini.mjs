@@ -12,10 +12,17 @@ import { USER_AGENT, parseBaseUrl } from './sse.mjs';
 export function normalizeGeminiUrls(baseUrl, model, stream) {
   const { clean, pathname } = parseBaseUrl(baseUrl);
   const prefix = pathname.includes('/v1beta') || pathname.includes('/v1') ? clean : `${clean}/v1beta`;
-  const cleanModel = String(model || 'gemini-2.5-flash').replace(/^models\//, '');
+  const cleanModel = String(model || 'gemini-2.5-flash').trim().replace(/^models\//, '');
+  if (!cleanModel || !/^[a-zA-Z0-9._:/-]+$/.test(cleanModel) || cleanModel.includes('..')) {
+    throw new Error('非法 Gemini 模型名称：禁止包含路径穿越或查询参数字符');
+  }
+  const encodedModel = cleanModel
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
   const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
   return {
-    chatUrl: `${prefix}/models/${cleanModel}:${action}`,
+    chatUrl: `${prefix}/models/${encodedModel}:${action}`,
     modelsUrl: `${prefix}/models`,
   };
 }

@@ -38,14 +38,17 @@ const SENSITIVE_EXACT_NAMES = new Set([
   '.npmrc',
   '.netrc',
   '.pypirc',
+  'tokens.txt',
 ]);
-const SENSITIVE_EXTENSIONS_RE = /\.(pem|key|p12|pfx|jks|keystore|kdbx|crt|p8|mobileprovision)$/i;
+const SENSITIVE_EXTENSIONS_RE = /\.(pem|key|p12|pfx|jks|keystore|kdbx|crt|p8|mobileprovision|ppk|ovpn)$/i;
 const SENSITIVE_CREDENTIALS_JSON_RE = /credentials.*\.json$/i;
 const SENSITIVE_SECRET_DATA_RE = /secret.*\.(json|ya?ml)$/i;
 const SENSITIVE_DATABASE_CFG_RE = /^database(?:[-_].*)?\.(ya?ml|properties|json)$/i;
 const SENSITIVE_REL_PATH_RES = [
   /(?:^|\/)\.kube\/config$/i,
   /(?:^|\/)\.docker\/config\.json$/i,
+  /(?:^|\/)\.aws\/credentials$/i,
+  /(?:^|\/)\.ssh\/config$/i,
 ];
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -171,7 +174,7 @@ function assertNoSymlinkComponents(rootReal, candidate) {
  * @param {string} rawRoot
  * @returns {string}
  */
-function resolveSandboxRoot(rawRoot) {
+export function resolveSandboxRoot(rawRoot) {
   const trimmed = String(rawRoot || '').trim();
   if (!trimmed) {
     throw new Error('请先填写沙箱工作目录路径');
@@ -467,12 +470,13 @@ function safeWriteFileByHandle(rootReal, absPath, content) {
 }
 
 /**
- * 在覆盖或删除已有普通文件前，将其当前内容安全备份至 <rootReal>/.akv-backups/
+ * 在覆盖或删除已有普通文件前，将其当前内容与归属元数据安全备份至 <rootReal>/.akv-backups/
  * @param {string} rootReal
  * @param {string} absPath
+ * @param {string} relNormalized
  * @returns {{ backupId: string, dev: bigint, ino: bigint }} 备份文件名与原文件设备/inode 标识
  */
-function createFileBackup(rootReal, absPath) {
+function createFileBackup(rootReal, absPath, relNormalized) {
   const { buffer, dev, ino } = safeReadBufferByHandle(rootReal, absPath, MAX_WRITE_BYTES);
   const rawBase = path.basename(absPath);
   const safeBase = rawBase
@@ -481,7 +485,14 @@ function createFileBackup(rootReal, absPath) {
     .slice(0, 64) || 'file';
   const backupId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBase}.bak`;
   const backupAbsPath = path.join(rootReal, BACKUP_DIR_NAME, backupId);
+  const metaAbsPath = path.join(rootReal, BACKUP_DIR_NAME, `${backupId}.meta.json`);
+  const normalizedPath = String(relNormalized || path.relative(rootReal, absPath)).replace(/\\/g, '/');
   safeWriteBufferByHandle(rootReal, backupAbsPath, buffer);
+  safeWriteFileByHandle(
+    rootReal,
+    metaAbsPath,
+    JSON.stringify({ relPath: normalizedPath, createdAt: new Date().toISOString() }),
+  );
   return { backupId, dev, ino };
 }
 
@@ -707,7 +718,7 @@ export function executeSandboxFs(payload) {
       if (!existingLstat.isFile()) {
         throw new Error('拒绝访问：目标不是普通文件');
       }
-      backupId = createFileBackup(rootReal, absPath).backupId;
+      backupId = createFileBackup(rootReal, absPath, relNormalized).backupId;
       hadPrevious = true;
     }
 
@@ -742,7 +753,7 @@ export function executeSandboxFs(payload) {
     if (!stat.isFile()) {
       throw new Error('安全限制：仅允许删除单个文件，不支持删除目录');
     }
-    const backup = createFileBackup(rootReal, absPath);
+    const backup = createFileBackup(rootReal, absPath, relNormalized);
     safeDeleteFileByHandle(rootReal, absPath, { dev: backup.dev, ino: backup.ino });
     return {
       ok: true,
@@ -768,8 +779,41 @@ export function executeSandboxFs(payload) {
     assertNotSensitivePath(relNormalized);
 
     const backupRel = `${BACKUP_DIR_NAME}/${backupId}`;
+    const metaRel = `${BACKUP_DIR_NAME}/${backupId}.meta.json`;
     const { absPath: backupAbsPath } = resolveSafeTarget(rootReal, backupRel, { mustExist: true });
+
+    // 校验备份元数据归属路径，防止跨文件恢复篡改其他目标文件
+    let meta = null;
+    try {
+      const { absPath: metaAbsPath } = resolveSafeTarget(rootReal, metaRel, { mustExist: true });
+      const { content: metaRaw } = safeReadFileByHandle(rootReal, metaAbsPath);
+      meta = JSON.parse(metaRaw);
+    } catch {
+      throw new Error('拒绝恢复：备份文件与目标路径不匹配');
+    }
+    const metaRelPath = String(meta?.relPath || '').replace(/\\/g, '/');
+    const pathMatches = IS_WIN
+      ? metaRelPath.toLowerCase() === relNormalized.toLowerCase()
+      : metaRelPath === relNormalized;
+    if (!metaRelPath || !pathMatches) {
+      throw new Error('拒绝恢复：备份文件与目标路径不匹配');
+    }
+
     const { buffer, size } = safeReadBufferByHandle(rootReal, backupAbsPath, MAX_WRITE_BYTES);
+
+    // 恢复覆写前自动对当前目标文件创建安全备份，避免误恢复导致内容丢失
+    let safetyBackupId = null;
+    const existingTarget = tryLstatSync(absPath);
+    if (existingTarget) {
+      if (existingTarget.isSymbolicLink()) {
+        throw new Error('拒绝访问：禁止覆写符号链接');
+      }
+      if (!existingTarget.isFile()) {
+        throw new Error('拒绝访问：目标不是普通文件');
+      }
+      safetyBackupId = createFileBackup(rootReal, absPath, relNormalized).backupId;
+    }
+
     safeWriteBufferByHandle(rootReal, absPath, buffer);
     return {
       ok: true,
@@ -777,6 +821,7 @@ export function executeSandboxFs(payload) {
       path: relNormalized,
       backupId,
       bytes: size,
+      ...(safetyBackupId ? { safetyBackupId } : {}),
     };
   }
 
