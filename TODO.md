@@ -104,24 +104,25 @@
 - [ ] **拆分 158KB / 166KB 单文件 `app.js`**：按功能域（认证、金库 CRUD、局域网同步、探针、设置）拆分为 ES Modules，提升可审计性与可维护性。
 
 #### 2. 协议与功能 Bug 修复
-- [ ] **`src/providers/openai.mjs`**：
-  - 修复 `buildOpenAiResponsesRequest()` 缺失 `assistant.toolCalls` 转换逻辑，补齐 `/responses` 端点下的多轮工具调用。
-  - 修复 `queryBalance()` 中 `maxVal > 10000 ? 500000 : 1` 的硬编码启发式误判（低余额 50 万单位制会被误算为数千美元）。
-- [ ] **`src/vault.mjs`**：
-  - `setup()` 与 `changePassword()` 严格校验 `typeof password === 'string'` 且禁止纯空白密码。
-  - `unlock()` 自动升级旧库 scrypt 参数时，若磁盘只读导致回写失败，应降级为只读解锁并提示用户，而非直接锁死打不开金库。
-- [ ] **`public/app.js`**：
-  - `postMessage` 接收 `akv-lan-import` 时补上 `event.source === $('lan-drop-iframe')?.contentWindow` 校验；`commitTheme()` 向 iframe 发消息时指定精确 `targetOrigin` 替代 `'*'`。
-  - `btn-lan-copy-url` 改为复用带降级的 `copyText()`。
+- [x] **`src/providers/openai.mjs`（多轮工具调用）**：已补齐 `buildOpenAiResponsesRequest()` 中 `assistant.toolCalls` 转换逻辑，支持 `/responses` 端点下的多轮工具调用。
+- [ ] **`src/providers/openai.mjs`（余额单位启发式）**：修复 `queryBalance()` 中 `maxVal > 10000 ? 500000 : 1` 的硬编码启发式误判（低余额 50 万单位制会被误算为数千美元）。
+- [x] **`src/vault.mjs`**：
+  - `setup()` 与 `changePassword()` 已严格校验 `typeof password === 'string'` 且禁止纯空白密码。
+  - `unlock()` 自动升级旧库 scrypt 参数时，若磁盘只读导致回写失败，已改为降级放行解锁而非锁死金库。
+- [x] **`public/app.js`**：
+  - `postMessage` 接收 `akv-lan-import` 已补上 `event.source === $('lan-drop-iframe')?.contentWindow` 校验；`commitTheme()` 向 iframe 发消息已指定精确 `targetOrigin` 替代 `'*'`。
+  - `btn-lan-copy-url` 已复用带降级的 `copyText()`。
 - [ ] **`mobile-android/.../www/app.js`**：
   - 统一 `STORAGE_LAN_URL_KEY` 与 `akv_mobile_last_lan_url` 两个冲突的 `localStorage` 键名。
   - `genId()` 移除 `Math.random()` 弱随机回退，改用 `crypto.getRandomValues`。
-- [ ] **`src/providers/sse.mjs`**：将硬编码的 `USER_AGENT = 'api-key-vault/0.1.6'` 改为从 `package.json` 动态读取版本号。
+- [x] **`src/providers/sse.mjs`**：已将硬编码的 `USER_AGENT` 改为从 `package.json` 动态读取版本号。
 
 #### 3. 性能、安全细节与仓库卫生
 - [ ] **`src/crypto.mjs`**：将同步阻塞事件循环的 `crypto.scryptSync` 逐步迁移为异步 `crypto.scrypt`（Promise 封装）。
-- [ ] **`public/lan-crypto.js`**：在安全上下文（HTTPS / `localhost` / Node.js）优先调用硬件加速的 WebCrypto / Node `crypto` 执行 AES-GCM 与 SHA-256，纯 JS 仅作为非 HTTPS 局域网降级方案；修复 `randomScalarP256()` 模偏差（改用宽归约或拒绝采样）。
-- [ ] **`VaultBridge.kt`**：将无上限的 `Executors.newCachedThreadPool()` 替换为有界线程池；合并重复暴露的 `httpRequest` / `nativeHttpRequest`；`saveToDownloads` 限制危险可执行扩展名（如 `.apk`）。
+- [x] **`public/lan-crypto.js`（标量模偏差修复）**：已将 `randomScalarP256()` 升级为 48 字节宽归约，消除 P-256 标量模偏差。
+- [ ] **`public/lan-crypto.js`（原生加速路径）**：在安全上下文（HTTPS / `localhost` / Node.js）优先调用硬件加速的 WebCrypto / Node `crypto` 执行 AES-GCM 与 SHA-256，纯 JS 仅作为非 HTTPS 局域网降级方案。
+- [x] **`VaultBridge.kt`（线程池与危险下载拦截）**：已将无上限的 `Executors.newCachedThreadPool()` 替换为有界线程池（`ThreadPoolExecutor(2, 8)`），并在 `saveToDownloads` 中拦截 `.apk` 等危险可执行扩展名。
+- [ ] **`VaultBridge.kt`（桥接方法收敛）**：合并重复暴露的 `httpRequest` / `nativeHttpRequest` JS 桥接方法。
 - [x] **发布说明归档**：已将根目录的 `RELEASE_v0.1.3.md` ~ `RELEASE_v0.1.8.md` 全部归档至 `docs/releases/`，并在 `.github/workflows/release.yml` 中同步更新路径（便携压缩包仅保留当前版本的 `RELEASE_<tag>.md` 与 `README.md` / `README_EN.md`）。
 - [ ] **图标资源瘦身**：压缩 246KB 的 `favicon.ico` 与重复存放的 745KB `app-icon.png`。
 
