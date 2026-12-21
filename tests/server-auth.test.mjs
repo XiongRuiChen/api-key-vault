@@ -529,6 +529,8 @@ test('静态页面 / 返回严格 Content-Security-Policy，且 /api/ui/theme �
     assert.ok(csp.includes("script-src 'self'"), `缺少 script-src 'self': ${csp}`);
     assert.ok(csp.includes("object-src 'none'"), `缺少 object-src 'none': ${csp}`);
     assert.ok(csp.includes("frame-ancestors 'none'"), `缺少 frame-ancestors 'none': ${csp}`);
+    assert.ok(csp.includes('http://127.0.0.1:*'), `frame-src 应放行回环端口: ${csp}`);
+    assert.ok(!/https?:\/\/\d+(?:\.\d+)*\.\*/.test(csp), `CSP3 禁止主机后缀通配 IP，否则 WebView2 会静默丢弃并拦截 LAN Drop iframe: ${csp}`);
 
     // 未解锁时调用 /api/ui/theme 应返回 401
     const unauthTheme = await httpRequest(port, {

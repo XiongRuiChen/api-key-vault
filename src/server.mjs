@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VaultManager } from './vault.mjs';
@@ -27,13 +28,59 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
-const SECURITY_HEADERS = {
+const BASE_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy':
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' http://127.0.0.1:* http://localhost:* http://10.*:* http://192.168.*:* http://172.*:* https://127.0.0.1:* https://localhost:* https://10.*:* https://192.168.*:* https://172.*:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+
+/**
+ * 动态生成符合 CSP3 语法的严格 Content-Security-Policy。
+ * 注意：CSP3 禁止主机后缀通配（如 192.168.*:* 会被 Chromium/WebView2 静默丢弃），
+ * 因此按本机实际 IPv4 网卡地址显式枚举精确 IP + 端口通配，仅放行本机 LAN Drop iframe。
+ */
+function buildMainCsp() {
+  const hosts = new Set(['127.0.0.1', 'localhost']);
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const list of Object.values(ifaces)) {
+      if (!Array.isArray(list)) continue;
+      for (const info of list) {
+        if (info && info.family === 'IPv4' && info.address && /^\d{1,3}(\.\d{1,3}){3}$/.test(info.address)) {
+          hosts.add(info.address);
+        }
+      }
+    }
+  } catch {
+    // 网卡枚举失败时保留回环白名单
+  }
+  const frameSources = ["'self'"];
+  for (const host of hosts) {
+    frameSources.push(`http://${host}:*`, `https://${host}:*`);
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    `frame-src ${frameSources.join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+function getSecurityHeaders() {
+  return {
+    ...BASE_SECURITY_HEADERS,
+    'Content-Security-Policy': buildMainCsp(),
+  };
+}
+
+const SECURITY_HEADERS = getSecurityHeaders();
 
 /** 发送 JSON 响应 */
 function sendJson(res, statusCode, payload, extraHeaders = null) {
@@ -60,7 +107,8 @@ function serveStatic(publicDir, reqPath, res) {
     return res.end('Not Found');
   }
   const contentType = MIME_TYPES[path.extname(resolved).toLowerCase()] || 'application/octet-stream';
-  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
+  const headers = contentType.startsWith('text/html') ? getSecurityHeaders() : SECURITY_HEADERS;
+  res.writeHead(200, { ...headers, 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
   fs.createReadStream(resolved).pipe(res);
 }
 
