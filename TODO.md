@@ -122,7 +122,8 @@
 - [ ] **`src/crypto.mjs`**：将同步阻塞事件循环的 `crypto.scryptSync` 逐步迁移为异步 `crypto.scrypt`（Promise 封装）。
 - [ ] **`public/lan-crypto.js`**：在安全上下文（HTTPS / `localhost` / Node.js）优先调用硬件加速的 WebCrypto / Node `crypto` 执行 AES-GCM 与 SHA-256，纯 JS 仅作为非 HTTPS 局域网降级方案；修复 `randomScalarP256()` 模偏差（改用宽归约或拒绝采样）。
 - [ ] **`VaultBridge.kt`**：将无上限的 `Executors.newCachedThreadPool()` 替换为有界线程池；合并重复暴露的 `httpRequest` / `nativeHttpRequest`；`saveToDownloads` 限制危险可执行扩展名（如 `.apk`）。
-- [ ] **仓库瘦身与文档归档**：将根目录的 `RELEASE_v0.1.3.md` ~ `RELEASE_v0.1.7.md` 归档至 `docs/releases/`；压缩 246KB 的 `favicon.ico` 与重复存放的 745KB `app-icon.png`。
+- [x] **发布说明归档**：已将根目录的 `RELEASE_v0.1.3.md` ~ `RELEASE_v0.1.8.md` 全部归档至 `docs/releases/`，并在 `.github/workflows/release.yml` 中同步更新路径（便携压缩包仅保留当前版本的 `RELEASE_<tag>.md` 与 `README.md` / `README_EN.md`）。
+- [ ] **图标资源瘦身**：压缩 246KB 的 `favicon.ico` 与重复存放的 745KB `app-icon.png`。
 
 ---
 

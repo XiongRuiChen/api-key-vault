@@ -59,9 +59,14 @@ jobs:
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
           try {
-            $topFiles = @('APIKeyVault.exe', 'start.bat', 'package.json', 'LICENSE', 'README.md', 'README_EN.md', "RELEASE_$tag.md")
+            $topFiles = @('APIKeyVault.exe', 'start.bat', 'package.json', 'LICENSE', 'README.md', 'README_EN.md')
             foreach ($f in $topFiles) {
               if (Test-Path $f) { Copy-Item $f -Destination $stage -Force }
+            }
+            $releaseNoteCandidates = @("docs/releases/RELEASE_$tag.md", "RELEASE_$tag.md")
+            $latestReleaseNote = $releaseNoteCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($latestReleaseNote) {
+              Copy-Item $latestReleaseNote -Destination (Join-Path $stage "RELEASE_$tag.md") -Force
             }
             Copy-Item src -Destination (Join-Path $stage 'src') -Recurse -Force
             Copy-Item public -Destination (Join-Path $stage 'public') -Recurse -Force
@@ -107,9 +112,9 @@ jobs:
           $zipName = "${{ steps.pkg.outputs.zip_name }}"
           $sha = "${{ steps.pkg.outputs.sha256 }}"
           $notesOut = Join-Path $env:TEMP 'release-notes.md'
-          $localNotes = "RELEASE_$tag.md"
+          $localNotes = @("docs/releases/RELEASE_$tag.md", "RELEASE_$tag.md") | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-          if (Test-Path $localNotes) {
+          if ($localNotes) {
             $body = Get-Content $localNotes -Raw -Encoding UTF8
           } else {
             $body = "## API Key Vault $tag`n`nAutomated build & test passed on Windows runner."
