@@ -23,7 +23,7 @@ object NetworkPolicy {
      */
     fun parseHost(url: String): String? {
         val trimmed = url.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() || Regex("^https?:///", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return null
         return trimmed.toHttpUrlOrNull()?.host?.trim()?.takeIf { it.isNotEmpty() }
     }
 
@@ -89,6 +89,15 @@ object NetworkPolicy {
                 isCleartext = false,
                 isLan = false,
                 reason = "请求 URL 不能为空"
+            )
+        }
+        // 拒绝形如 http:///missing-host 的空主机三斜杠畸形 URL（防止 WHATWG 解析器把首段路径误当主机名）
+        if (Regex("^https?:///", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+            return PolicyResult(
+                allowed = false,
+                isCleartext = trimmed.lowercase().startsWith("http://"),
+                isLan = false,
+                reason = "请求 URL 缺少有效主机名"
             )
         }
 
