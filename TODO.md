@@ -1,10 +1,10 @@
 # API Key Vault 待办清单
 
-> 状态：`v0.1.6`、`v0.1.7` 及 **`v0.1.8` P0 + P1 全链路安全审计修复项**均已落地完成（80 项 Node.js `node:test` + 21 项 Android JUnit）；仅余 P2 架构治理项排期后续迭代。
+> 状态：`v0.1.6`、`v0.1.7` 及 **`v0.1.8+` 全部 P0 + P1 + P2 工程治理与安全审计项均已 100% 清零**（92 项 Node.js `node:test` + 28 项 Android JUnit = 120 项自动化测试）。
 
 ---
 
-## v0.1.8 安全审计与修复清单（P0 + P1 已完成，P2 待排期）
+## v0.1.8+ 安全审计与工程治理清单（P0 + P1 + P2 全部完成）
 
 ### P0 · 致命安全漏洞与毁库风险（全部已完成）
 
@@ -97,11 +97,13 @@
 
 ---
 
-### P2 · 架构治理、功能缺陷与工程卫生（排期重构）
+### P2 · 架构治理、功能缺陷与工程卫生（全部已完成）
 
 #### 1. 双端代码收敛与防脑裂
 - [x] **双端公共脚本自动同步与 CI 漂移校验**：已新增零依赖 `scripts/sync-shared.mjs`（`npm run sync:shared` / `npm run check:shared`）并接入 `.github/workflows/ci.yml`，保证 `public/lan-crypto.js` 与 `mobile-android/app/src/main/assets/www/lan-crypto.js` 逐字节一致，杜绝手动复制漂移。
-- [ ] **拆分 158KB / 166KB 单文件 `app.js`**：按功能域（认证、金库 CRUD、局域网同步、探针、设置）拆分为 ES Modules，提升可审计性与可维护性。
+- [x] **拆分 158KB / 166KB 单文件 `app.js` 为 ES Modules**：
+  - 桌面端：`public/app.js` 精简为 136 行入口，拆分为严格无环 DAG 模块 `public/js/{state,api,probe-ui,lan-ui,vault-ui}.js`。
+  - 移动端：`mobile-android/.../www/app.js` 精简为 136 行入口，拆分为严格无环模块 `js/{bridge,vault-ui,probe-ui,lan-ui}.js`，显式挂载全部 6 个 Kotlin `window.__*` 原生回调，并将递归语法校验接入 CI/Release。
 
 #### 2. 协议与功能 Bug 修复
 - [x] **`MainActivity.kt`（扫码 / 文件选择器误触发后台自动上锁）**：新增 `AutoLockGuard.kt`（基于单调时钟 `SystemClock.elapsedRealtime()`，含 7 项 `AutoLockGuardTest` 单测），为扫码、SAF 导入导出与生物识别提供单次限时（上限 60s）延迟锁库豁免，回调/返前台自动清除，超时或切外部浏览器仍立即锁库。

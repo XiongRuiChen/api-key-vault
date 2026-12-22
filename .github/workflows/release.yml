@@ -31,11 +31,11 @@ jobs:
       - name: Run syntax check and automated tests
         shell: pwsh
         run: |
-          foreach ($f in (Get-ChildItem src -Filter '*.mjs' -Recurse)) {
+          foreach ($f in (Get-ChildItem src, scripts -Filter '*.mjs' -Recurse)) {
             node --check $f.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          foreach ($f in (Get-ChildItem public\*.js)) {
+          foreach ($f in (Get-ChildItem public -Filter '*.js' -Recurse)) {
             node --check $f.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

@@ -25,10 +25,11 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Syntax check src/**/*.mjs
+      - name: Syntax check src, scripts & frontend JS
         shell: bash
         run: |
-          find src -name '*.mjs' -print0 | xargs -0 -n1 node --check
+          find src scripts -name '*.mjs' -print0 | xargs -0 -n1 node --check
+          find public mobile-android/app/src/main/assets/www -name '*.js' -print0 | xargs -0 -n1 node --check
 
       - name: Check shared Web/Android scripts
         run: npm run check:shared
