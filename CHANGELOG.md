@@ -2,6 +2,30 @@
 
 All notable changes to **API Key Vault** are documented in this file.
 
+## [0.1.9] - 2026-12-22
+
+### Engineering Governance, Stability & P1/P2 Completion
+- **Frontend ES Modules Refactoring (Zero-Dep, Strictly Acyclic)**:
+  - Split monolithic desktop `public/app.js` (~160 KB) into `public/js/{state,api,probe-ui,lan-ui,vault-ui}.js` + 136-line bootstrapper.
+  - Split monolithic Android `mobile-android/app/src/main/assets/www/app.js` (~166 KB) into `js/{bridge,vault-ui,probe-ui,lan-ui}.js` + 136-line bootstrapper with all 6 Kotlin `window.__*` native callbacks explicitly mounted.
+  - Added zero-dep `scripts/sync-shared.mjs` (`npm run sync:shared` / `npm run check:shared`) and recursive JS/MJS syntax checks in CI & Release workflows.
+- **Security & Performance Hardening**:
+  - Added non-blocking async `crypto.scrypt` (`deriveKeyAsync` / `encryptWithPasswordAsync` / `decryptWithPasswordAsync`) and wired all HTTP vault/LAN auth routes to async methods.
+  - Completed P1 masked entries API: `GET /api/entries?masked=1` returns masked keys only, paired with authenticated `GET /api/entries/:id/secret` (`Cache-Control: no-store`) for on-demand copy/reveal/edit.
+  - Upgraded `src/providers/sse.mjs` with `isPrivateOrReservedIp()` (obfuscated decimal/hex/octal IPv4, CGNAT, ULA, IPv4-mapped IPv6) and `assertSafeOutboundUrlAsync()` DNS-resolution SSRF/DNS-rebinding defense.
+  - Added native OpenSSL `crypto` / WebCrypto `crypto.subtle` fast paths in `public/lan-crypto.js` with transparent pure-JS fallback on plain HTTP LAN.
+- **Bug Fixes & Repo Hygiene**:
+  - Fixed `src/server.mjs` CSP3 `frame-src` (dynamically enumerating exact local IPv4 NIC hosts so WebView2 no longer blocks the LAN Drop iframe).
+  - Fixed Android `MainActivity.kt` QR scan / SAF picker / biometric prompt triggering `onStop()` auto-lock via `AutoLockGuard.kt` (monotonic `elapsedRealtime` 60s single-use exemption + 7 JUnit tests).
+  - Fixed `src/providers/openai.mjs` `queryBalance()` 500k-unit low-balance heuristic via `resolveTokenUsageDivisor()`.
+  - Fixed `src/sandbox-fs.mjs` POSIX/Linux backslash path normalization in `resolveSafeTarget()`.
+  - Unified Android `STORAGE_LAN_URL_KEY` migration, removed `Math.random()` fallback from `genId()`, converged duplicate `VaultBridge.kt` `nativeHttpRequest`, archived `RELEASE_v0.1.*.md` to `docs/releases/`, and compressed icon assets by 91% (`1.94 MB` -> `174.8 KB`).
+
+### Testing
+- Expanded automated test suite to **92 Node.js `node:test` cases** (including `tests/fault-fuzz.test.mjs` with 7 fault-injection suites and 450+ deterministic security fuzz vectors) + **28 Android JUnit tests** (**120 total**).
+
+---
+
 ## [0.1.8] - 2026-12-21
 
 ### Security (P0 + P1 Full Hardening)

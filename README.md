@@ -10,12 +10,12 @@
 
 <p>
   <a href="https://github.com/XiongRuiChen/api-key-vault/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.8-18181b?style=flat-square&logo=github" alt="Release v0.1.8" />
+    <img src="https://img.shields.io/badge/Release-v0.1.9-18181b?style=flat-square&logo=github" alt="Release v0.1.9" />
   </a>
   <img src="https://img.shields.io/badge/Node.js-20%2B%20零依赖-6366f1?style=flat-square&logo=node.js&logoColor=white" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Crypto-scrypt%20%2B%20AES--256--GCM-10b981?style=flat-square" alt="Encryption" />
   <img src="https://img.shields.io/badge/Clients-Windows%20WebView2%20%7C%20Android-0ea5e9?style=flat-square" alt="Clients" />
-  <img src="https://img.shields.io/badge/Tests-101%20Passed%20(80%20Node%20%2B%2021%20Android)-22c55e?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/Tests-120%20Passed%20(92%20Node%20%2B%2028%20Android)-22c55e?style=flat-square" alt="Tests" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
   </a>
@@ -151,7 +151,7 @@ flowchart LR
     SYNC <-->|端到端加密同步| KT
 ```
 
-| 安全维度 | 当前实现（v0.1.8） | 明确边界与说明 |
+| 安全维度 | 当前实现（v0.1.9） | 明确边界与说明 |
 | :--- | :--- | :--- |
 | **静态加密存储** | 原生 `scrypt (N=65536, r=8, p=1)` + `AES-256-GCM` + `AAD v2` + 严格长度校验 | 磁盘零明文；已解锁时内存驻留明文，不防御已被提权入侵本机的恶意程序内存转储 |
 | **局域网同步协议** | RFC 9382 SPAKE2 (P-256) + RFC 7914 `scrypt` MHF + 256-bit `roomKey` + HMAC/Nonce 防重放 + 单 IP/跨 IP 自动轮换 PIN + 可选本地自签 HTTPS（详见 [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)） | 默认关闭、纯内存中转、吊销设备同步轮换 `roomKey`；高敏同步优先推荐带证书指纹固定的 Android 客户端 |
@@ -179,8 +179,8 @@ flowchart LR
 
 | 平台 | 发布包 | 说明 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.8-win-x64.zip` | 绿色便携包，解压后双击 `APIKeyVault.exe` 启动（系统自带 WebView2，需 Node.js 20+） |
-| **Android 8.0+** | `APIKeyVault-v0.1.8-android.apk` | 固定正式签名，支持从 `v0.1.6+` 无缝覆盖安装，内置离线加密库与扫码同步 |
+| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.9-win-x64.zip` | 绿色便携包，解压后双击 `APIKeyVault.exe` 启动（系统自带 WebView2，需 Node.js 20+） |
+| **Android 8.0+** | `APIKeyVault-v0.1.9-android.apk` | 固定正式签名，支持从 `v0.1.6+` 无缝覆盖安装，内置离线加密库与扫码同步 |
 
 > **升级提示**：Windows 便携版升级时保留原有的 `data/` 目录、覆盖其余文件即可；右键系统托盘图标可一键创建桌面快捷方式、打开加密数据目录或切换关闭驻留托盘。
 
@@ -214,8 +214,8 @@ npm test
 
 | 测试套件 | 数量 | 覆盖范围 |
 | :--- | :---: | :--- |
-| **Node.js 零依赖 `node:test`** | **80 项** | `scrypt` / `AES-256-GCM` / `AAD v2` 严格长度校验与旧库自动升级；RFC 7914 `scrypt` 与 RFC 9382 `SPAKE2` 官方测试向量逐比特对齐；LAN Drop v2.1（防 MHF 降级、吊销轮换 `roomKey`、同步隔离、跨 IP 轮换 PIN、自签 X.509 v3 HTTPS）；三协议 SSE 流与 SSRF/302 拦截；文件沙箱锁根与跨文件恢复拦截；主金库 CSP、改密轮换 Token 与原子落盘 |
-| **Android 原生 JUnit（CI 自动执行）** | **21 项** | `VaultCryptoTest`（AAD v2 / 长度校验 / 与桌面互通）、`NetworkPolicyTest`（OkHttp URL 策略与私网边界）、`Spake2VectorTest`（RFC 7914 向量与 `LanCertPinning` 证书指纹固定） |
+| **Node.js 零依赖 `node:test`** | **92 项** | 同步/异步 `scrypt` 与 `AES-256-GCM` / `AAD v2` 严格校验；RFC 7914 `scrypt` 与 RFC 9382 `SPAKE2` 官方测试向量逐比特对齐；LAN Drop v2.1 与原生加速三路径互通；DNS 重绑定/混淆 IP SSRF 拦截；列表脱敏与按需取明文；**7 大类故障注入与 450+ 组确定性安全模糊测试** |
+| **Android 原生 JUnit（CI 自动执行）** | **28 项** | `VaultCryptoTest`、`NetworkPolicyTest`、`Spake2VectorTest` 与新增 `AutoLockGuardTest`（7 项扫码/SAF 限时豁免与超时兜底锁库单测） |
 
 ---
 
