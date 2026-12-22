@@ -8,6 +8,39 @@ const THEME_META = {
 };
 
 /**
+ * 将明文 API Key 脱敏为掩码字符串，避免在列表响应中全量下发明文
+ * @param {unknown} rawKey
+ * @returns {string}
+ */
+function maskSecretKey(rawKey) {
+  const s = String(rawKey || '');
+  if (!s) return '';
+  if (s.length <= 10) return '••••••••';
+  return `${s.slice(0, 4)}••••••••${s.slice(-4)}`;
+}
+
+/**
+ * 生成单条记录的脱敏视图（替换 apiKey 与每个 keys[i].key 并标记 secretMasked）
+ * @param {object} entry
+ * @returns {object}
+ */
+function maskEntrySecrets(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const masked = {
+    ...entry,
+    apiKey: maskSecretKey(entry.apiKey),
+    secretMasked: true,
+  };
+  if (Array.isArray(entry.keys)) {
+    masked.keys = entry.keys.map((k) => ({
+      ...k,
+      key: maskSecretKey(k?.key),
+    }));
+  }
+  return masked;
+}
+
+/**
  * 构造动态 Web App Manifest（供桌面端 --app 模式标题栏读取主题色）
  * @param {string} theme
  */
@@ -50,14 +83,14 @@ export async function handlePublicVaultRoutes(ctx) {
 
   if (pathname === '/api/setup' && method === 'POST') {
     const body = await readJsonBody(req);
-    const token = vault.setup(body.password);
+    const token = await vault.setupAsync(body.password);
     sendJson(res, 200, { ok: true, token });
     return true;
   }
 
   if (pathname === '/api/unlock' && method === 'POST') {
     const body = await readJsonBody(req);
-    const token = vault.unlock(body.password);
+    const token = await vault.unlockAsync(body.password);
     sendJson(res, 200, { ok: true, token });
     return true;
   }
@@ -74,7 +107,7 @@ export async function handlePublicVaultRoutes(ctx) {
   if (pathname === '/api/password' && method === 'POST') {
     if (!requireAuth(req, res)) return true;
     const body = await readJsonBody(req);
-    const newToken = vault.changePassword(body.currentPassword, body.newPassword);
+    const newToken = await vault.changePasswordAsync(body.currentPassword, body.newPassword);
     sendJson(res, 200, { ok: true, token: newToken || vault.sessionToken });
     return true;
   }
@@ -132,9 +165,18 @@ export async function handleProtectedVaultRoutes(ctx) {
     }
   }
 
-  // 条目 CRUD 与同站合并
+  // 条目 CRUD 与同站合并（支持 ?masked=1 列表脱敏，避免全量下发明文 Key）
   if (pathname === '/api/entries' && method === 'GET') {
-    sendJson(res, 200, { ok: true, entries: vault.listEntries(), groups: vault.listGroups() });
+    const maskedParam = urlObj.searchParams.get('masked');
+    const isMasked = maskedParam === '1' || maskedParam === 'true';
+    const rawEntries = vault.listEntries();
+    const entries = isMasked ? rawEntries.map(maskEntrySecrets) : rawEntries;
+    sendJson(res, 200, {
+      ok: true,
+      entries,
+      groups: vault.listGroups(),
+      ...(isMasked ? { masked: true } : {}),
+    });
     return true;
   }
 
@@ -171,6 +213,37 @@ export async function handleProtectedVaultRoutes(ctx) {
     }
   }
 
+  // 按需单条拉取明文 API Key（需已通过 requireAuth，响应强制 no-store）
+  const entrySecretMatch = pathname.match(/^\/api\/entries\/([^/]+)\/secret$/);
+  if (entrySecretMatch && method === 'GET') {
+    const id = decodeURIComponent(entrySecretMatch[1]);
+    const entry = vault.getEntry(id);
+    if (!entry) {
+      sendJson(res, 404, { ok: false, error: '未找到对应记录' });
+      return true;
+    }
+    const keys = Array.isArray(entry.keys)
+      ? entry.keys.map((k) => ({
+          id: k.id,
+          label: k.label,
+          key: k.key,
+          note: k.note || '',
+        }))
+      : (entry.apiKey ? [{ id: 'default', label: '默认', key: entry.apiKey, note: '' }] : []);
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        id: entry.id,
+        apiKey: entry.apiKey,
+        keys,
+      },
+      { 'Cache-Control': 'no-store' },
+    );
+    return true;
+  }
+
   const addKeyMatch = pathname.match(/^\/api\/entries\/([^/]+)\/keys$/);
   if (addKeyMatch && method === 'POST') {
     const id = decodeURIComponent(addKeyMatch[1]);
@@ -199,7 +272,7 @@ export async function handleProtectedVaultRoutes(ctx) {
   if (pathname === '/api/backup/export' && method === 'POST') {
     const body = await readJsonBody(req);
     const mode = body.mode === 'plain' ? 'plain' : 'encrypted';
-    const data = vault.exportBackup(mode, body.password);
+    const data = await vault.exportBackupAsync(mode, body.password);
     sendJson(res, 200, { ok: true, mode, data });
     return true;
   }
@@ -210,7 +283,7 @@ export async function handleProtectedVaultRoutes(ctx) {
       sendJson(res, 400, { ok: false, error: '导入备份必须验证当前主密码' });
       return true;
     }
-    vault.verifyMasterPassword(String(body.password));
+    await vault.verifyMasterPasswordAsync(String(body.password));
     const summary = vault.importBackup(body.data, {
       mode: body.mode,
       backupPassword: body.backupPassword,

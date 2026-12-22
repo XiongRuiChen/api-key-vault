@@ -4,6 +4,9 @@ $desktopDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $desktopDir
 $icoPath = Join-Path $desktopDir "app.ico"
 $customIconPath = Join-Path $desktopDir "app-icon.png"
+if (-not (Test-Path $customIconPath)) {
+    $customIconPath = Join-Path $rootDir "public\app-icon.png"
+}
 $faviconIcoPath = Join-Path $rootDir "public\favicon.ico"
 $csPath = Join-Path $desktopDir "Launcher.cs"
 $outExe = Join-Path $rootDir "APIKeyVault.exe"
@@ -111,13 +114,13 @@ function New-MasterBitmap {
 function Write-MultiSizeIco {
     param(
         [System.Drawing.Bitmap]$MasterBmp,
-        [string]$OutputIcoPath
+        [string]$OutputIcoPath,
+        [int[]]$Sizes = @(16, 32, 48, 128)
     )
 
-    $sizes = @(16, 24, 32, 48, 64, 128, 256)
     $frames = New-Object System.Collections.Generic.List[byte[]]
 
-    foreach ($s in $sizes) {
+    foreach ($s in $Sizes) {
         $resized = New-Object System.Drawing.Bitmap($s, $s, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $g = [System.Drawing.Graphics]::FromImage($resized)
         $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -139,11 +142,11 @@ function Write-MultiSizeIco {
     # ICONDIR (6 bytes)
     $bw.Write([UInt16]0)
     $bw.Write([UInt16]1)
-    $bw.Write([UInt16]$sizes.Count)
+    $bw.Write([UInt16]$Sizes.Count)
 
-    $offset = 6 + ($sizes.Count * 16)
-    for ($i = 0; $i -lt $sizes.Count; $i++) {
-        $dim = if ($sizes[$i] -ge 256) { [byte]0 } else { [byte]$sizes[$i] }
+    $offset = 6 + ($Sizes.Count * 16)
+    for ($i = 0; $i -lt $Sizes.Count; $i++) {
+        $dim = if ($Sizes[$i] -ge 256) { [byte]0 } else { [byte]$Sizes[$i] }
         $bytes = $frames[$i]
         $bw.Write($dim)
         $bw.Write($dim)
@@ -167,9 +170,9 @@ function Write-MultiSizeIco {
 
 Write-Host "正在生成多尺寸应用图标..."
 $master = New-MasterBitmap
-Write-MultiSizeIco -MasterBmp $master -OutputIcoPath $icoPath
+Write-MultiSizeIco -MasterBmp $master -OutputIcoPath $icoPath -Sizes @(16, 32, 48, 128)
+Write-MultiSizeIco -MasterBmp $master -OutputIcoPath $faviconIcoPath -Sizes @(16, 32, 48)
 $master.Dispose()
-Copy-Item -Path $icoPath -Destination $faviconIcoPath -Force
 
 $libDir = Join-Path $desktopDir "lib"
 $wvCore = Join-Path $libDir "Microsoft.Web.WebView2.Core.dll"

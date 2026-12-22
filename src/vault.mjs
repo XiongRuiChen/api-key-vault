@@ -4,8 +4,10 @@ import path from 'node:path';
 import {
   DEFAULT_SCRYPT_PARAMS,
   decryptWithPassword,
+  decryptWithPasswordAsync,
   encryptWithKey,
   encryptWithPassword,
+  encryptWithPasswordAsync,
   generateId,
   generateToken,
 } from './crypto.mjs';
@@ -158,51 +160,16 @@ export class VaultManager {
     }
   }
 
-  /**
-   * 首次初始化保险库
-   * @param {string} password
-   */
-  setup(password) {
-    if (this.isInitialized()) throw new Error('保险库已存在，请直接解锁');
-    assertValidNewPassword(password, '主密码');
-
-    const initialData = {
+  #createInitialData() {
+    return {
       schemaVersion: 1,
       entries: [],
       groups: [...DEFAULT_GROUPS],
       createdAt: new Date().toISOString(),
     };
-
-    const { envelope, key, salt, kdfParams } = encryptWithPassword(initialData, password);
-    this.#writeEnvelope(envelope);
-
-    this.key = key;
-    this.salt = salt;
-    this.kdfParams = kdfParams;
-    this.data = initialData;
-    this.sessionToken = generateToken();
-    this.touch();
-    return this.sessionToken;
   }
 
-  /**
-   * 使用主密码解锁保险库（连续失败 3 次后指数退避，最长 5 分钟）
-   * @param {string} password
-   */
-  unlock(password) {
-    if (!this.isInitialized()) throw new Error('保险库尚未初始化');
-    this.#assertNotLockedOut();
-
-    const envelope = readEnvelopeFile(this.vaultPath);
-    let result;
-    try {
-      result = decryptWithPassword(envelope, String(password || ''));
-    } catch (err) {
-      this.#recordFailedPasswordAttempt();
-      throw httpError(err.message, 401);
-    }
-    const { data, key, salt, kdfParams } = result;
-
+  #normalizeUnlockedData(data, key) {
     if (!data || !Array.isArray(data.entries)) {
       key.fill(0);
       throw new Error('保险库数据结构异常');
@@ -222,6 +189,87 @@ export class VaultManager {
     data.entries = data.entries.map((item) =>
       Array.isArray(item?.keys) ? item : normalizeEntry({}, item, false),
     );
+  }
+
+  #commitUnlockedSession(data, activeKey, activeSalt, activeKdfParams) {
+    if (this.key && this.key !== activeKey) this.key.fill(0);
+    this.failedAttempts = 0;
+    this.lockoutUntil = 0;
+    this.key = activeKey;
+    this.salt = activeSalt;
+    this.kdfParams = activeKdfParams;
+    this.data = data;
+    this.sessionToken = generateToken();
+    this.touch();
+    return this.sessionToken;
+  }
+
+  /**
+   * 首次初始化保险库（同步版）
+   * @param {string} password
+   */
+  setup(password) {
+    if (this.isInitialized()) throw new Error('保险库已存在，请直接解锁');
+    assertValidNewPassword(password, '主密码');
+
+    const initialData = this.#createInitialData();
+    const { envelope, key, salt, kdfParams } = encryptWithPassword(initialData, password);
+    this.#writeEnvelope(envelope);
+
+    this.key = key;
+    this.salt = salt;
+    this.kdfParams = kdfParams;
+    this.data = initialData;
+    this.sessionToken = generateToken();
+    this.touch();
+    return this.sessionToken;
+  }
+
+  /**
+   * 首次初始化保险库（异步非阻塞 scrypt）
+   * @param {string} password
+   * @returns {Promise<string>}
+   */
+  async setupAsync(password) {
+    if (this.isInitialized()) throw new Error('保险库已存在，请直接解锁');
+    assertValidNewPassword(password, '主密码');
+
+    const initialData = this.#createInitialData();
+    const { envelope, key, salt, kdfParams } = await encryptWithPasswordAsync(initialData, password);
+    try {
+      this.#writeEnvelope(envelope);
+    } catch (err) {
+      key.fill(0);
+      throw err;
+    }
+
+    this.key = key;
+    this.salt = salt;
+    this.kdfParams = kdfParams;
+    this.data = initialData;
+    this.sessionToken = generateToken();
+    this.touch();
+    return this.sessionToken;
+  }
+
+  /**
+   * 使用主密码解锁保险库（同步版，连续失败 3 次后指数退避，最长 5 分钟）
+   * @param {string} password
+   */
+  unlock(password) {
+    if (!this.isInitialized()) throw new Error('保险库尚未初始化');
+    this.#assertNotLockedOut();
+
+    const envelope = readEnvelopeFile(this.vaultPath);
+    let result;
+    try {
+      result = decryptWithPassword(envelope, String(password || ''));
+    } catch (err) {
+      this.#recordFailedPasswordAttempt();
+      throw httpError(err.message, 401);
+    }
+    const { data, key, salt, kdfParams } = result;
+    this.#normalizeUnlockedData(data, key);
 
     let activeKey = key;
     let activeSalt = salt;
@@ -242,16 +290,49 @@ export class VaultManager {
       }
     }
 
-    if (this.key && this.key !== activeKey) this.key.fill(0);
-    this.failedAttempts = 0;
-    this.lockoutUntil = 0;
-    this.key = activeKey;
-    this.salt = activeSalt;
-    this.kdfParams = activeKdfParams;
-    this.data = data;
-    this.sessionToken = generateToken();
-    this.touch();
-    return this.sessionToken;
+    return this.#commitUnlockedSession(data, activeKey, activeSalt, activeKdfParams);
+  }
+
+  /**
+   * 使用主密码异步解锁保险库（非阻塞 scrypt，连续失败 3 次后指数退避，最长 5 分钟）
+   * @param {string} password
+   * @returns {Promise<string>}
+   */
+  async unlockAsync(password) {
+    if (!this.isInitialized()) throw new Error('保险库尚未初始化');
+    this.#assertNotLockedOut();
+
+    const envelope = readEnvelopeFile(this.vaultPath);
+    let result;
+    try {
+      result = await decryptWithPasswordAsync(envelope, String(password || ''));
+    } catch (err) {
+      this.#recordFailedPasswordAttempt();
+      throw httpError(err.message, 401);
+    }
+    const { data, key, salt, kdfParams } = result;
+    this.#normalizeUnlockedData(data, key);
+
+    let activeKey = key;
+    let activeSalt = salt;
+    let activeKdfParams = kdfParams;
+
+    // 检测到旧版较低成本的 scrypt 参数时，解锁成功后自动无感升级并原子回写（写入失败时降级保留原密钥继续解锁）
+    if (kdfParams.N < DEFAULT_SCRYPT_PARAMS.N) {
+      const upgraded = await encryptWithPasswordAsync(data, String(password || ''), DEFAULT_SCRYPT_PARAMS);
+      try {
+        this.#writeEnvelope(upgraded.envelope);
+        key.fill(0);
+        activeKey = upgraded.key;
+        activeSalt = upgraded.salt;
+        activeKdfParams = upgraded.kdfParams;
+      } catch (err) {
+        upgraded.key.fill(0);
+        console.warn(`[Vault] KDF 自动升级写入失败，将继续使用原密钥完成解锁：${err?.message || err}`);
+      }
+    }
+
+    return this.#commitUnlockedSession(data, activeKey, activeSalt, activeKdfParams);
   }
 
   /** 上锁并清除内存中的密钥和明文数据 */
@@ -266,7 +347,7 @@ export class VaultManager {
   }
 
   /**
-   * 在已解锁状态下二次校验当前主密码（用于改密、导出明文备份、同步写入与回滚，共享指数退避限速）
+   * 在已解锁状态下二次校验当前主密码（同步版，共享指数退避限速）
    * @param {string} password
    */
   verifyMasterPassword(password) {
@@ -286,7 +367,29 @@ export class VaultManager {
     }
   }
 
-  /** 修改主密码并重新加密存储，同时立即轮换会话 Token */
+  /**
+   * 在已解锁状态下异步二次校验当前主密码（非阻塞 scrypt，共享指数退避限速）
+   * @param {string} password
+   * @returns {Promise<void>}
+   */
+  async verifyMasterPasswordAsync(password) {
+    this.#assertUnlocked(401);
+    this.#assertNotLockedOut();
+    if (!password) throw httpError('请输入当前主密码', 400);
+
+    const currentEnvelope = readEnvelopeFile(this.vaultPath);
+    try {
+      const { key } = await decryptWithPasswordAsync(currentEnvelope, String(password));
+      key.fill(0);
+      this.failedAttempts = 0;
+      this.lockoutUntil = 0;
+    } catch {
+      this.#recordFailedPasswordAttempt();
+      throw httpError('当前主密码错误', 403);
+    }
+  }
+
+  /** 修改主密码并重新加密存储，同时立即轮换会话 Token（同步版） */
   changePassword(currentPassword, newPassword) {
     this.#assertUnlocked(401);
     assertValidNewPassword(newPassword, '新密码');
@@ -294,6 +397,29 @@ export class VaultManager {
 
     const { envelope, key, salt, kdfParams } = encryptWithPassword(this.data, newPassword);
     this.#writeEnvelope(envelope);
+
+    if (this.key) this.key.fill(0);
+    this.key = key;
+    this.salt = salt;
+    this.kdfParams = kdfParams;
+    this.sessionToken = generateToken();
+    this.touch();
+    return this.sessionToken;
+  }
+
+  /** 异步修改主密码并重新加密存储，同时立即轮换会话 Token（非阻塞 scrypt） */
+  async changePasswordAsync(currentPassword, newPassword) {
+    this.#assertUnlocked(401);
+    assertValidNewPassword(newPassword, '新密码');
+    await this.verifyMasterPasswordAsync(typeof currentPassword === 'string' ? currentPassword : '');
+
+    const { envelope, key, salt, kdfParams } = await encryptWithPasswordAsync(this.data, newPassword);
+    try {
+      this.#writeEnvelope(envelope);
+    } catch (err) {
+      key.fill(0);
+      throw err;
+    }
 
     if (this.key) this.key.fill(0);
     this.key = key;
@@ -545,12 +671,23 @@ export class VaultManager {
     });
   }
 
-  /** 导出备份（encrypted 返回当前磁盘密文；plain 必须校验当前主密码后才返回明文 JSON） */
+  /** 导出备份（encrypted 返回当前磁盘密文；plain 必须校验当前主密码后才返回明文 JSON，同步版） */
   exportBackup(mode = 'encrypted', password = '') {
     this.#assertUnlocked(401);
     if (mode === 'plain') {
       if (!password) throw httpError('导出明文备份必须验证当前主密码', 400);
       this.verifyMasterPassword(password);
+      return buildPlainBackupPayload({ groups: this.listGroups(), entries: this.listEntries() });
+    }
+    return readEnvelopeFile(this.vaultPath);
+  }
+
+  /** 异步导出备份（plain 模式使用非阻塞 scrypt 校验主密码） */
+  async exportBackupAsync(mode = 'encrypted', password = '') {
+    this.#assertUnlocked(401);
+    if (mode === 'plain') {
+      if (!password) throw httpError('导出明文备份必须验证当前主密码', 400);
+      await this.verifyMasterPasswordAsync(password);
       return buildPlainBackupPayload({ groups: this.listGroups(), entries: this.listEntries() });
     }
     return readEnvelopeFile(this.vaultPath);

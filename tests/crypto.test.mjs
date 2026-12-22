@@ -4,8 +4,11 @@ import crypto from 'node:crypto';
 import {
   DEFAULT_SCRYPT_PARAMS,
   decryptWithPassword,
+  decryptWithPasswordAsync,
   deriveKey,
+  deriveKeyAsync,
   encryptWithPassword,
+  encryptWithPasswordAsync,
   resolveScryptParams,
 } from '../src/crypto.mjs';
 
@@ -194,5 +197,79 @@ test('decryptWithPassword 严格拒绝截断 AuthTag（4/8/12 字节）、错误
   assert.throws(
     () => decryptWithPassword({ ...envelope, kdf: 'pbkdf2' }, 'StrictPass#2026!'),
     /无效的加密数据格式/,
+  );
+});
+
+test('deriveKeyAsync / encryptWithPasswordAsync / decryptWithPasswordAsync 与同步版逐字节互通', async () => {
+  const password = 'AsyncInteropPass#2026!';
+  const salt = crypto.randomBytes(16);
+
+  // 1. 派生密钥逐字节一致
+  const syncKey = deriveKey(password, salt, DEFAULT_SCRYPT_PARAMS);
+  const asyncKey = await deriveKeyAsync(password, salt, DEFAULT_SCRYPT_PARAMS);
+  assert.equal(Buffer.compare(syncKey, asyncKey), 0);
+  syncKey.fill(0);
+  asyncKey.fill(0);
+
+  // 2. 异步加密 -> 同步解密 & 异步解密
+  const payload = {
+    entries: [
+      { id: 'async-1', name: 'Async Relay', apiKey: 'sk-async-secret-9999' },
+    ],
+    groups: ['主力'],
+  };
+  const encAsync = await encryptWithPasswordAsync(payload, password);
+  assert.equal(encAsync.envelope.aadVersion, 2);
+  assert.deepEqual(encAsync.envelope.kdfParams, DEFAULT_SCRYPT_PARAMS);
+  encAsync.key.fill(0);
+
+  const decSync = decryptWithPassword(encAsync.envelope, password);
+  assert.deepEqual(decSync.data, payload);
+  decSync.key.fill(0);
+
+  const decAsync = await decryptWithPasswordAsync(encAsync.envelope, password);
+  assert.deepEqual(decAsync.data, payload);
+  decAsync.key.fill(0);
+
+  // 3. 同步加密 -> 异步解密
+  const encSync = encryptWithPassword(payload, password);
+  encSync.key.fill(0);
+  const decFromSync = await decryptWithPasswordAsync(encSync.envelope, password);
+  assert.deepEqual(decFromSync.data, payload);
+  decFromSync.key.fill(0);
+});
+
+test('异步版严格校验错误密码、AAD 篡改、截断 Tag 及非法 KDF 参数', async () => {
+  const password = 'AsyncStrictPass#2026!';
+  const { envelope, key } = await encryptWithPasswordAsync({ secret: 'strict-async' }, password);
+  key.fill(0);
+
+  // 错误密码
+  await assert.rejects(
+    () => decryptWithPasswordAsync(envelope, 'WrongAsyncPass#2026!'),
+    /主密码错误或数据已损坏/,
+  );
+
+  // 篡改 AAD 绑定的 kdfParams
+  await assert.rejects(
+    () => decryptWithPasswordAsync({ ...envelope, kdfParams: { N: 16384, r: 8, p: 1 } }, password),
+    /主密码错误或数据已损坏/,
+  );
+
+  // 截断 AuthTag
+  const badTag = Buffer.from(envelope.authTag, 'base64').subarray(0, 8).toString('base64');
+  await assert.rejects(
+    () => decryptWithPasswordAsync({ ...envelope, authTag: badTag }, password),
+    /无效的加密数据格式/,
+  );
+
+  // 非法 KDF 参数
+  await assert.rejects(
+    () => deriveKeyAsync(password, crypto.randomBytes(16), { N: 1048576, r: 16, p: 1 }),
+    /无效的 scrypt KDF 参数/,
+  );
+  await assert.rejects(
+    () => decryptWithPasswordAsync({ ...envelope, kdfParams: { N: 262144, r: 8, p: 1 } }, password),
+    /无效的 scrypt KDF 参数/,
   );
 });

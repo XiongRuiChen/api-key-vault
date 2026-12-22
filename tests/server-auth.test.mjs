@@ -785,3 +785,119 @@ test('LAN 同步 push 强制主密码校验，且 sync/apply 优先使用服务�
     assert.equal(publishedPayload?.payload?.entries?.length, 1);
   });
 });
+
+test('GET /api/entries?masked=1 不泄露任何明文 Key，GET /api/entries/:id/secret 鉴权后精确返回单条明文', async () => {
+  await withIsolatedServer({}, async ({ port }) => {
+    const masterPass = 'MaskedListAuth#2026';
+    const setupRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/setup',
+      body: { password: masterPass },
+    });
+    assert.equal(setupRes.status, 200);
+    const token = setupRes.json.token;
+    const authHeaders = { 'x-vault-token': token };
+
+    const plainKeyA1 = 'sk-alpha-super-secret-value-1111';
+    const plainKeyA2 = 'sk-alpha-backup-secret-value-2222';
+    const plainKeyB1 = 'sk-beta-only-secret-value-3333';
+
+    const createA = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/entries',
+      headers: authHeaders,
+      body: {
+        name: 'Alpha Relay',
+        baseUrl: 'https://alpha.example/v1',
+        apiKey: plainKeyA1,
+        keys: [
+          { label: '主力', key: plainKeyA1 },
+          { label: '备用', key: plainKeyA2 },
+        ],
+        group: '主力',
+      },
+    });
+    assert.equal(createA.status, 201);
+    const idA = createA.json.entry.id;
+
+    const createB = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/entries',
+      headers: authHeaders,
+      body: {
+        name: 'Beta Relay',
+        baseUrl: 'https://beta.example/v1',
+        apiKey: plainKeyB1,
+        group: '备用',
+      },
+    });
+    assert.equal(createB.status, 201);
+    const idB = createB.json.entry.id;
+
+    // 1. GET /api/entries?masked=1 不得在响应体中泄露任何明文 Key
+    const maskedRes = await httpRequest(port, {
+      method: 'GET',
+      path: '/api/entries?masked=1',
+      headers: authHeaders,
+    });
+    assert.equal(maskedRes.status, 200);
+    assert.equal(maskedRes.json?.ok, true);
+    assert.equal(maskedRes.json?.masked, true);
+    assert.equal(maskedRes.json?.entries?.length, 2);
+    assert.ok(!maskedRes.text.includes(plainKeyA1), '脱敏列表响应泄露了 plainKeyA1');
+    assert.ok(!maskedRes.text.includes(plainKeyA2), '脱敏列表响应泄露了 plainKeyA2');
+    assert.ok(!maskedRes.text.includes(plainKeyB1), '脱敏列表响应泄露了 plainKeyB1');
+
+    for (const item of maskedRes.json.entries) {
+      assert.equal(item.secretMasked, true);
+      assert.ok(String(item.apiKey).includes('••••'));
+      assert.ok(Array.isArray(item.keys) && item.keys.length >= 1);
+      for (const k of item.keys) {
+        assert.ok(String(k.key).includes('••••'));
+      }
+    }
+
+    // 2. 不带 masked=1 时保持向后兼容，返回完整明文
+    const compatRes = await httpRequest(port, {
+      method: 'GET',
+      path: '/api/entries',
+      headers: authHeaders,
+    });
+    assert.equal(compatRes.status, 200);
+    assert.ok(compatRes.text.includes(plainKeyA1));
+    assert.ok(compatRes.text.includes(plainKeyB1));
+
+    // 3. 未认证访问 GET /api/entries/:id/secret 必须返回 401
+    const unauthSecret = await httpRequest(port, {
+      method: 'GET',
+      path: `/api/entries/${encodeURIComponent(idA)}/secret`,
+    });
+    assert.equal(unauthSecret.status, 401);
+    assert.equal(unauthSecret.json?.ok, false);
+
+    // 4. 鉴权后访问 GET /api/entries/:id/secret 精确返回该条目的明文 Key 且不泄露其他条目，带 Cache-Control: no-store
+    const secretResA = await httpRequest(port, {
+      method: 'GET',
+      path: `/api/entries/${encodeURIComponent(idA)}/secret`,
+      headers: authHeaders,
+    });
+    assert.equal(secretResA.status, 200);
+    assert.equal(secretResA.headers['cache-control'], 'no-store');
+    assert.equal(secretResA.json?.ok, true);
+    assert.equal(secretResA.json?.id, idA);
+    assert.equal(secretResA.json?.apiKey, plainKeyA1);
+    assert.equal(secretResA.json?.keys?.length, 2);
+    assert.equal(secretResA.json.keys[0].key, plainKeyA1);
+    assert.equal(secretResA.json.keys[1].key, plainKeyA2);
+    assert.ok(!secretResA.text.includes(plainKeyB1), '单条明文接口不得泄露其他条目 Key');
+
+    // 5. 不存在的条目返回 404
+    const notFoundSecret = await httpRequest(port, {
+      method: 'GET',
+      path: '/api/entries/non-existent-id/secret',
+      headers: authHeaders,
+    });
+    assert.equal(notFoundSecret.status, 404);
+    assert.equal(notFoundSecret.json?.ok, false);
+  });
+});

@@ -31,6 +31,7 @@
     expandedInitialized: false,
     inlineAddSiteIds: new Set(),
     revealedIds: new Set(),
+    revealedSecrets: new Map(),
     activeKeyByEntryId: new Map(),
     busyIds: new Set(),
     busyKeyIds: new Set(),
@@ -231,8 +232,60 @@
 
   function maskKey(key) {
     const s = String(key || '');
+    if (!s) return '';
     if (s.length <= 10) return '••••••••';
-    return `${s.slice(0, 6)}••••••••${s.slice(-4)}`;
+    return `${s.slice(0, 4)}••••••••${s.slice(-4)}`;
+  }
+
+  function toMaskedEntry(entry) {
+    if (!entry || typeof entry !== 'object') return entry;
+    if (entry.secretMasked) return entry;
+    return {
+      ...entry,
+      apiKey: maskKey(entry.apiKey),
+      keys: Array.isArray(entry.keys)
+        ? entry.keys.map((k) => ({ ...k, key: maskKey(k?.key) }))
+        : entry.keys,
+      secretMasked: true,
+    };
+  }
+
+  function toMaskedEntries(list) {
+    return Array.isArray(list) ? list.map(toMaskedEntry) : [];
+  }
+
+  function clearEntryRevealSecrets(entryId) {
+    const prefix = `${entryId}:`;
+    for (const rk of Array.from(state.revealedIds)) {
+      if (rk.startsWith(prefix)) {
+        state.revealedIds.delete(rk);
+        state.revealedSecrets.delete(rk);
+        clearRevealTimer(rk);
+      }
+    }
+    for (const rk of Array.from(state.revealedSecrets.keys())) {
+      if (rk.startsWith(prefix)) {
+        state.revealedSecrets.delete(rk);
+      }
+    }
+  }
+
+  async function fetchEntrySecret(id) {
+    const res = await api(`/api/entries/${encodeURIComponent(id)}/secret`);
+    return {
+      id: res.id || id,
+      apiKey: res.apiKey || '',
+      keys: Array.isArray(res.keys) ? res.keys : [],
+    };
+  }
+
+  function resolvePlainKeyFromSecret(secret, keyId = '') {
+    const keys = Array.isArray(secret?.keys) ? secret.keys : [];
+    if (keyId && keyId !== 'default') {
+      const matched = keys.find((k) => k.id === keyId);
+      if (matched && matched.key) return matched.key;
+    }
+    return keys[0]?.key || secret?.apiKey || '';
   }
 
   function hueOf(text) {
@@ -578,6 +631,7 @@
     state.inlineAddSiteIds.clear();
     clearAllRevealTimers();
     state.revealedIds.clear();
+    state.revealedSecrets.clear();
     state.activeKeyByEntryId.clear();
     state.busyIds.clear();
     state.busyKeyIds.clear();
@@ -651,8 +705,8 @@
   }
 
   async function loadEntries() {
-    const res = await api('/api/entries');
-    state.entries = res.entries || [];
+    const res = await api('/api/entries?masked=1');
+    state.entries = toMaskedEntries(res.entries || []);
     state.groups = Array.isArray(res.groups) ? res.groups : [];
     if (!state.expandedInitialized) {
       state.expandedSiteIds.clear();
@@ -1061,11 +1115,13 @@
     let keysHtml = '';
     if (keys.length <= 1) {
       const k = keys[0];
-      const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
+      const revealKey = `${entry.id}:${k.id}`;
+      const revealed = state.revealedIds.has(revealKey) && state.revealedSecrets.has(revealKey);
+      const displayKey = revealed ? state.revealedSecrets.get(revealKey) : (entry.secretMasked ? k.key : maskKey(k.key));
       keysHtml = `
         <div class="kv-row">
           <span class="kv-label">KEY</span>
-          <span class="kv-val">${esc(revealed ? k.key : maskKey(k.key))}</span>
+          <span class="kv-val">${esc(displayKey)}</span>
           <button type="button" class="icon-btn" data-action="toggle-key" data-id="${id}" data-key-id="${esc(k.id)}" title="${revealed ? '隐藏' : '显示明文'}">${ic(revealed ? 'eye-off' : 'eye')}</button>
           <button type="button" class="icon-btn" data-action="copy-key" data-id="${id}" data-key-id="${esc(k.id)}" title="复制 API Key">${ic('copy')}</button>
         </div>`;
@@ -1073,12 +1129,14 @@
       keysHtml = keys
         .map((k) => {
           const isActive = k.id === activeKey.id;
-          const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
+          const revealKey = `${entry.id}:${k.id}`;
+          const revealed = state.revealedIds.has(revealKey) && state.revealedSecrets.has(revealKey);
+          const displayKey = revealed ? state.revealedSecrets.get(revealKey) : (entry.secretMasked ? k.key : maskKey(k.key));
           const balBadge = balanceBadge(k.lastBalance);
           return `
             <div class="kv-row kv-key-row ${isActive ? 'is-active' : ''}">
               <button type="button" class="key-select-badge ${isActive ? 'active' : ''}" data-action="select-key" data-id="${id}" data-key-id="${esc(k.id)}" title="点击选中此 Key 进行测速/探针/查余额">${esc(k.label || 'Key')}</button>
-              <span class="kv-val">${esc(revealed ? k.key : maskKey(k.key))}</span>
+              <span class="kv-val">${esc(displayKey)}</span>
               ${balBadge}
               <button type="button" class="icon-btn" data-action="toggle-key" data-id="${id}" data-key-id="${esc(k.id)}" title="${revealed ? '隐藏' : '显示明文'}">${ic(revealed ? 'eye-off' : 'eye')}</button>
               <button type="button" class="icon-btn" data-action="copy-key" data-id="${id}" data-key-id="${esc(k.id)}" title="复制此 Key">${ic('copy')}</button>
@@ -1163,14 +1221,16 @@
     if (isExpanded) {
       const keysListHtml = keys
         .map((k) => {
-          const revealed = state.revealedIds.has(`${entry.id}:${k.id}`);
+          const revealKey = `${entry.id}:${k.id}`;
+          const revealed = state.revealedIds.has(revealKey) && state.revealedSecrets.has(revealKey);
+          const displayKey = revealed ? state.revealedSecrets.get(revealKey) : (entry.secretMasked ? k.key : maskKey(k.key));
           const keyBusy = state.busyKeyIds.has(`${entry.id}:${k.id}`);
           const balBadge = balanceBadge(k.lastBalance);
           return `
             <div class="site-key-row">
               <span class="site-key-label" title="${esc(k.note || k.label)}">${esc(k.label || 'Key')}</span>
               <div class="site-key-secret">
-                <span class="site-key-val">${esc(revealed ? k.key : maskKey(k.key))}</span>
+                <span class="site-key-val">${esc(displayKey)}</span>
                 <button type="button" class="icon-btn" data-action="toggle-key" data-id="${id}" data-key-id="${esc(k.id)}" title="${revealed ? '隐藏' : '显示明文'}">${ic(revealed ? 'eye-off' : 'eye')}</button>
                 <button type="button" class="icon-btn" data-action="copy-key" data-id="${id}" data-key-id="${esc(k.id)}" title="复制此 Key">${ic('copy')}</button>
               </div>
@@ -1363,6 +1423,14 @@
   function closeModal(id) {
     closeAllSelects();
     $(id).classList.add('hidden');
+    if (id === 'env-modal') {
+      if ($('env-dotenv')) $('env-dotenv').value = '';
+      if ($('env-ps')) $('env-ps').value = '';
+      if ($('env-bash')) $('env-bash').value = '';
+    }
+    if (id === 'entry-modal') {
+      if ($('entry-keys-list')) $('entry-keys-list').innerHTML = '';
+    }
     if (id === 'lan-drop-modal') {
       stopLanDropPolling();
     }
@@ -1601,7 +1669,23 @@
     }
   }
 
-  function openEntryModal(entry = null, isClone = false) {
+  async function openEntryModal(entry = null, isClone = false) {
+    let editorKeys = [{ label: '主力', key: '' }];
+    if (entry && !isClone) {
+      try {
+        const secret = await fetchEntrySecret(entry.id);
+        const secretById = new Map((secret.keys || []).map((k) => [k.id, k.key]));
+        const maskedKeys = getEntryKeys(entry);
+        editorKeys = maskedKeys.map((k, idx) => ({
+          ...k,
+          key: secretById.get(k.id) || secret.keys?.[idx]?.key || (idx === 0 ? secret.apiKey : '') || '',
+        }));
+      } catch (err) {
+        showToast(err.message || '拉取站点明文 Key 失败', 'err');
+        return;
+      }
+    }
+
     $('entry-id').value = entry && !isClone ? entry.id : '';
     $('entry-modal-title').textContent = entry ? (isClone ? '克隆中转站（填写新 Key）' : '编辑中转站') : '新增中转站';
     $('entry-name').value = entry ? (isClone ? `${entry.name} (备用)` : entry.name) : '';
@@ -1609,11 +1693,7 @@
     refreshSelect($('entry-provider'));
     $('entry-baseurl').value = entry?.baseUrl || '';
 
-    if (entry && !isClone) {
-      renderKeyEditorRows(getEntryKeys(entry));
-    } else {
-      renderKeyEditorRows([{ label: '主力', key: '' }]);
-    }
+    renderKeyEditorRows(editorKeys);
 
     const defaultGroup = state.group !== ALL && state.group !== PINNED ? state.group : (state.groups[0] || DEFAULT_GROUP);
     populateGroupSelect(entry?.group || defaultGroup);
@@ -1762,10 +1842,17 @@
       ${headers.length ? `<div class="probe-meta">${esc(headers.map(([k, v]) => `${k}=${v}`).join(' | '))}</div>` : ''}`;
   }
 
-  function openEnvModal(entry, activeKey = null) {
+  async function openEnvModal(entry, activeKey = null) {
     const keys = getEntryKeys(entry);
     const k = activeKey || getActiveKeyObj(entry);
-    const apiKeyVal = k?.key || entry.apiKey || '';
+    let apiKeyVal = '';
+    try {
+      const secret = await fetchEntrySecret(entry.id);
+      apiKeyVal = resolvePlainKeyFromSecret(secret, k?.id);
+    } catch (err) {
+      showToast(err.message || '拉取明文 Key 失败', 'err');
+      return;
+    }
     $('env-modal-title').textContent = `环境变量 · ${entry.name}${keys.length > 1 ? ` [${k.label}]` : ''}`;
     const prefix = entry.providerType === 'anthropic' ? 'ANTHROPIC' : entry.providerType === 'gemini' ? 'GEMINI' : 'OPENAI';
     const urlKey = prefix === 'GEMINI' ? 'GEMINI_API_BASE_URL' : `${prefix}_BASE_URL`;
@@ -1778,15 +1865,16 @@
 
   // ---------------- 业务操作 ----------------
   function replaceLocalEntry(updated, { partial = false } = {}) {
-    const idx = state.entries.findIndex((e) => e.id === updated.id);
+    const maskedUpdated = toMaskedEntry(updated);
+    const idx = state.entries.findIndex((e) => e.id === maskedUpdated.id);
     const existed = idx >= 0;
-    if (existed) state.entries[idx] = updated;
-    else state.entries.unshift(updated);
+    if (existed) state.entries[idx] = maskedUpdated;
+    else state.entries.unshift(maskedUpdated);
 
     if (partial && existed && state.sort !== 'latency' && state.sort !== 'balance') {
       renderSidebar();
       renderStats();
-      patchEntry(updated.id);
+      patchEntry(maskedUpdated.id);
       return;
     }
     renderAll();
@@ -2153,7 +2241,7 @@
     btn.innerHTML = `${ic('activity', 'spin')}合并中...`;
     try {
       const res = await api('/api/entries/merge-by-site', { method: 'POST' });
-      state.entries = res.entries || [];
+      state.entries = toMaskedEntries(res.entries || []);
       if (Array.isArray(res.groups)) state.groups = res.groups;
       const validIds = new Set(state.entries.map((e) => e.id));
       for (const id of Array.from(state.expandedSiteIds)) {
@@ -2208,7 +2296,7 @@
       try {
         const res = await api(`/api/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
         state.groups = Array.isArray(res.groups) ? res.groups : state.groups.filter((g) => g !== name);
-        if (Array.isArray(res.entries)) state.entries = res.entries;
+        if (Array.isArray(res.entries)) state.entries = toMaskedEntries(res.entries);
         if (state.group === name) state.group = ALL;
         renderAll();
         showToast(`已删除分组「${name}」`);
@@ -2240,7 +2328,7 @@
           body: { name },
         });
         state.groups = Array.isArray(res.groups) ? res.groups : state.groups.map((g) => (g === oldName ? name : g));
-        if (Array.isArray(res.entries)) state.entries = res.entries;
+        if (Array.isArray(res.entries)) state.entries = toMaskedEntries(res.entries);
         if (state.group === oldName) state.group = name;
         renderAll();
         closeModal('group-modal');
@@ -2320,22 +2408,39 @@
         case 'copy-url':
           return copyText(entry.baseUrl, ' Base URL', { sensitive: false });
         case 'copy-key':
-          return copyText(targetKey.key, keys.length > 1 ? ` ${targetKey.label} Key` : ' API Key', { sensitive: true });
+          try {
+            const secret = await fetchEntrySecret(id);
+            const plainKey = resolvePlainKeyFromSecret(secret, targetKey.id);
+            await copyText(plainKey, keys.length > 1 ? ` ${targetKey.label} Key` : ' API Key', { sensitive: true });
+          } catch (err) {
+            showToast(err.message || '复制 Key 失败', 'err');
+          }
+          return;
         case 'toggle-key': {
           const revealKey = `${id}:${targetKey.id}`;
           if (state.revealedIds.has(revealKey)) {
             state.revealedIds.delete(revealKey);
+            state.revealedSecrets.delete(revealKey);
             clearRevealTimer(revealKey);
           } else {
-            state.revealedIds.add(revealKey);
-            clearRevealTimer(revealKey);
-            const timerId = setTimeout(() => {
-              revealTimers.delete(revealKey);
-              if (state.revealedIds.delete(revealKey)) {
-                patchEntry(id);
-              }
-            }, REVEAL_AUTO_MASK_MS);
-            revealTimers.set(revealKey, timerId);
+            try {
+              const secret = await fetchEntrySecret(id);
+              const plainKey = resolvePlainKeyFromSecret(secret, targetKey.id);
+              state.revealedIds.add(revealKey);
+              state.revealedSecrets.set(revealKey, plainKey);
+              clearRevealTimer(revealKey);
+              const timerId = setTimeout(() => {
+                revealTimers.delete(revealKey);
+                state.revealedSecrets.delete(revealKey);
+                if (state.revealedIds.delete(revealKey)) {
+                  patchEntry(id);
+                }
+              }, REVEAL_AUTO_MASK_MS);
+              revealTimers.set(revealKey, timerId);
+            } catch (err) {
+              showToast(err.message || '获取明文 Key 失败', 'err');
+              return;
+            }
           }
           return patchEntry(id);
         }
@@ -2372,6 +2477,7 @@
           if (!ok) return;
           try {
             await api(`/api/entries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            clearEntryRevealSecrets(id);
             state.entries = state.entries.filter((item) => item.id !== id);
             state.activeKeyByEntryId.delete(id);
             state.expandedSiteIds.delete(id);
@@ -2842,7 +2948,7 @@
           backupPassword: $('import-password').value,
         },
       });
-      state.entries = res.entries || [];
+      state.entries = toMaskedEntries(res.entries || []);
       if (Array.isArray(res.groups)) state.groups = res.groups;
       else await loadEntries();
       renderAll();
@@ -2986,7 +3092,15 @@
         hint: '复制 Key',
         entry,
         keyObj: activeKey,
-        run: () => copyText(activeKey.key, ` ${entry.name} Key`),
+        run: async () => {
+          try {
+            const secret = await fetchEntrySecret(entry.id);
+            const plainKey = resolvePlainKeyFromSecret(secret, activeKey.id);
+            await copyText(plainKey, ` ${entry.name} Key`, { sensitive: true });
+          } catch (err) {
+            showToast(err.message || '复制 Key 失败', 'err');
+          }
+        },
         runProbe: () => openPingModal(entry, '', activeKey.id),
       });
     }
@@ -3013,7 +3127,15 @@
           entry: hit.entry,
           model: hit.model,
           keyObj: activeKey,
-          run: () => copyText(activeKey.key, ` ${hit.entry.name} Key`),
+          run: async () => {
+            try {
+              const secret = await fetchEntrySecret(hit.entry.id);
+              const plainKey = resolvePlainKeyFromSecret(secret, activeKey.id);
+              await copyText(plainKey, ` ${hit.entry.name} Key`, { sensitive: true });
+            } catch (err) {
+              showToast(err.message || '复制 Key 失败', 'err');
+            }
+          },
           runProbe: () => openPingModal(hit.entry, hit.model, activeKey.id),
         });
       }
@@ -3650,7 +3772,7 @@
       });
 
       // 6. 刷新桌面端保险库列表、同步历史并隐藏同步卡片
-      if (Array.isArray(applyRes?.entriesList)) state.entries = applyRes.entriesList;
+      if (Array.isArray(applyRes?.entriesList)) state.entries = toMaskedEntries(applyRes.entriesList);
       if (Array.isArray(applyRes?.groups)) state.groups = applyRes.groups;
       renderAll();
 
@@ -3749,19 +3871,13 @@
     }
     if (cancelBtn) cancelBtn.disabled = true;
     try {
-      const snapshot = {
-        version: 1,
-        entries: state.entries || [],
-        groups: state.groups || [],
-        syncedAt: Date.now(),
-      };
-      const envelope = window.LanCrypto.encryptWithRawKey(lanDropState.roomKeyHex, snapshot);
+      const entryCount = (state.entries || []).length;
       await api('/api/lan-drop/sync/push', {
         method: 'POST',
-        body: { envelope, entryCount: snapshot.entries.length, password },
+        body: { entryCount, password },
       });
       hideLanPushPasswordBox();
-      showToast(`已加密推送 ${snapshot.entries.length} 个站点，请在手机「同步密传」页点击接收合并`);
+      showToast(`已加密推送 ${entryCount} 个站点，请在手机「同步密传」页点击接收合并`);
     } catch (err) {
       const msg = err.message || '推送同步快照失败';
       if (/主密码|密码错误/.test(msg) && pwErr) {
@@ -4008,7 +4124,7 @@
         method: 'POST',
         body: { snapshotId, password },
       });
-      if (Array.isArray(res?.entries)) state.entries = res.entries;
+      if (Array.isArray(res?.entries)) state.entries = toMaskedEntries(res.entries);
       if (Array.isArray(res?.groups)) state.groups = res.groups;
       renderAll();
 

@@ -1,7 +1,9 @@
 /**
  * 通用 HTTP / SSE 流式传输解析、超时控制、出站 SSRF 防护与断流检测工具集
  */
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,34 +34,230 @@ export const REDIRECT_BLOCKED_ERROR = '上游返回重定向，已按安全策�
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
- * 分类 IPv4 地址类型（链路本地 / 回环 / RFC 1918 私网 / 公网）
+ * 解析标准及混淆形态的 IPv4 字面量（支持十进制整数 2130706433、十六进制 0x7f000001 / 0x7f.0.0.1、八进制 0177.0.0.1、短形式 127.1）
+ * @param {string} rawHost
+ * @returns {string|null} 规范化后的点分十进制 IPv4，非 IPv4 字面量返回 null
+ */
+function parseObfuscatedIpv4(rawHost) {
+  const clean = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!clean || clean.includes(':') || /\s/.test(clean)) return null;
+  const parts = clean.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+
+  const nums = [];
+  for (const part of parts) {
+    if (!part) return null;
+    let val;
+    if (/^0x[0-9a-f]+$/.test(part)) {
+      val = Number.parseInt(part.slice(2), 16);
+    } else if (/^0[0-7]+$/.test(part)) {
+      val = Number.parseInt(part, 8);
+    } else if (/^(?:0|[1-9][0-9]*)$/.test(part)) {
+      val = Number.parseInt(part, 10);
+    } else {
+      return null;
+    }
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    nums.push(val);
+  }
+
+  let octets;
+  if (nums.length === 1) {
+    if (nums[0] > 0xffffffff) return null;
+    const n = nums[0];
+    octets = [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+  } else if (nums.length === 2) {
+    if (nums[0] > 0xff || nums[1] > 0xffffff) return null;
+    const b = nums[1];
+    octets = [nums[0], (b >>> 16) & 0xff, (b >>> 8) & 0xff, b & 0xff];
+  } else if (nums.length === 3) {
+    if (nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff) return null;
+    const c = nums[2];
+    octets = [nums[0], nums[1], (c >>> 8) & 0xff, c & 0xff];
+  } else {
+    if (nums.some((n) => n > 0xff)) return null;
+    octets = nums;
+  }
+
+  return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}`;
+}
+
+/**
+ * 展开 IPv6 地址为 8 组 16 位无符号整数（兼容 :: 压缩、Zone ID 与末尾嵌入 IPv4）
+ * @param {string} rawIp
+ * @returns {number[]|null}
+ */
+function expandIpv6(rawIp) {
+  let clean = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx !== -1) clean = clean.slice(0, zoneIdx);
+  if (!clean || !clean.includes(':')) return null;
+
+  if (clean.includes('.')) {
+    const lastColon = clean.lastIndexOf(':');
+    if (lastColon === -1) return null;
+    const v4Norm = parseObfuscatedIpv4(clean.slice(lastColon + 1));
+    if (!v4Norm) return null;
+    const [a, b, c, d] = v4Norm.split('.').map(Number);
+    const hi = ((a << 8) | b).toString(16);
+    const lo = ((c << 8) | d).toString(16);
+    clean = `${clean.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = clean.split('::');
+  if (halves.length > 2) return null;
+
+  let parts;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves[1] ? halves[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    parts = [...left, ...Array(missing).fill('0'), ...right];
+  } else {
+    parts = clean.split(':');
+    if (parts.length !== 8) return null;
+  }
+
+  const groups = [];
+  for (const p of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+    groups.push(Number.parseInt(p, 16));
+  }
+  return groups;
+}
+
+/**
+ * 分类 IPv4 地址类型（回环 / 未指定 / 私网 / 链路本地 / CGNAT / 组播 / 保留 / 公网）
  * @param {string} ip
- * @returns {'link-local'|'loopback'|'private'|'public'|null}
+ * @returns {'link-local'|'loopback'|'unspecified'|'private'|'cgnat'|'multicast'|'reserved'|'public'|null}
  */
 function classifyIpv4(ip) {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
-  const [a, b] = nums;
+  const normalized = parseObfuscatedIpv4(ip);
+  if (!normalized) return null;
+  const [a, b] = normalized.split('.').map(Number);
   if (a === 169 && b === 254) return 'link-local';
-  if (a === 127 || a === 0) return 'loopback';
+  if (a === 127) return 'loopback';
+  if (a === 0) return 'unspecified';
   if (a === 10) return 'private';
   if (a === 172 && b >= 16 && b <= 31) return 'private';
   if (a === 192 && b === 168) return 'private';
+  if (a === 100 && b >= 64 && b <= 127) return 'cgnat';
+  if (a >= 224 && a <= 239) return 'multicast';
+  if (a >= 240) return 'reserved';
   return 'public';
 }
 
 /**
- * 校验出站探测/余额/对话请求 URL 的安全性（防止 SSRF 访问本机/内网/云元数据服务）
+ * 分类任意 IPv4 / IPv6（含 IPv4-mapped IPv6 与混淆 IPv4）地址
+ * @param {string} rawIp
+ * @returns {'link-local'|'loopback'|'unspecified'|'private'|'cgnat'|'multicast'|'reserved'|'public'|null}
+ */
+function classifyIp(rawIp) {
+  const clean = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!clean) return null;
+
+  if (clean.includes(':')) {
+    const groups = expandIpv6(clean);
+    if (!groups) return null;
+    if (groups.every((g) => g === 0)) return 'unspecified';
+    if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return 'loopback';
+
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+      const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
+      return classifyIpv4(v4);
+    }
+    // IPv4-compatible IPv6 (::/96，排除已处理的 :: 与 ::1)
+    if (groups.slice(0, 6).every((g) => g === 0)) {
+      const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
+      return classifyIpv4(v4);
+    }
+    // IPv4-translated SIIT (::ffff:0:0:0/96)
+    if (groups.slice(0, 4).every((g) => g === 0) && groups[4] === 0xffff && groups[5] === 0) {
+      const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
+      return classifyIpv4(v4);
+    }
+    // NAT64 知名段 (64:ff9b::/96)
+    if (
+      groups[0] === 0x0064 &&
+      groups[1] === 0xff9b &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0
+    ) {
+      const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
+      return classifyIpv4(v4);
+    }
+
+    if ((groups[0] & 0xfe00) === 0xfc00) return 'private'; // ULA fc00::/7
+    if ((groups[0] & 0xffc0) === 0xfe80) return 'link-local'; // fe80::/10
+    if ((groups[0] & 0xff00) === 0xff00) return 'multicast'; // ff00::/8
+    return 'public';
+  }
+
+  return classifyIpv4(clean);
+}
+
+/**
+ * 判断 IP（含 IPv4 / IPv6 / IPv4-mapped IPv6 / 混淆 IPv4 字面量）是否属于内网、回环、链路本地、CGNAT 或保留地址
+ * @param {string} ip
+ * @returns {boolean}
+ */
+export function isPrivateOrReservedIp(ip) {
+  const cls = classifyIp(ip);
+  return cls !== null && cls !== 'public';
+}
+
+/**
+ * 从原始 URL 字符串中提取未经 WHATWG URL 规范化的主机名（用于解析前双重校验混淆 IP）
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+function extractRawUrlHost(rawUrl) {
+  const m = String(rawUrl || '').trim().match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]+\]|[^:/?#]+)/);
+  if (!m) return '';
+  return m[1].toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+}
+
+/**
+ * 按 SSRF 安全策略校验单个主机名（同时处理 IP 分类与 localhost 别名）
+ * @param {string} host
+ * @param {boolean} allowLocal
+ */
+function assertSafeHost(host, allowLocal) {
+  if (!host) throw new Error('无效的请求主机名');
+
+  if ((host === 'localhost' || host.endsWith('.localhost')) && !allowLocal) {
+    throw new Error(`安全限制：默认禁止向本机地址（${host}）发起出站请求`);
+  }
+
+  const cls = classifyIp(host);
+  if (cls === 'link-local') {
+    throw new Error('安全限制：禁止向链路本地/云元数据地址（169.254.0.0/16 或 fe80::/10）发起出站请求');
+  }
+  if (cls === 'multicast' || cls === 'reserved') {
+    throw new Error(`安全限制：禁止向组播或保留地址（${host}）发起出站请求`);
+  }
+  if ((cls === 'loopback' || cls === 'unspecified' || cls === 'private' || cls === 'cgnat') && !allowLocal) {
+    throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
+  }
+}
+
+/**
+ * 校验出站探测/余额/对话请求 URL 的安全性（防止 SSRF 访问本机/内网/云元数据服务，支持混淆 IP 双重校验）
  * @param {string} rawUrl
  * @param {{ allowLocalRelay?: boolean }} [options]
  * @returns {URL}
  */
 export function assertSafeOutboundUrl(rawUrl, { allowLocalRelay = false } = {}) {
+  const trimmed = String(rawUrl || '').trim();
+  const rawHost = extractRawUrlHost(trimmed);
+
   let u;
   try {
-    u = new URL(String(rawUrl || '').trim());
+    u = new URL(trimmed);
   } catch {
     throw new Error('无效的请求地址');
   }
@@ -72,50 +270,35 @@ export function assertSafeOutboundUrl(rawUrl, { allowLocalRelay = false } = {}) 
 
   const allowLocal = Boolean(allowLocalRelay) || process.env.AKV_ALLOW_LOCAL_PROBE === '1';
 
-  const v4Class = classifyIpv4(host);
-  if (v4Class === 'link-local') {
-    throw new Error('安全限制：禁止向链路本地/云元数据地址（169.254.0.0/16）发起出站请求');
+  // 解析前（原始混淆主机名）与解析后（URL 规范化主机名）双重把关
+  if (rawHost && rawHost !== host) {
+    assertSafeHost(rawHost, allowLocal);
   }
-  if ((v4Class === 'loopback' || v4Class === 'private') && !allowLocal) {
-    throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
-  }
+  assertSafeHost(host, allowLocal);
 
-  if ((host === 'localhost' || host.endsWith('.localhost')) && !allowLocal) {
-    throw new Error(`安全限制：默认禁止向本机地址（${host}）发起出站请求`);
-  }
+  return u;
+}
 
-  if (host.includes(':')) {
-    const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mappedHex) {
-      const hi = parseInt(mappedHex[1], 16);
-      const lo = parseInt(mappedHex[2], 16);
-      const mappedIp = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      const mappedClass = classifyIpv4(mappedIp);
-      if (mappedClass === 'link-local') {
-        throw new Error('安全限制：禁止向链路本地/云元数据地址发起出站请求');
-      }
-      if ((mappedClass === 'loopback' || mappedClass === 'private') && !allowLocal) {
-        throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
-      }
-    } else if (host.startsWith('::ffff:')) {
-      const mappedClass = classifyIpv4(host.slice(7));
-      if (mappedClass === 'link-local') {
-        throw new Error('安全限制：禁止向链路本地/云元数据地址发起出站请求');
-      }
-      if ((mappedClass === 'loopback' || mappedClass === 'private') && !allowLocal) {
-        throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
-      }
-    } else if (/^fe[89ab][0-9a-f]?:/i.test(host)) {
-      throw new Error('安全限制：禁止向 IPv6 链路本地地址发起出站请求');
-    } else if (
-      host === '::1' ||
-      host === '::' ||
-      host === '0:0:0:0:0:0:0:1' ||
-      host === '0:0:0:0:0:0:0:0' ||
-      /^f[cd][0-9a-f]{2}:/i.test(host)
-    ) {
-      if (!allowLocal) {
-        throw new Error(`安全限制：默认禁止向本机或内网地址（${host}）发起出站请求`);
+/**
+ * 异步校验出站 URL 安全性（在静态校验基础上增加 DNS 解析校验，防御 DNS 重绑定攻击）
+ * @param {string} rawUrl
+ * @param {{ allowLocalRelay?: boolean, lookupFn?: Function }} [options]
+ * @returns {Promise<URL>}
+ */
+export async function assertSafeOutboundUrlAsync(rawUrl, { allowLocalRelay = false, lookupFn = null } = {}) {
+  const u = assertSafeOutboundUrl(rawUrl, { allowLocalRelay });
+  const allowLocal = Boolean(allowLocalRelay) || process.env.AKV_ALLOW_LOCAL_PROBE === '1';
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const isIpLiteral = net.isIP(host) !== 0 || classifyIp(host) !== null;
+
+  if (!allowLocal && !isIpLiteral) {
+    const resolver = typeof lookupFn === 'function' ? lookupFn : dns.promises.lookup;
+    const records = await resolver(host, { all: true, verbatim: true });
+    const list = Array.isArray(records) ? records : (records ? [records] : []);
+    for (const rec of list) {
+      const addr = typeof rec === 'string' ? rec : rec?.address;
+      if (addr && isPrivateOrReservedIp(addr)) {
+        throw new Error(`安全限制：域名 ${host} 解析到内网/回环/保留地址（${addr}），已拦截 DNS 重绑定风险`);
       }
     }
   }
@@ -344,8 +527,8 @@ export function extractUpstreamError(raw) {
  * @param {number} timeoutMs
  */
 export async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const { allowLocalRelay = false, maxBytes = MAX_RESPONSE_BYTES, ...fetchOptions } = options || {};
-  assertSafeOutboundUrl(url, { allowLocalRelay });
+  const { allowLocalRelay = false, maxBytes = MAX_RESPONSE_BYTES, lookupFn = null, ...fetchOptions } = options || {};
+  await assertSafeOutboundUrlAsync(url, { allowLocalRelay, lookupFn });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

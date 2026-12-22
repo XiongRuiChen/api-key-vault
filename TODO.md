@@ -50,7 +50,7 @@
 
 ---
 
-### P1 · 高中危缺陷与纵深防御补全（已完成 15/16，余 1 项渐进式改造）
+### P1 · 高中危缺陷与纵深防御补全（全部 16/16 已完成）
 
 #### 1. SSRF 防护与出站请求安全
 - [x] **`src/probe.mjs` & `src/providers/sse.mjs`**：
@@ -91,7 +91,7 @@
 - [x] **`src/server.mjs` & `src/routes/vault-routes.mjs`**：
   - `readJsonBodyWithLimit` 超限时暂停并销毁连接。
   - 将 `POST /api/ui/theme` 移入鉴权保护（`POST /api/lock` 保留供原生 `Launcher.cs` 退出时锁库）。
-- [ ] **`src/routes/vault-routes.mjs`（P1 渐进项）**：`GET /api/entries` 逐步改造为列表返回脱敏掩码、按需单条取明文，减少浏览器全量明文暴露面。
+- [x] **`src/routes/vault-routes.mjs` & `public/app.js`（P1 渐进项已完成）**：`GET /api/entries?masked=1` 全程返回脱敏掩码并新增受鉴权 `GET /api/entries/:id/secret`（`Cache-Control: no-store`），前端列表仅存脱敏态，复制/展开/环境变量/编辑按需单条取明文并保留 30 秒自动遮罩清理。
 - [x] **`src/routes/probe-routes.mjs`**：`chat-stream` 响应头改为 `Cache-Control: no-store, no-transform`；移除 20 秒心跳自动 `vault.touch()`，避免长流架空闲置自动上锁。
 - [x] **`NetworkPolicy.kt`**：统一使用 OkHttp `toHttpUrlOrNull()` 替代 `java.net.URI` 解析 URL，消除解析器差异。
 
@@ -119,13 +119,14 @@
 - [x] **`src/providers/sse.mjs`**：已将硬编码的 `USER_AGENT` 改为从 `package.json` 动态读取版本号。
 
 #### 3. 性能、安全细节与仓库卫生
-- [ ] **`src/crypto.mjs`**：将同步阻塞事件循环的 `crypto.scryptSync` 逐步迁移为异步 `crypto.scrypt`（Promise 封装）。
+- [x] **`src/crypto.mjs`（异步 `scrypt`）**：已新增非阻塞 `deriveKeyAsync` / `encryptWithPasswordAsync` / `decryptWithPasswordAsync` 与 `VaultManager` 异步方法，并全量接入 HTTP 路由热路径，消除 64 MiB `scrypt` 阻塞事件循环。
+- [x] **`src/providers/sse.mjs` & `tests/fault-fuzz.test.mjs`（DNS 重绑定防护与故障/模糊测试）**：升级 `isPrivateOrReservedIp`（含十进制/十六进制/八进制混淆 IPv4 与 IPv4-mapped IPv6）及 `assertSafeOutboundUrlAsync`（`dns.promises.lookup({ all: true })` 解析结果全校验）；新增 7 大类故障注入与 450+ 组确定性安全模糊测试。
 - [x] **`public/lan-crypto.js`（标量模偏差修复）**：已将 `randomScalarP256()` 升级为 48 字节宽归约，消除 P-256 标量模偏差。
 - [x] **`public/lan-crypto.js`（原生加速路径）**：Node.js 下同步路径优先走 OpenSSL 原生 `crypto`，浏览器安全上下文新增 `sha256Async` / `encryptWithRawKeyAsync` / `decryptWithRawKeyAsync` 优先调用 `crypto.subtle`，明文 HTTP LAN 自动透明回退纯 JS 并完成三路径逐字节互通测试。
 - [x] **`VaultBridge.kt`（线程池与危险下载拦截）**：已将无上限的 `Executors.newCachedThreadPool()` 替换为有界线程池（`ThreadPoolExecutor(2, 8)`），并在 `saveToDownloads` 中拦截 `.apk` 等危险可执行扩展名。
 - [x] **`VaultBridge.kt`（桥接方法收敛）**：已移除重复暴露的 `@JavascriptInterface fun nativeHttpRequest`，收敛为 `httpRequest` 与 `lanHttpRequest` 两个清晰入口并共用 `executeHttpRequest()`。
 - [x] **发布说明归档**：已将根目录的 `RELEASE_v0.1.3.md` ~ `RELEASE_v0.1.8.md` 全部归档至 `docs/releases/`，并在 `.github/workflows/release.yml` 中同步更新路径（便携压缩包仅保留当前版本的 `RELEASE_<tag>.md` 与 `README.md` / `README_EN.md`）。
-- [ ] **图标资源瘦身**：压缩 246KB 的 `favicon.ico` 与重复存放的 745KB `app-icon.png`。
+- [x] **图标资源瘦身**：已将 `public/app-icon.png`、`desktop/app-icon.png`、`public/favicon.ico` 与 `desktop/app.ico` 合计从 1.94 MB 压缩至 174.8 KB（-91%），并更新 `desktop/build-exe.ps1` 保持多尺寸分离生成。
 
 ---
 

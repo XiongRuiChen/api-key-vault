@@ -114,7 +114,7 @@ export async function handleLanRoutes(ctx) {
       sendJson(res, 400, { ok: false, error: '手机同步写入电脑端保险库必须验证电脑端主密码' });
       return true;
     }
-    vault.verifyMasterPassword(String(body.password));
+    await vault.verifyMasterPasswordAsync(String(body.password));
 
     const pending = typeof lanDrop.getPendingSync === 'function' ? lanDrop.getPendingSync() : null;
     const syncId = String(body.id || pending?.id || '').trim();
@@ -170,7 +170,7 @@ export async function handleLanRoutes(ctx) {
       sendJson(res, 400, { ok: false, error: '回滚同步快照必须验证电脑端主密码' });
       return true;
     }
-    vault.verifyMasterPassword(String(body.password));
+    await vault.verifyMasterPasswordAsync(String(body.password));
     const result = vault.rollbackSyncSnapshot(body.snapshotId);
     sendJson(res, 200, {
       ok: true,
@@ -195,11 +195,11 @@ export async function handleLanRoutes(ctx) {
       sendJson(res, 400, { ok: false, error: '推送桌面端保险库到手机必须验证电脑端主密码' });
       return true;
     }
-    vault.verifyMasterPassword(String(body.password));
+    await vault.verifyMasterPasswordAsync(String(body.password));
     const entries = vault.listEntries();
     const pushed = lanDrop.publishDesktopPush({
       envelope: body.envelope,
-      payload: body.envelope ? undefined : { entries, groups: vault.listGroups() },
+      payload: body.envelope ? undefined : { version: 1, entries, groups: vault.listGroups(), syncedAt: Date.now() },
       entryCount: body.entryCount !== undefined ? body.entryCount : entries.length,
     });
     sendJson(res, 200, pushed);
