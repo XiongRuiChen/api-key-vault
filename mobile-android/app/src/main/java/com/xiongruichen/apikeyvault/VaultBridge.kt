@@ -428,11 +428,6 @@ class VaultBridge(
         return executeHttpRequest(reqJsonStr, lanOnly = false)
     }
 
-    @JavascriptInterface
-    fun nativeHttpRequest(reqJsonStr: String): String {
-        return executeHttpRequest(reqJsonStr, lanOnly = false)
-    }
-
     /**
      * 局域网同步专用 HTTP 代理：允许透传任意自定义签名头（如 X-Lan-Session / X-Lan-Ts / X-Lan-Nonce / X-Lan-Sig），
      * 并强制目标 URL 仅限私有局域网主机的 http / https 地址
@@ -651,7 +646,9 @@ class VaultBridge(
         }
 
         mainHandler.post {
+            activity.suppressNextAutoLock()
             biometricAuth.enableBiometric(masterPassword) { ok, error ->
+                activity.clearAutoLockSuppression()
                 if (ok) {
                     val authRequired = readBiometricWrapAuthRequired() ?: strongSupported
                     if (!authRequired && !allowFallback) {
@@ -736,7 +733,9 @@ class VaultBridge(
     @JavascriptInterface
     fun unlockWithBiometric() {
         mainHandler.post {
+            activity.suppressNextAutoLock()
             biometricAuth.unlockWithBiometric { ok, password, error ->
+                activity.clearAutoLockSuppression()
                 val payload = JSONObject().apply {
                     put("ok", ok)
                     put("action", "unlock")

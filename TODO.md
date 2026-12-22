@@ -100,30 +100,30 @@
 ### P2 · 架构治理、功能缺陷与工程卫生（排期重构）
 
 #### 1. 双端代码收敛与防脑裂
-- [ ] **消除 `public/` 与 `mobile-android/app/src/main/assets/www/` 手动复制分叉**：抽离公共模块（尤其是 `lan-crypto.js`、同步合并、协议解析、转义工具），通过构建脚本自动同步，杜绝“修了一端漏了另一端”。
+- [x] **双端公共脚本自动同步与 CI 漂移校验**：已新增零依赖 `scripts/sync-shared.mjs`（`npm run sync:shared` / `npm run check:shared`）并接入 `.github/workflows/ci.yml`，保证 `public/lan-crypto.js` 与 `mobile-android/app/src/main/assets/www/lan-crypto.js` 逐字节一致，杜绝手动复制漂移。
 - [ ] **拆分 158KB / 166KB 单文件 `app.js`**：按功能域（认证、金库 CRUD、局域网同步、探针、设置）拆分为 ES Modules，提升可审计性与可维护性。
 
 #### 2. 协议与功能 Bug 修复
-- [ ] **`MainActivity.kt`（扫码 / 文件选择器误触发后台自动上锁）**：`v0.1.8` 新增 `onStop()` 切后台自动锁库后，拉起扫码 Activity 或系统 SAF 文件选择器（导入/导出）会触发 `MainActivity.onStop()`，导致扫码返回后直接退回锁屏入口要求重新验证。修复思路：为应用内合法拉起的子 Activity（扫码 / SAF 导入导出 / 生物识别弹窗）增加短暂豁免标记（如 `suppressNextAutoLock` + 超时兜底），返回回调后再恢复后台锁库保护。
+- [x] **`MainActivity.kt`（扫码 / 文件选择器误触发后台自动上锁）**：新增 `AutoLockGuard.kt`（基于单调时钟 `SystemClock.elapsedRealtime()`，含 7 项 `AutoLockGuardTest` 单测），为扫码、SAF 导入导出与生物识别提供单次限时（上限 60s）延迟锁库豁免，回调/返前台自动清除，超时或切外部浏览器仍立即锁库。
 - [x] **`src/providers/openai.mjs`（多轮工具调用）**：已补齐 `buildOpenAiResponsesRequest()` 中 `assistant.toolCalls` 转换逻辑，支持 `/responses` 端点下的多轮工具调用。
-- [ ] **`src/providers/openai.mjs`（余额单位启发式）**：修复 `queryBalance()` 中 `maxVal > 10000 ? 500000 : 1` 的硬编码启发式误判（低余额 50 万单位制会被误算为数千美元）。
+- [x] **`src/providers/openai.mjs`（余额单位启发式）**：新增 `resolveTokenUsageDivisor()` 区分 `/api/usage/token` 整数 50 万配额与浮点美元及标准 billing 美分，彻底消除低余额（如 `< $0.02`）被误算为数千美元的缺陷并补齐单测。
 - [x] **`src/vault.mjs`**：
   - `setup()` 与 `changePassword()` 已严格校验 `typeof password === 'string'` 且禁止纯空白密码。
   - `unlock()` 自动升级旧库 scrypt 参数时，若磁盘只读导致回写失败，已改为降级放行解锁而非锁死金库。
 - [x] **`public/app.js`**：
   - `postMessage` 接收 `akv-lan-import` 已补上 `event.source === $('lan-drop-iframe')?.contentWindow` 校验；`commitTheme()` 向 iframe 发消息已指定精确 `targetOrigin` 替代 `'*'`。
   - `btn-lan-copy-url` 已复用带降级的 `copyText()`。
-- [ ] **`mobile-android/.../www/app.js`**：
-  - 统一 `STORAGE_LAN_URL_KEY` 与 `akv_mobile_last_lan_url` 两个冲突的 `localStorage` 键名。
-  - `genId()` 移除 `Math.random()` 弱随机回退，改用 `crypto.getRandomValues`。
+- [x] **`mobile-android/.../www/app.js`**：
+  - 已统一 `STORAGE_LAN_URL_KEY`（`akv_mobile_lan_url`）并自动迁移清理旧键 `akv_mobile_last_lan_url`。
+  - `genId()` 已移除 `Math.random()` 弱随机回退，改用 `crypto.getRandomValues` 构造 RFC 4122 UUID v4（无 CSPRNG 时快速失败）。
 - [x] **`src/providers/sse.mjs`**：已将硬编码的 `USER_AGENT` 改为从 `package.json` 动态读取版本号。
 
 #### 3. 性能、安全细节与仓库卫生
 - [ ] **`src/crypto.mjs`**：将同步阻塞事件循环的 `crypto.scryptSync` 逐步迁移为异步 `crypto.scrypt`（Promise 封装）。
 - [x] **`public/lan-crypto.js`（标量模偏差修复）**：已将 `randomScalarP256()` 升级为 48 字节宽归约，消除 P-256 标量模偏差。
-- [ ] **`public/lan-crypto.js`（原生加速路径）**：在安全上下文（HTTPS / `localhost` / Node.js）优先调用硬件加速的 WebCrypto / Node `crypto` 执行 AES-GCM 与 SHA-256，纯 JS 仅作为非 HTTPS 局域网降级方案。
+- [x] **`public/lan-crypto.js`（原生加速路径）**：Node.js 下同步路径优先走 OpenSSL 原生 `crypto`，浏览器安全上下文新增 `sha256Async` / `encryptWithRawKeyAsync` / `decryptWithRawKeyAsync` 优先调用 `crypto.subtle`，明文 HTTP LAN 自动透明回退纯 JS 并完成三路径逐字节互通测试。
 - [x] **`VaultBridge.kt`（线程池与危险下载拦截）**：已将无上限的 `Executors.newCachedThreadPool()` 替换为有界线程池（`ThreadPoolExecutor(2, 8)`），并在 `saveToDownloads` 中拦截 `.apk` 等危险可执行扩展名。
-- [ ] **`VaultBridge.kt`（桥接方法收敛）**：合并重复暴露的 `httpRequest` / `nativeHttpRequest` JS 桥接方法。
+- [x] **`VaultBridge.kt`（桥接方法收敛）**：已移除重复暴露的 `@JavascriptInterface fun nativeHttpRequest`，收敛为 `httpRequest` 与 `lanHttpRequest` 两个清晰入口并共用 `executeHttpRequest()`。
 - [x] **发布说明归档**：已将根目录的 `RELEASE_v0.1.3.md` ~ `RELEASE_v0.1.8.md` 全部归档至 `docs/releases/`，并在 `.github/workflows/release.yml` 中同步更新路径（便携压缩包仅保留当前版本的 `RELEASE_<tag>.md` 与 `README.md` / `README_EN.md`）。
 - [ ] **图标资源瘦身**：压缩 246KB 的 `favicon.ico` 与重复存放的 745KB `app-icon.png`。
 

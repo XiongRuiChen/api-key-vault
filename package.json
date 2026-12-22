@@ -7,6 +7,8 @@
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test",
+    "sync:shared": "node scripts/sync-shared.mjs",
+    "check:shared": "node scripts/sync-shared.mjs --check",
     "build:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-exe.ps1"
   },
   "engines": {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
   executeChatProbe,
+  queryBalance,
   queryCustomBalance,
   resolveProtocol,
   streamChatStudio,
@@ -673,5 +674,133 @@ test('10. 协议安全加固：Gemini 路径注入拦截、query 鉴权余额脱
     assert.equal(bal.requestUrl.includes('sk-super-secret-query-token'), false);
   } finally {
     await balMock.close();
+  }
+});
+
+test('11. 余额单位换算：New-API / One-API 低余额 500k 单位制不误判为美元，且兼容浮点美元与标准 OpenAI 账单接口', async () => {
+  // 11a. 低余额 500k 单位制（无 total_available，total_granted=5000, total_used=1000 -> $0.01 / $0.002 / $0.008，而非 $4000）
+  const lowBalMock = await startMockServer((req, res) => {
+    if (req.url === '/api/usage/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        code: true,
+        data: {
+          total_granted: 5000,
+          total_used: 1000,
+        },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  }, '/v1');
+  try {
+    const res = await queryBalance({
+      baseUrl: lowBalMock.baseUrl,
+      apiKey: 'sk-low-balance',
+      allowLocalRelay: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.source, '/api/usage/token');
+    assert.equal(res.totalUsd, 0.01);
+    assert.equal(res.usedUsd, 0.002);
+    assert.equal(res.remainingUsd, 0.008);
+  } finally {
+    await lowBalMock.close();
+  }
+
+  // 11b. 极低余额 + 标准 New-API 完整字段（object='token_usage', unlimited_quota=false, 2500 -> $0.005）
+  const newApiLowMock = await startMockServer((req, res) => {
+    if (req.url === '/api/usage/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        code: true,
+        data: {
+          object: 'token_usage',
+          total_granted: 2500,
+          total_used: 500,
+          total_available: 2000,
+          unlimited_quota: false,
+          expires_at: 0,
+        },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  }, '/v1');
+  try {
+    const res = await queryBalance({
+      baseUrl: newApiLowMock.baseUrl,
+      apiKey: 'sk-newapi-low',
+      allowLocalRelay: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.source, '/api/usage/token');
+    assert.equal(res.totalUsd, 0.005);
+    assert.equal(res.usedUsd, 0.001);
+    assert.equal(res.remainingUsd, 0.004);
+  } finally {
+    await newApiLowMock.close();
+  }
+
+  // 11c. /api/usage/token 返回直接浮点美元（如非整数 12.5 / 2.25 / 10.25）时按 divisor=1 解析
+  const floatTokenMock = await startMockServer((req, res) => {
+    if (req.url === '/api/usage/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        total_granted: 12.5,
+        total_used: 2.25,
+        total_available: 10.25,
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  }, '/v1');
+  try {
+    const res = await queryBalance({
+      baseUrl: floatTokenMock.baseUrl,
+      apiKey: 'sk-float-token',
+      allowLocalRelay: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.source, '/api/usage/token');
+    assert.equal(res.totalUsd, 12.5);
+    assert.equal(res.usedUsd, 2.25);
+    assert.equal(res.remainingUsd, 10.25);
+  } finally {
+    await floatTokenMock.close();
+  }
+
+  // 11d. 标准 OpenAI /v1/dashboard/billing/* 返回直接美元浮点与美分用量
+  const openaiBillingMock = await startMockServer((req, res) => {
+    if (req.url === '/api/usage/token') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Not Found' } }));
+      return;
+    }
+    if (req.url === '/v1/dashboard/billing/subscription') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ hard_limit_usd: 20.5 }));
+      return;
+    }
+    if (req.url.startsWith('/v1/dashboard/billing/usage')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ total_usage: 325 })); // 325 cents = $3.25
+      return;
+    }
+    res.writeHead(404).end();
+  }, '/v1');
+  try {
+    const res = await queryBalance({
+      baseUrl: openaiBillingMock.baseUrl,
+      apiKey: 'sk-openai-billing',
+      allowLocalRelay: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.source, '/v1/dashboard/billing/*');
+    assert.equal(res.totalUsd, 20.5);
+    assert.equal(res.usedUsd, 3.25);
+    assert.equal(res.remainingUsd, 17.25);
+  } finally {
+    await openaiBillingMock.close();
   }
 });

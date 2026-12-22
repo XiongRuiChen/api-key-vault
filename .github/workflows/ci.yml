@@ -30,5 +30,8 @@ jobs:
         run: |
           find src -name '*.mjs' -print0 | xargs -0 -n1 node --check
 
+      - name: Check shared Web/Android scripts
+        run: npm run check:shared
+
       - name: Run tests
         run: npm test

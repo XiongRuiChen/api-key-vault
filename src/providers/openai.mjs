@@ -448,6 +448,35 @@ export const openaiProvider = {
 
 const roundUsd = (n) => Math.round(n * 10000) / 10000;
 const formatDate = (date) => date.toISOString().slice(0, 10);
+const NEW_API_QUOTA_DIVISOR = 500000;
+
+/**
+ * 判定 /api/usage/token 响应的金额换算除数
+ * - /api/usage/token 是 New-API / One-API 专用令牌额度接口，底层以整型配额存储（500,000 = $1）
+ * - 若响应中任一额度字段包含小数（浮点美元），则判定为直接美元单位（divisor = 1）
+ * - 其余整数配额（包含低余额如 5000 = $0.01，或带有 object==='token_usage' / unlimited_quota 等特征）统一按 500,000 换算
+ * @param {Record<string, unknown>} d
+ * @returns {number}
+ */
+export function resolveTokenUsageDivisor(d) {
+  const nums = [d.total_granted, d.total_available, d.total_used]
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+
+  if (nums.some((v) => !Number.isInteger(v))) {
+    return 1;
+  }
+
+  const hasNewApiSignature =
+    d.object === 'token_usage' ||
+    typeof d.unlimited_quota === 'boolean' ||
+    typeof d.model_limits_enabled === 'boolean' ||
+    d.expires_at !== undefined;
+  if (hasNewApiSignature) {
+    return NEW_API_QUOTA_DIVISOR;
+  }
+
+  return NEW_API_QUOTA_DIVISOR;
+}
 
 const BALANCE_CANDIDATES = [
   'data.quota', 'data.totalBalance', 'data.balance', 'data.remaining', 'data.total_available',
@@ -576,12 +605,17 @@ export async function queryBalance(entry, options = {}) {
       const d = tokenRes.ok && tokenRes.json ? (tokenRes.json.data || tokenRes.json) : null;
       const hasFields = d && (typeof d.total_granted === 'number' || typeof d.total_available === 'number' || typeof d.total_used === 'number' || typeof d.unlimited_quota === 'boolean');
       if (hasFields) {
-        const maxVal = Math.max(Number(d.total_granted || 0), Number(d.total_available || 0), Number(d.total_used || 0));
-        const divisor = maxVal > 10000 ? 500000 : 1;
+        const divisor = resolveTokenUsageDivisor(d);
         const unlimited = Boolean(d.unlimited_quota);
-        const totalUsd = unlimited ? null : roundUsd(Number(d.total_granted || 0) / divisor);
-        const usedUsd = roundUsd(Number(d.total_used || 0) / divisor);
-        const remainingUsd = unlimited ? null : (d.total_available !== undefined ? roundUsd(Number(d.total_available) / divisor) : roundUsd(Math.max(0, (totalUsd || 0) - usedUsd)));
+        const totalRaw = Number(d.total_granted || 0);
+        const usedRaw = Number(d.total_used || 0);
+        const totalUsd = unlimited ? null : roundUsd(totalRaw / divisor);
+        const usedUsd = roundUsd(usedRaw / divisor);
+        const remainingUsd = unlimited
+          ? null
+          : (d.total_available !== undefined
+            ? roundUsd(Number(d.total_available) / divisor)
+            : roundUsd(Math.max(0, totalRaw - usedRaw) / divisor));
         return {
           ok: true, unlimited, totalUsd, usedUsd, remainingUsd, currency: '$', scope: 'token',
           expiresAt: d.expires_at && Number(d.expires_at) > 0 ? new Date(Number(d.expires_at) * 1000).toISOString().slice(0, 10) : null,

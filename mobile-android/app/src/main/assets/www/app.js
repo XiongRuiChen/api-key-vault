@@ -11,6 +11,7 @@
   var STORAGE_THEME_KEY = 'api_key_vault_theme';
   var STORAGE_CLIP_TTL_KEY = 'akv_mobile_clip_ttl';
   var STORAGE_LAN_URL_KEY = 'akv_mobile_lan_url';
+  var LEGACY_STORAGE_LAN_URL_KEY = 'akv_mobile_last_lan_url';
   var WEB_FALLBACK_SALT = 'akv-mobile-web-fallback-v1';
 
   var THEMES = {
@@ -864,10 +865,48 @@
   }
 
   function genId() {
-    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-      return window.crypto.randomUUID();
+    var cryptoObj = (typeof window !== 'undefined' && window.crypto) || (typeof globalThis !== 'undefined' && globalThis.crypto);
+    if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+      return cryptoObj.randomUUID();
     }
-    return 'id_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      var bytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(bytes);
+      // RFC 4122 UUID v4：设置版本位 (0100) 与变体位 (10xx)
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      var hex = [];
+      for (var i = 0; i < 16; i++) {
+        hex.push((bytes[i] < 16 ? '0' : '') + bytes[i].toString(16));
+      }
+      return (
+        hex[0] + hex[1] + hex[2] + hex[3] + '-' +
+        hex[4] + hex[5] + '-' +
+        hex[6] + hex[7] + '-' +
+        hex[8] + hex[9] + '-' +
+        hex[10] + hex[11] + hex[12] + hex[13] + hex[14] + hex[15]
+      );
+    }
+    throw new Error('当前运行环境缺少安全随机数生成器 (crypto.getRandomValues)');
+  }
+
+  function loadSavedLanUrl() {
+    try {
+      var current = localStorage.getItem(STORAGE_LAN_URL_KEY);
+      var legacy = localStorage.getItem(LEGACY_STORAGE_LAN_URL_KEY);
+      if (current) {
+        if (legacy !== null) {
+          localStorage.removeItem(LEGACY_STORAGE_LAN_URL_KEY);
+        }
+        return current;
+      }
+      if (legacy) {
+        localStorage.setItem(STORAGE_LAN_URL_KEY, legacy);
+        localStorage.removeItem(LEGACY_STORAGE_LAN_URL_KEY);
+        return legacy;
+      }
+    } catch (_) {}
+    return '';
   }
 
   function maskKey(key) {
@@ -2567,7 +2606,10 @@
     }
 
     // 记忆最近使用的局域网地址（仅去掉 http://，显式保留 https:// 前缀）
-    try { localStorage.setItem('akv_mobile_last_lan_url', baseUrl.replace(/^http:\/\//i, '')); } catch (_) {}
+    try {
+      localStorage.setItem(STORAGE_LAN_URL_KEY, baseUrl.replace(/^http:\/\//i, ''));
+      localStorage.removeItem(LEGACY_STORAGE_LAN_URL_KEY);
+    } catch (_) {}
 
     dom.btnLanConnect.disabled = true;
     dom.btnLanConnect.textContent = isHttps ? '正在校验 HTTPS 证书指纹...' : '正在连接桌面端...';
@@ -4028,10 +4070,8 @@
     });
 
     // Tab 2: 局域网同步与密传
-    try {
-      var savedLanUrl = localStorage.getItem(STORAGE_LAN_URL_KEY);
-      if (savedLanUrl) dom.lanUrlInput.value = savedLanUrl;
-    } catch (_) {}
+    var savedLanUrl = loadSavedLanUrl();
+    if (savedLanUrl && dom.lanUrlInput) dom.lanUrlInput.value = savedLanUrl;
     dom.btnScanQr.addEventListener('click', handleScanQr);
     if (dom.lanUrlInput) {
       dom.lanUrlInput.addEventListener('input', function () {
@@ -4463,13 +4503,11 @@
     applyTheme(state.theme, false);
     bindEvents();
     enhanceMobileSelects();
-    // 回填上次记住的局域网地址
-    try {
-      var savedLan = localStorage.getItem('akv_mobile_last_lan_url');
-      if (savedLan && dom.lanUrlInput && !dom.lanUrlInput.value) {
-        dom.lanUrlInput.value = savedLan;
-      }
-    } catch (_) {}
+    // 回填上次记住的局域网地址（兼容旧键平滑迁移）
+    var savedLan = loadSavedLanUrl();
+    if (savedLan && dom.lanUrlInput && !dom.lanUrlInput.value) {
+      dom.lanUrlInput.value = savedLan;
+    }
     syncLanFpFieldState();
     initAutoLockWatcher();
     refreshAuthView();

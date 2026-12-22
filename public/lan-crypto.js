@@ -17,6 +17,36 @@
   var PROTOCOL_VERSION = 1;
   var AAD_STRING = 'akv-lan-drop-v1';
 
+  // ==================== 原生加密能力探测（零顶层 import，兼容浏览器 <script> / Node ESM / CJS） ====================
+
+  var NODE_CRYPTO = null;
+  (function detectNodeCrypto() {
+    try {
+      if (typeof process !== 'undefined' && process && process.versions && process.versions.node) {
+        if (typeof process.getBuiltinModule === 'function') {
+          NODE_CRYPTO = process.getBuiltinModule('crypto') || null;
+        } else if (typeof require === 'function') {
+          NODE_CRYPTO = require('crypto') || null;
+        }
+      }
+    } catch (_) {
+      NODE_CRYPTO = null;
+    }
+  })();
+
+  // 判断当前环境是否具备可用 WebCrypto SubtleCrypto（安全上下文 / HTTPS / localhost / Node 20+）
+  function hasWebCryptoSubtle() {
+    return (
+      typeof globalThis !== 'undefined' &&
+      !!globalThis.crypto &&
+      !!globalThis.crypto.subtle &&
+      typeof globalThis.crypto.subtle.importKey === 'function' &&
+      typeof globalThis.crypto.subtle.encrypt === 'function' &&
+      typeof globalThis.crypto.subtle.decrypt === 'function' &&
+      typeof globalThis.crypto.subtle.digest === 'function'
+    );
+  }
+
   // ==================== 基础字节与编解码工具 ====================
 
   // 将字符串编码为 UTF-8 字节数组
@@ -193,6 +223,11 @@
       globalThis.crypto.getRandomValues(buf);
       return buf;
     }
+    if (NODE_CRYPTO && typeof NODE_CRYPTO.randomBytes === 'function') {
+      var nativeBuf = NODE_CRYPTO.randomBytes(length);
+      for (var n = 0; n < length; n++) buf[n] = nativeBuf[n];
+      return buf;
+    }
     if (typeof require === 'function') {
       try {
         var nodeCrypto = require('crypto');
@@ -336,9 +371,28 @@
     return out;
   }
 
-  // 计算字节数组的 SHA-256 摘要
-  function sha256Bytes(data) {
+  // 计算字节数组的 SHA-256 摘要（纯 JS 实现）
+  function sha256BytesPure(data) {
     return sha256FromState(SHA256_INIT, 0, data);
+  }
+
+  // 计算字节数组的 SHA-256 摘要（Node 环境下优先原生加速，否则回退纯 JS）
+  function sha256Bytes(data) {
+    if (NODE_CRYPTO && typeof NODE_CRYPTO.createHash === 'function') {
+      var digest = NODE_CRYPTO.createHash('sha256').update(data).digest();
+      return new Uint8Array(digest.buffer, digest.byteOffset, digest.byteLength).slice();
+    }
+    return sha256BytesPure(data);
+  }
+
+  // 异步计算 SHA-256 摘要（安全上下文优先 WebCrypto 硬件加速，否则自动回退同步实现）
+  async function sha256Async(dataInput) {
+    var bytes = dataInput instanceof Uint8Array ? dataInput : utf8Encode(String(dataInput));
+    if (hasWebCryptoSubtle()) {
+      var digestBuf = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+      return new Uint8Array(digestBuf);
+    }
+    return sha256Bytes(bytes);
   }
 
   // 计算字符串或字节数组的 SHA-256 小写十六进制摘要
@@ -973,8 +1027,8 @@
     }
   }
 
-  // AES-256-GCM 加密，返回 { ciphertext, tag }（结束后擦除轮密钥与敏感中间态）
-  function aes256GcmEncrypt(key, iv, plaintext, aad) {
+  // AES-256-GCM 加密（纯 JS 实现），返回 { ciphertext, tag }（结束后擦除轮密钥与敏感中间态）
+  function aes256GcmEncryptPure(key, iv, plaintext, aad) {
     if (iv.length !== IV_LENGTH) {
       throw new Error('AES-256-GCM IV 长度必须为 12 字节');
     }
@@ -1017,8 +1071,33 @@
     }
   }
 
-  // AES-256-GCM 解密并校验认证标签（结束后擦除轮密钥与敏感中间态）
-  function aes256GcmDecrypt(key, iv, ciphertext, tag, aad) {
+  // AES-256-GCM 加密（Node 环境下优先原生 OpenSSL 加速，否则回退纯 JS）
+  function aes256GcmEncrypt(key, iv, plaintext, aad) {
+    if (key.length !== KEY_LENGTH) {
+      throw new Error('AES-256 密钥长度必须为 32 字节');
+    }
+    if (iv.length !== IV_LENGTH) {
+      throw new Error('AES-256-GCM IV 长度必须为 12 字节');
+    }
+    if (NODE_CRYPTO && typeof NODE_CRYPTO.createCipheriv === 'function') {
+      var cipher = NODE_CRYPTO.createCipheriv('aes-256-gcm', key, iv);
+      if (aad && aad.length > 0) {
+        cipher.setAAD(aad);
+      }
+      var part1 = cipher.update(plaintext);
+      var part2 = cipher.final();
+      var ct = new Uint8Array(part1.length + part2.length);
+      ct.set(part1, 0);
+      ct.set(part2, part1.length);
+      var authTag = cipher.getAuthTag();
+      var tag = new Uint8Array(authTag.buffer, authTag.byteOffset, authTag.byteLength).slice();
+      return { ciphertext: ct, tag: tag };
+    }
+    return aes256GcmEncryptPure(key, iv, plaintext, aad);
+  }
+
+  // AES-256-GCM 解密（纯 JS 实现）并校验认证标签（结束后擦除轮密钥与敏感中间态）
+  function aes256GcmDecryptPure(key, iv, ciphertext, tag, aad) {
     if (iv.length !== IV_LENGTH) {
       throw new Error('密文格式无效：IV 长度不正确');
     }
@@ -1064,6 +1143,93 @@
     }
   }
 
+  // AES-256-GCM 解密（Node 环境下优先原生 OpenSSL 加速，否则回退纯 JS）
+  function aes256GcmDecrypt(key, iv, ciphertext, tag, aad) {
+    if (key.length !== KEY_LENGTH) {
+      throw new Error('AES-256 密钥长度必须为 32 字节');
+    }
+    if (iv.length !== IV_LENGTH) {
+      throw new Error('密文格式无效：IV 长度不正确');
+    }
+    if (tag.length !== TAG_LENGTH) {
+      throw new Error('密文格式无效：认证标签长度不正确');
+    }
+    if (NODE_CRYPTO && typeof NODE_CRYPTO.createDecipheriv === 'function') {
+      var decipher = NODE_CRYPTO.createDecipheriv('aes-256-gcm', key, iv);
+      if (aad && aad.length > 0) {
+        decipher.setAAD(aad);
+      }
+      decipher.setAuthTag(tag);
+      try {
+        var part1 = decipher.update(ciphertext);
+        var part2 = decipher.final();
+        var plain = new Uint8Array(part1.length + part2.length);
+        plain.set(part1, 0);
+        plain.set(part2, part1.length);
+        return plain;
+      } catch (_) {
+        throw new Error('解密失败：PIN 码错误或密文已被篡改');
+      }
+    }
+    return aes256GcmDecryptPure(key, iv, ciphertext, tag, aad);
+  }
+
+  // 异步 AES-256-GCM 加密（安全上下文优先 WebCrypto 硬件加速，明文 HTTP 等非安全上下文自动回退同步实现）
+  async function aes256GcmEncryptAsync(key, iv, plaintext, aad) {
+    if (key.length !== KEY_LENGTH) {
+      throw new Error('AES-256 密钥长度必须为 32 字节');
+    }
+    if (iv.length !== IV_LENGTH) {
+      throw new Error('AES-256-GCM IV 长度必须为 12 字节');
+    }
+    if (hasWebCryptoSubtle()) {
+      var subtle = globalThis.crypto.subtle;
+      var cryptoKey = await subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['encrypt']);
+      var params = { name: 'AES-GCM', iv: iv, tagLength: TAG_LENGTH * 8 };
+      if (aad && aad.length > 0) {
+        params.additionalData = aad;
+      }
+      var sealed = new Uint8Array(await subtle.encrypt(params, cryptoKey, plaintext));
+      var splitAt = sealed.length - TAG_LENGTH;
+      return {
+        ciphertext: sealed.slice(0, splitAt),
+        tag: sealed.slice(splitAt)
+      };
+    }
+    return aes256GcmEncrypt(key, iv, plaintext, aad);
+  }
+
+  // 异步 AES-256-GCM 解密（安全上下文优先 WebCrypto 硬件加速，明文 HTTP 等非安全上下文自动回退同步实现）
+  async function aes256GcmDecryptAsync(key, iv, ciphertext, tag, aad) {
+    if (key.length !== KEY_LENGTH) {
+      throw new Error('AES-256 密钥长度必须为 32 字节');
+    }
+    if (iv.length !== IV_LENGTH) {
+      throw new Error('密文格式无效：IV 长度不正确');
+    }
+    if (tag.length !== TAG_LENGTH) {
+      throw new Error('密文格式无效：认证标签长度不正确');
+    }
+    if (hasWebCryptoSubtle()) {
+      var subtle = globalThis.crypto.subtle;
+      var cryptoKey = await subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['decrypt']);
+      var params = { name: 'AES-GCM', iv: iv, tagLength: TAG_LENGTH * 8 };
+      if (aad && aad.length > 0) {
+        params.additionalData = aad;
+      }
+      var combined = concatBytes([ciphertext, tag]);
+      try {
+        var plainBuf = await subtle.decrypt(params, cryptoKey, combined);
+        return new Uint8Array(plainBuf);
+      } catch (_) {
+        throw new Error('解密失败：PIN 码错误或密文已被篡改');
+      } finally {
+        combined.fill(0);
+      }
+    }
+    return aes256GcmDecrypt(key, iv, ciphertext, tag, aad);
+  }
+
   // ==================== 业务层协议封装 ====================
 
   // 派生 PIN 认证哈希：sha256Hex('akv-lan-pin:' + sessionSalt + ':' + pin)
@@ -1099,7 +1265,7 @@
     var aad = utf8Encode(AAD_STRING);
     var encrypted;
     try {
-      encrypted = aes256GcmEncrypt(key, iv, plaintext, aad);
+      encrypted = await aes256GcmEncryptAsync(key, iv, plaintext, aad);
     } finally {
       plaintext.fill(0);
       key.fill(0);
@@ -1156,7 +1322,7 @@
     var aad = utf8Encode(AAD_STRING);
     var plaintext = null;
     try {
-      plaintext = aes256GcmDecrypt(key, iv, ct, tag, aad);
+      plaintext = await aes256GcmDecryptAsync(key, iv, ct, tag, aad);
 
       var jsonText;
       try {
@@ -1295,6 +1461,75 @@
 
     var aad = utf8Encode(AAD_STRING_V2);
     var plaintext = aes256GcmDecrypt(key, iv, ct, tag, aad);
+    try {
+      var jsonText;
+      try {
+        jsonText = utf8Decode(plaintext);
+      } catch (_) {
+        throw new Error('解密失败：明文 UTF-8 编码损坏');
+      }
+      try {
+        return JSON.parse(jsonText);
+      } catch (_) {
+        throw new Error('解密失败：明文不是有效的 JSON 数据');
+      }
+    } finally {
+      plaintext.fill(0);
+    }
+  }
+
+  // 异步使用 256-bit 高熵原始密钥执行 AES-256-GCM 加密（安全上下文优先 WebCrypto 硬件加速，非安全上下文透明回退）
+  async function encryptWithRawKeyAsync(rawKeyBytes, payloadObj) {
+    var key = normalizeRawKey(rawKeyBytes);
+    var jsonStr = JSON.stringify(payloadObj);
+    if (typeof jsonStr !== 'string') {
+      throw new Error('待加密数据无法序列化为 JSON');
+    }
+    var plaintext = utf8Encode(jsonStr);
+    var iv = randomBytes(IV_LENGTH);
+    var aad = utf8Encode(AAD_STRING_V2);
+    var encrypted;
+    try {
+      encrypted = await aes256GcmEncryptAsync(key, iv, plaintext, aad);
+    } finally {
+      plaintext.fill(0);
+    }
+
+    return {
+      v: PROTOCOL_VERSION_V2,
+      alg: 'AES-256-GCM',
+      kdf: 'RAW-256',
+      iv: bytesToBase64(iv),
+      tag: bytesToBase64(encrypted.tag),
+      ct: bytesToBase64(encrypted.ciphertext)
+    };
+  }
+
+  // 异步使用 256-bit 高熵原始密钥执行 AES-256-GCM 解密（安全上下文优先 WebCrypto 硬件加速，非安全上下文透明回退）
+  async function decryptWithRawKeyAsync(rawKeyBytes, envelope) {
+    var key = normalizeRawKey(rawKeyBytes);
+    if (!envelope || typeof envelope !== 'object') {
+      throw new Error('密文信封无效：缺少信封对象');
+    }
+    if (envelope.v !== PROTOCOL_VERSION_V2) {
+      throw new Error('不支持的 v2 加密协议版本');
+    }
+    if (envelope.alg !== 'AES-256-GCM') {
+      throw new Error('不支持的加密算法');
+    }
+    if (typeof envelope.iv !== 'string' || typeof envelope.tag !== 'string' || typeof envelope.ct !== 'string') {
+      throw new Error('密文信封无效：缺少必要的加密字段');
+    }
+
+    var iv = base64ToBytes(envelope.iv);
+    var tag = base64ToBytes(envelope.tag);
+    var ct = base64ToBytes(envelope.ct);
+    if (iv.length !== IV_LENGTH || tag.length !== TAG_LENGTH) {
+      throw new Error('密文信封无效：IV 或认证标签长度不正确');
+    }
+
+    var aad = utf8Encode(AAD_STRING_V2);
+    var plaintext = await aes256GcmDecryptAsync(key, iv, ct, tag, aad);
     try {
       var jsonText;
       try {
@@ -1950,6 +2185,7 @@
     decryptPayload: decryptPayload,
     // 基础原语与编解码导出
     sha256: sha256Bytes,
+    sha256Async: sha256Async,
     hmacSha256: hmacSha256,
     hkdfSha256: hkdfSha256,
     pbkdf2Sha256: pbkdf2Sha256,
@@ -1962,6 +2198,8 @@
     },
     aesGcmEncrypt: aes256GcmEncrypt,
     aesGcmDecrypt: aes256GcmDecrypt,
+    aesGcmEncryptAsync: aes256GcmEncryptAsync,
+    aesGcmDecryptAsync: aes256GcmDecryptAsync,
     deriveKey: deriveSessionKey,
     encryptMessage: encryptPayload,
     decryptMessage: decryptPayload,
@@ -1974,6 +2212,8 @@
     // v2 高熵密钥加密与 SPAKE2 PAKE 协议
     encryptWithRawKey: encryptWithRawKey,
     decryptWithRawKey: decryptWithRawKey,
+    encryptWithRawKeyAsync: encryptWithRawKeyAsync,
+    decryptWithRawKeyAsync: decryptWithRawKeyAsync,
     spake2DeriveW: spake2DeriveW,
     spake2DeriveWAsync: spake2DeriveWAsync,
     spake2ClientInit: spake2ClientInit,
@@ -1982,6 +2222,14 @@
     spake2ClientFinish: spake2ClientFinish,
     spake2Rfc9382Eval: spake2Rfc9382Eval,
     signLanRequest: signLanRequest,
+    // 原生加速能力探测与纯 JS 对照原语（便于跨路径逐字节互通测试）
+    hasWebCryptoSubtle: hasWebCryptoSubtle,
+    hasNodeCrypto: function () { return !!NODE_CRYPTO; },
+    _pure: {
+      sha256: sha256BytesPure,
+      aesGcmEncrypt: aes256GcmEncryptPure,
+      aesGcmDecrypt: aes256GcmDecryptPure
+    },
     // P-256 曲线校验辅助（便于测试验证）
     _p256: {
       P: P256_P,

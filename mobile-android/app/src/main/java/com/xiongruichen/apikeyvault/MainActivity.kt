@@ -4,6 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -40,8 +43,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var biometricAuth: BiometricVaultAuth
     private lateinit var vaultBridge: VaultBridge
-    @Volatile
-    private var isInBackground = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoLockGuard = AutoLockGuard(nowProvider = { SystemClock.elapsedRealtime() })
+    private var pendingDeferredLock: Runnable? = null
 
     // 待回调的异步原生请求状态
     private var qrResultCallback: ((ok: Boolean, content: String?, error: String?) -> Unit)? = null
@@ -51,6 +55,7 @@ class MainActivity : AppCompatActivity() {
 
     // ZXing 竖屏二维码扫描启动器
     private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        clearAutoLockSuppression()
         val callback = qrResultCallback
         qrResultCallback = null
         if (callback == null) return@registerForActivityResult
@@ -67,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private val exportFileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
+        clearAutoLockSuppression()
         val content = pendingExportContent
         val callback = exportResultCallback
         pendingExportContent = null
@@ -92,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private val importFileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        clearAutoLockSuppression()
         val callback = importResultCallback
         importResultCallback = null
         if (callback == null) return@registerForActivityResult
@@ -251,6 +258,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * 为应用内合法拉起的子 Activity（扫码 / SAF）或生物识别弹窗登记有限时长单次免锁豁免
+     */
+    internal fun suppressNextAutoLock(windowMs: Long = AutoLockGuard.DEFAULT_SUPPRESS_WINDOW_MS) {
+        autoLockGuard.suppressNextAutoLock(windowMs)
+    }
+
+    /**
+     * 及时清除尚未消费的免锁豁免标记，避免后续正常切后台跳过自动锁库
+     */
+    internal fun clearAutoLockSuppression() {
+        autoLockGuard.clearSuppression()
+    }
+
+    /**
      * 启动 ZXing 竖屏二维码扫描
      */
     fun launchQrScanner(onResult: (ok: Boolean, content: String?, error: String?) -> Unit) {
@@ -264,8 +285,10 @@ class MainActivity : AppCompatActivity() {
             setOrientationLocked(true)
         }
         try {
+            suppressNextAutoLock()
             qrScanLauncher.launch(options)
         } catch (e: Exception) {
+            clearAutoLockSuppression()
             qrResultCallback = null
             onResult(false, null, "无法启动相机扫码：${e.message ?: "未知错误"}")
         }
@@ -282,8 +305,10 @@ class MainActivity : AppCompatActivity() {
         pendingExportContent = content
         exportResultCallback = onResult
         try {
+            suppressNextAutoLock()
             exportFileLauncher.launch(filename)
         } catch (e: Exception) {
+            clearAutoLockSuppression()
             pendingExportContent = null
             exportResultCallback = null
             onResult(false, "无法打开导出选择器：${e.message ?: "未知错误"}")
@@ -298,8 +323,10 @@ class MainActivity : AppCompatActivity() {
     ) {
         importResultCallback = onResult
         try {
+            suppressNextAutoLock()
             importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
         } catch (e: Exception) {
+            clearAutoLockSuppression()
             importResultCallback = null
             onResult(false, null, null, "无法打开文件选择器：${e.message ?: "未知错误"}")
         }
@@ -320,23 +347,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        isInBackground = false
+    private fun cancelPendingDeferredLock() {
+        pendingDeferredLock?.let { mainHandler.removeCallbacks(it) }
+        pendingDeferredLock = null
     }
 
-    override fun onStop() {
-        isInBackground = true
+    private fun performBackgroundLock() {
+        if (this::vaultBridge.isInitialized) {
+            vaultBridge.lockVaultSession()
+        }
         if (this::webView.isInitialized) {
             webView.evaluateJavascript(
                 "if (typeof window.__onAppBackground === 'function') { window.__onAppBackground(); }",
                 null
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        cancelPendingDeferredLock()
+        if (autoLockGuard.onForeground()) {
+            performBackgroundLock()
+        }
+    }
+
+    override fun onStop() {
+        cancelPendingDeferredLock()
+        val decision = autoLockGuard.onBackground()
+        if (decision.shouldLockNow) {
+            performBackgroundLock()
+        } else if (decision.deferLockDelayMs > 0L) {
+            val task = Runnable {
+                pendingDeferredLock = null
+                if (autoLockGuard.onDeferredLockTimerFired()) {
+                    performBackgroundLock()
+                }
+            }
+            pendingDeferredLock = task
+            mainHandler.postDelayed(task, decision.deferLockDelayMs)
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
+        cancelPendingDeferredLock()
+        autoLockGuard.reset()
         if (this::vaultBridge.isInitialized) {
             vaultBridge.destroy()
         }

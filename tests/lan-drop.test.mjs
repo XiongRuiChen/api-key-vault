@@ -6,6 +6,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import '../public/lan-crypto.js';
@@ -1235,4 +1236,110 @@ test('LAN Drop v0.1.8：MHF AAD 绑定、revokeDevice 轮换 roomKeyHex、多提
   } finally {
     await manager.stop();
   }
+});
+
+test('LanCrypto 原生加速路径（WebCrypto Subtle / Node crypto）与纯 JS 实现 100% 逐字节互通及明文 HTTP 回退', async () => {
+  // 1. SHA-256 三路径（纯 JS / Node 原生同步 / WebCrypto 异步）逐字节一致
+  assert.equal(LanCrypto.hasWebCryptoSubtle(), true);
+  const shaInputs = [
+    new Uint8Array(0),
+    new TextEncoder().encode('hello lan-crypto'),
+    new TextEncoder().encode('中文密钥与多分组哈希校验-'.repeat(20)),
+  ];
+  for (const input of shaInputs) {
+    const pureDigest = LanCrypto._pure.sha256(input);
+    const syncDigest = LanCrypto.sha256(input);
+    const asyncDigest = await LanCrypto.sha256Async(input);
+    const nodeDigest = new Uint8Array(crypto.createHash('sha256').update(input).digest());
+    assert.equal(LanCrypto.bytesToHex(syncDigest), LanCrypto.bytesToHex(pureDigest));
+    assert.equal(LanCrypto.bytesToHex(asyncDigest), LanCrypto.bytesToHex(pureDigest));
+    assert.equal(LanCrypto.bytesToHex(asyncDigest), LanCrypto.bytesToHex(nodeDigest));
+  }
+
+  // 2. AES-256-GCM 原语三路径（纯 JS / Node 原生同步 / WebCrypto 异步）密文与认证标签逐字节完全一致
+  const key = new Uint8Array(crypto.randomBytes(32));
+  const iv = new Uint8Array(crypto.randomBytes(12));
+  const cases = [
+    { plaintext: new Uint8Array(0), aad: new Uint8Array(0) },
+    { plaintext: new TextEncoder().encode('short'), aad: new TextEncoder().encode('akv-lan-drop-v2') },
+    { plaintext: new Uint8Array(crypto.randomBytes(4099)), aad: new TextEncoder().encode('aad-large-payload') },
+  ];
+
+  for (const c of cases) {
+    const pureEnc = LanCrypto._pure.aesGcmEncrypt(key, iv, c.plaintext, c.aad);
+    const syncEnc = LanCrypto.aesGcmEncrypt(key, iv, c.plaintext, c.aad);
+    const asyncEnc = await LanCrypto.aesGcmEncryptAsync(key, iv, c.plaintext, c.aad);
+
+    assert.equal(LanCrypto.bytesToHex(syncEnc.ciphertext), LanCrypto.bytesToHex(pureEnc.ciphertext));
+    assert.equal(LanCrypto.bytesToHex(syncEnc.tag), LanCrypto.bytesToHex(pureEnc.tag));
+    assert.equal(LanCrypto.bytesToHex(asyncEnc.ciphertext), LanCrypto.bytesToHex(pureEnc.ciphertext));
+    assert.equal(LanCrypto.bytesToHex(asyncEnc.tag), LanCrypto.bytesToHex(pureEnc.tag));
+
+    // 交叉解密验证
+    const decPureFromAsync = LanCrypto._pure.aesGcmDecrypt(key, iv, asyncEnc.ciphertext, asyncEnc.tag, c.aad);
+    const decAsyncFromPure = await LanCrypto.aesGcmDecryptAsync(key, iv, pureEnc.ciphertext, pureEnc.tag, c.aad);
+    const decSyncFromAsync = LanCrypto.aesGcmDecrypt(key, iv, asyncEnc.ciphertext, asyncEnc.tag, c.aad);
+    assert.equal(LanCrypto.bytesToHex(decPureFromAsync), LanCrypto.bytesToHex(c.plaintext));
+    assert.equal(LanCrypto.bytesToHex(decAsyncFromPure), LanCrypto.bytesToHex(c.plaintext));
+    assert.equal(LanCrypto.bytesToHex(decSyncFromAsync), LanCrypto.bytesToHex(c.plaintext));
+
+    // 篡改 tag 必须三路径均抛出异常
+    const badTag = new Uint8Array(pureEnc.tag);
+    badTag[0] ^= 0xff;
+    assert.throws(() => LanCrypto._pure.aesGcmDecrypt(key, iv, pureEnc.ciphertext, badTag, c.aad));
+    assert.throws(() => LanCrypto.aesGcmDecrypt(key, iv, pureEnc.ciphertext, badTag, c.aad));
+    await assert.rejects(() => LanCrypto.aesGcmDecryptAsync(key, iv, pureEnc.ciphertext, badTag, c.aad));
+  }
+
+  // 3. encryptWithRawKeyAsync / decryptWithRawKeyAsync 与同步版双向互通
+  const rawKeyHex = crypto.randomBytes(32).toString('hex');
+  const payload = { text: 'sk-async-webcrypto-interop-测试', count: 42, nested: [1, true, 'ok'] };
+
+  const envAsync = await LanCrypto.encryptWithRawKeyAsync(rawKeyHex, payload);
+  assert.equal(envAsync.v, 2);
+  assert.equal(envAsync.alg, 'AES-256-GCM');
+  assert.equal(envAsync.kdf, 'RAW-256');
+  assert.deepEqual(LanCrypto.decryptWithRawKey(rawKeyHex, envAsync), payload);
+  assert.deepEqual(await LanCrypto.decryptWithRawKeyAsync(rawKeyHex, envAsync), payload);
+
+  const envSync = LanCrypto.encryptWithRawKey(rawKeyHex, payload);
+  assert.deepEqual(await LanCrypto.decryptWithRawKeyAsync(rawKeyHex, envSync), payload);
+
+  // 4. 模拟浏览器明文 HTTP 非安全上下文（无 globalThis.crypto.subtle、无 process/require），验证经典 <script> 加载与纯 JS 透明回退
+  const scriptSrc = fs.readFileSync(path.join(PUBLIC_DIR, 'lan-crypto.js'), 'utf8');
+  const browserSandbox = {
+    window: null,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    Uint32Array,
+    Int16Array,
+    BigInt,
+    setTimeout,
+    crypto: {
+      getRandomValues(arr) {
+        return crypto.webcrypto.getRandomValues(arr);
+      },
+    },
+  };
+  browserSandbox.window = browserSandbox;
+  browserSandbox.globalThis = browserSandbox;
+  vm.runInNewContext(scriptSrc, browserSandbox, { filename: 'lan-crypto.js' });
+
+  const BrowserLanCrypto = browserSandbox.LanCrypto;
+  assert.ok(BrowserLanCrypto);
+  assert.equal(BrowserLanCrypto.hasWebCryptoSubtle(), false);
+  assert.equal(BrowserLanCrypto.hasNodeCrypto(), false);
+
+  // 浏览器纯 JS 回退加密 -> Node WebCrypto 解密，以及反向解密
+  const httpEnv = await BrowserLanCrypto.encryptWithRawKeyAsync(rawKeyHex, payload);
+  assert.deepEqual(await LanCrypto.decryptWithRawKeyAsync(rawKeyHex, httpEnv), payload);
+  const decInBrowser = await BrowserLanCrypto.decryptWithRawKeyAsync(rawKeyHex, envAsync);
+  assert.deepEqual(JSON.parse(JSON.stringify(decInBrowser)), payload);
+
+  const httpHash = await BrowserLanCrypto.sha256Async('fallback-check');
+  assert.equal(
+    BrowserLanCrypto.bytesToHex(httpHash),
+    crypto.createHash('sha256').update('fallback-check').digest('hex'),
+  );
 });
