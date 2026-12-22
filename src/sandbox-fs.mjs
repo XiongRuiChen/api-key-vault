@@ -229,7 +229,7 @@ export function resolveSandboxRoot(rawRoot) {
  * @returns {{ absPath: string, relNormalized: string }}
  */
 function resolveSafeTarget(rootReal, relPath, { mustExist = false } = {}) {
-  const cleanRel = String(relPath || '').trim().replace(/^[/\\]+/, '');
+  const cleanRel = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
   if (cleanRel.includes('\0')) {
     throw new Error('拒绝访问：路径包含非法空字节');
   }
