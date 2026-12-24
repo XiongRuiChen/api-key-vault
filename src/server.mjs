@@ -338,15 +338,21 @@ if (isMainModule()) {
     console.log(`加密数据目录: ${app.dataDir}`);
     console.log(`VAULT_READY_URL=${url}`);
   };
+  let fallbackTried = false;
+  app.server.once('listening', onListening);
   app.server.on('error', (err) => {
-    if (err?.code === 'EADDRINUSE' && process.env.VAULT_AUTO_PORT === '1') {
-      console.warn(`端口 ${DEFAULT_PORT} 已被占用，正在自动分配空闲端口...`);
-      return app.server.listen(0, DEFAULT_HOST, onListening);
+    const isPortBlocked = err?.code === 'EADDRINUSE' || err?.code === 'EACCES';
+    const allowAutoFallback = process.env.VAULT_AUTO_PORT === '1' || (!process.env.PORT && err?.code === 'EACCES');
+    if (isPortBlocked && allowAutoFallback && !fallbackTried) {
+      fallbackTried = true;
+      const reason = err.code === 'EACCES' ? '被系统保留或无权限绑定（常见于 Windows Hyper-V / WinNAT 动态端口保留）' : '已被占用';
+      console.warn(`端口 ${DEFAULT_PORT} ${reason}，正在自动分配空闲端口...`);
+      return app.server.listen(0, DEFAULT_HOST);
     }
     console.error('服务启动失败:', err);
     process.exit(1);
   });
-  app.server.listen(DEFAULT_PORT, DEFAULT_HOST, onListening);
+  app.server.listen(DEFAULT_PORT, DEFAULT_HOST);
 
   // 桌面启动器父进程存活看门狗：当父进程关闭或崩溃导致 stdin 管道断开时，自动上锁并退出
   if (process.env.VAULT_WATCH_STDIN === '1') {
