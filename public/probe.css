@@ -47,15 +47,15 @@
 }
 
 .studio-title {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text);
 }
 
 .studio-sub {
   font-size: 11px;
-  color: var(--accent);
+  color: var(--text-3);
   max-width: 180px;
   white-space: nowrap;
   overflow: hidden;
@@ -65,8 +65,9 @@
 .studio-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex: 1 1 420px;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 360px;
   min-width: 240px;
 }
 
@@ -79,18 +80,18 @@
 }
 
 .studio-select {
-  width: 132px;
+  width: 120px;
   flex-shrink: 0;
 }
 
 .studio-select-sm {
-  width: 96px;
+  width: 92px;
 }
 
 .studio-model-combo {
-  flex: 1 1 160px;
-  min-width: 140px;
-  max-width: 240px;
+  flex: 1 1 140px;
+  min-width: 128px;
+  max-width: 220px;
 }
 
 .studio-fetch-btn {
@@ -123,9 +124,22 @@
 }
 
 .studio-tokens {
-  width: 72px !important;
+  width: 76px !important;
   text-align: center;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+
+.welcome-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.welcome-chip .ic {
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
 }
 
 .studio-effort-select {

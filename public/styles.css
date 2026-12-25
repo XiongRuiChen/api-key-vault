@@ -238,7 +238,7 @@
   --blur: blur(28px) saturate(175%);
   --blur-strong: blur(36px) saturate(185%);
 
-  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --noise: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
 }
 
@@ -258,11 +258,19 @@ body {
 body {
   font-family: var(--font-sans);
   font-size: 14px;
+  line-height: 1.55;
+  line-break: strict;
   background: var(--bg-grad);
   background-attachment: fixed;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
-  transition: background 0.4s ease, color 0.3s ease;
+  transition: background-color 0.28s var(--ease), color 0.22s var(--ease);
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
 }
 
 .hidden {
@@ -271,6 +279,7 @@ body {
 
 .mono {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .ic {
@@ -280,7 +289,7 @@ body {
   flex-shrink: 0;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -305,64 +314,9 @@ body {
   background: transparent;
 }
 
-/* 背景光斑（缓慢漂移） */
+/* 静谧背景层：移除漂浮色块光斑与无限循环动画，保持内容主体清晰 */
 .ambient-bg {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.orb {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(90px);
-  opacity: 0.9;
-  will-change: transform;
-}
-
-.orb-1 {
-  width: 520px;
-  height: 520px;
-  top: -160px;
-  left: 8%;
-  background: var(--orb-1);
-  animation: drift1 26s ease-in-out infinite alternate;
-}
-
-.orb-2 {
-  width: 460px;
-  height: 460px;
-  top: 30%;
-  right: -120px;
-  background: var(--orb-2);
-  animation: drift2 32s ease-in-out infinite alternate;
-}
-
-.orb-3 {
-  width: 560px;
-  height: 560px;
-  bottom: -220px;
-  left: 30%;
-  background: var(--orb-3);
-  animation: drift3 38s ease-in-out infinite alternate;
-}
-
-@keyframes drift1 {
-  to { transform: translate(140px, 90px) scale(1.1); }
-}
-
-@keyframes drift2 {
-  to { transform: translate(-160px, -80px) scale(0.92); }
-}
-
-@keyframes drift3 {
-  to { transform: translate(-120px, -110px) scale(1.08); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .orb { animation: none; }
+  display: none;
 }
 
 /* =========================================================
@@ -1306,16 +1260,16 @@ select option {
 }
 
 .tag-pill {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: var(--r-xl);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-2);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
 }
 
 .tag-pill:hover {
@@ -2423,18 +2377,16 @@ select option {
 
 .toast.err::before {
   background: var(--err);
-  box-shadow: 0 0 8px var(--err);
 }
 
 .toast.warn::before {
   background: var(--warn);
-  box-shadow: 0 0 8px var(--warn);
 }
 
 .toast.leaving {
   opacity: 0;
   transform: translateX(16px);
-  transition: all 0.25s ease;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
 }
 
 @keyframes slideIn {
@@ -4152,65 +4104,65 @@ select {
   border-radius: 50% !important;
 }
 
-/* 杂志感品牌与标题排版 */
+/* 克制清晰的 CJK 与拉丁品牌标题排版 */
 .brand-title {
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  font-size: 13.5px;
-  font-weight: 650;
+  letter-spacing: 0.02em;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .brand-sub {
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  font-size: 9.5px;
-  color: var(--accent);
-  margin-top: 3px;
+  letter-spacing: 0;
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 2px;
 }
 
 .auth-eyebrow {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   color: var(--accent);
   margin-bottom: 8px;
 }
 
 .auth-card h1 {
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   font-size: 20px;
   font-weight: 600;
 }
 
 .nav-heading {
-  letter-spacing: 0.14em;
-  font-size: 10.5px;
+  letter-spacing: 0;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .page-heading h1 {
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
   font-weight: 600;
 }
 
-/* 统计卡片 01–04 建筑序标与细线强调 */
+/* 统计卡片 01–04 建筑序标与等宽数字 */
 .stat-label {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0;
   color: var(--text-3);
+}
+
+.stat-value {
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-idx {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--accent);
-  letter-spacing: 0.06em;
+  letter-spacing: 0;
 }
 
 /* 编辑弹窗 Tab 01 / 02 / 03 序标 */
@@ -4617,19 +4569,9 @@ select {
   }
 }
 
-/* 7. 预警横条与健康状态呼吸微光 + Toast 建筑左轨 */
+/* 7. 预警横条与 Toast 建筑左轨（移除非实时呼吸循环动画） */
 .alert-strip:not(.hidden) {
-  animation: acc-reveal 0.26s var(--ease) both;
-}
-
-.alert-pill.tone-err .dot,
-.alert-pill.tone-warn .dot {
-  animation: calm-breathe 2.8s ease-in-out infinite;
-}
-
-@keyframes calm-breathe {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.55; transform: scale(0.86); }
+  animation: acc-reveal 0.22s var(--ease) both;
 }
 
 .toast {
@@ -4713,10 +4655,9 @@ select {
 }
 
 .auth-brand-mark {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   color: var(--text-3);
 }
 
