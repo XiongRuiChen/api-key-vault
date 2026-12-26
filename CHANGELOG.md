@@ -2,6 +2,17 @@
 
 All notable changes to **API Key Vault** are documented in this file.
 
+## [0.1.10] - 2026-12-27
+
+### Bug Fixes
+- **Android Biometric Enrollment under Native Session Mode**: Fixed enabling fingerprint/face unlock failing with "主密码不能为空" when `state.masterPassword` is intentionally omitted from WebView JS memory. Added a dedicated `#biometric-verify-modal` on-demand password prompt (cleared on close/lock) and disk-envelope verification in `VaultBridge.enableBiometric()` before sealing into `AndroidKeyStore`.
+- **Windows Hyper-V / WinNAT Port Exclusion (`EACCES`)**: Extended `src/server.mjs` port auto-fallback (`listen(0)`) to handle `EACCES` in addition to `EADDRINUSE`, and used `server.once('listening', ...)` to avoid duplicate readiness logs on fallback.
+
+### UI Polish
+- **Desktop & Probe Studio Redline Pass**: Fixed `.studio-controls` topbar overlap in Probe Studio, removed drifting background blur orbs and idle looping animations, eliminated `transition: all` in favor of explicit property transitions on `cubic-bezier(0.22, 1, 0.36, 1)`, replaced Probe Studio quick-prompt emojis with unified stroke-1.5 SVG icons, and tightened CJK typography (`line-break: strict`, `text-wrap: balance`, `tabular-nums`).
+
+---
+
 ## [0.1.9] - 2026-12-22
 
 ### Engineering Governance, Stability & P1/P2 Completion

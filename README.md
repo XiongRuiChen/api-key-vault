@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/XiongRuiChen/api-key-vault/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.9-18181b?style=flat-square&logo=github" alt="Release v0.1.9" />
+    <img src="https://img.shields.io/badge/Release-v0.1.10-18181b?style=flat-square&logo=github" alt="Release v0.1.10" />
   </a>
   <img src="https://img.shields.io/badge/Node.js-20%2B%20零依赖-6366f1?style=flat-square&logo=node.js&logoColor=white" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Crypto-scrypt%20%2B%20AES--256--GCM-10b981?style=flat-square" alt="Encryption" />
@@ -151,7 +151,7 @@ flowchart LR
     SYNC <-->|端到端加密同步| KT
 ```
 
-| 安全维度 | 当前实现（v0.1.9） | 明确边界与说明 |
+| 安全维度 | 当前实现（v0.1.10） | 明确边界与说明 |
 | :--- | :--- | :--- |
 | **静态加密存储** | 原生 `scrypt (N=65536, r=8, p=1)` + `AES-256-GCM` + `AAD v2` + 严格长度校验 | 磁盘零明文；已解锁时内存驻留明文，不防御已被提权入侵本机的恶意程序内存转储 |
 | **局域网同步协议** | RFC 9382 SPAKE2 (P-256) + RFC 7914 `scrypt` MHF + 256-bit `roomKey` + HMAC/Nonce 防重放 + 单 IP/跨 IP 自动轮换 PIN + 可选本地自签 HTTPS（详见 [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)） | 默认关闭、纯内存中转、吊销设备同步轮换 `roomKey`；高敏同步优先推荐带证书指纹固定的 Android 客户端 |
@@ -179,8 +179,8 @@ flowchart LR
 
 | 平台 | 发布包 | 说明 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.9-win-x64.zip` | 绿色便携包，解压后双击 `APIKeyVault.exe` 启动（系统自带 WebView2，需 Node.js 20+） |
-| **Android 8.0+** | `APIKeyVault-v0.1.9-android.apk` | 固定正式签名，支持从 `v0.1.6+` 无缝覆盖安装，内置离线加密库与扫码同步 |
+| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.10-win-x64.zip` | 绿色便携包，解压后双击 `APIKeyVault.exe` 启动（系统自带 WebView2，需 Node.js 20+） |
+| **Android 8.0+** | `APIKeyVault-v0.1.10-android.apk` | 固定正式签名，支持从 `v0.1.6+` 无缝覆盖安装，内置离线加密库与扫码同步 |
 
 > **升级提示**：Windows 便携版升级时保留原有的 `data/` 目录、覆盖其余文件即可；右键系统托盘图标可一键创建桌面快捷方式、打开加密数据目录或切换关闭驻留托盘。
 

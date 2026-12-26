@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/XiongRuiChen/api-key-vault/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.9-18181b?style=flat-square&logo=github" alt="Release v0.1.9" />
+    <img src="https://img.shields.io/badge/Release-v0.1.10-18181b?style=flat-square&logo=github" alt="Release v0.1.10" />
   </a>
   <img src="https://img.shields.io/badge/Node.js-20%2B%20Zero--Dep-6366f1?style=flat-square&logo=node.js&logoColor=white" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Crypto-scrypt%20%2B%20AES--256--GCM-10b981?style=flat-square" alt="Encryption" />
@@ -151,7 +151,7 @@ flowchart LR
     SYNC <-->|E2E Encrypted Sync| KT
 ```
 
-| Security Layer | Implementation (v0.1.9) | Explicit Boundary |
+| Security Layer | Implementation (v0.1.10) | Explicit Boundary |
 | :--- | :--- | :--- |
 | **Encryption at Rest** | Native `scrypt (N=65536, r=8, p=1)` + `AES-256-GCM` + `AAD v2` + strict length checks | Zero plaintext on disk; unlocked entries reside in process RAM and cannot defend against privileged memory-dumping malware |
 | **LAN Sync Protocol** | RFC 9382 SPAKE2 (P-256) + RFC 7914 `scrypt` MHF + 256-bit `roomKey` + HMAC/nonce anti-replay + per-IP & cross-IP PIN auto-rotation + optional self-signed HTTPS (see [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)) | Off by default, RAM-only relay, `roomKey` rotated on device revoke; offline Android app with native cert pinning is recommended for highest-sensitivity sync |
@@ -179,8 +179,8 @@ Grab the latest release from **[GitHub Releases](https://github.com/XiongRuiChen
 
 | Platform | Asset | Notes |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.9-win-x64.zip` | Portable bundle—extract and double-click `APIKeyVault.exe` (built-in WebView2, requires Node.js 20+) |
-| **Android 8.0+** | `APIKeyVault-v0.1.9-android.apk` | Stably signed release APK for seamless upgrades from `v0.1.6+`, offline vault & QR sync |
+| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.10-win-x64.zip` | Portable bundle—extract and double-click `APIKeyVault.exe` (built-in WebView2, requires Node.js 20+) |
+| **Android 8.0+** | `APIKeyVault-v0.1.10-android.apk` | Stably signed release APK for seamless upgrades from `v0.1.6+`, offline vault & QR sync |
 
 > **Upgrading**: Keep your existing `data/` folder and overwrite the remaining files on Windows. Right-click the system tray icon to create a Desktop shortcut, open `data/`, or toggle minimize-to-tray.
 
