@@ -98,6 +98,7 @@ export function lockVault(reason) {
   closeEntryModal();
   closeChangePasswordModal();
   closeImportVerifyModal();
+  closeBiometricVerifyModal();
   closeConfirm(true);
   refreshAuthView();
   if (reason) showToast(reason, '');
@@ -772,43 +773,110 @@ export async function handleChangePasswordSubmit(e) {
   }
 }
 
-export async function handleBiometricToggleChange() {
-  if (dom.biometricToggle.checked) {
-    const res = await bridge.enableBiometric(state.masterPassword, false);
-    if (res && res.requiresFallbackConfirm) {
-      dom.biometricToggle.checked = false;
-      const confirmMsg = res.message ||
-        '当前设备不支持硬件级强生物识别 Keystore 绑定，启用后将以降级模式（应用层生物识别门控）保护主密码。是否确认在应用层降级模式下继续启用？';
-      const proceed = await confirmAsync(
-        '启用应用层降级生物识别',
-        confirmMsg,
-        { okText: '确认降级启用', cancelText: '取消', okClass: 'btn btn-warn' }
-      );
-      if (!proceed) {
-        renderSettingsInfo();
-        return;
-      }
-      const fallbackRes = await bridge.enableBiometric(state.masterPassword, true);
-      if (fallbackRes && fallbackRes.ok) {
-        state.deviceInfo = bridge.getDeviceInfo();
-        renderSettingsInfo();
-        showToast('已启用生物识别解锁（应用层降级模式）', 'ok');
-      } else {
-        state.deviceInfo = bridge.getDeviceInfo();
-        renderSettingsInfo();
-        showToast((fallbackRes && fallbackRes.error) || '启用生物识别失败', 'err');
-      }
+export function openBiometricVerifyModal() {
+  if (!dom.biometricVerifyModal) return;
+  if (dom.biometricVerifyPassword) dom.biometricVerifyPassword.value = '';
+  if (dom.biometricVerifyError) {
+    dom.biometricVerifyError.textContent = '';
+    dom.biometricVerifyError.classList.add('hidden');
+  }
+  dom.biometricVerifyModal.classList.remove('hidden');
+  setTimeout(function () {
+    if (dom.biometricVerifyPassword) dom.biometricVerifyPassword.focus();
+  }, 60);
+}
+
+export function closeBiometricVerifyModal() {
+  if (dom.biometricVerifyPassword) dom.biometricVerifyPassword.value = '';
+  if (dom.biometricVerifyError) {
+    dom.biometricVerifyError.textContent = '';
+    dom.biometricVerifyError.classList.add('hidden');
+  }
+  if (dom.biometricVerifyModal) dom.biometricVerifyModal.classList.add('hidden');
+  renderSettingsInfo();
+}
+
+async function enrollBiometricWithPassword(masterPassword) {
+  const res = await bridge.enableBiometric(masterPassword, false);
+  if (res && res.requiresFallbackConfirm) {
+    dom.biometricToggle.checked = false;
+    const confirmMsg = res.message ||
+      '当前设备不支持硬件级强生物识别 Keystore 绑定，启用后将以降级模式（应用层生物识别门控）保护主密码。是否确认在应用层降级模式下继续启用？';
+    const proceed = await confirmAsync(
+      '启用应用层降级生物识别',
+      confirmMsg,
+      { okText: '确认降级启用', cancelText: '取消', okClass: 'btn btn-warn' }
+    );
+    if (!proceed) {
+      renderSettingsInfo();
+      return { ok: false, cancelled: true };
+    }
+    const fallbackRes = await bridge.enableBiometric(masterPassword, true);
+    state.deviceInfo = bridge.getDeviceInfo();
+    renderSettingsInfo();
+    if (fallbackRes && fallbackRes.ok) {
+      showToast('已启用生物识别解锁（应用层降级模式）', 'ok');
+      return { ok: true };
+    }
+    return { ok: false, error: (fallbackRes && fallbackRes.error) || '启用生物识别失败' };
+  }
+  state.deviceInfo = bridge.getDeviceInfo();
+  renderSettingsInfo();
+  if (res && res.ok) {
+    showToast('已启用指纹 / 面容生物识别解锁', 'ok');
+    return { ok: true };
+  }
+  return { ok: false, error: (res && res.error) || '启用生物识别失败' };
+}
+
+async function handleBiometricVerifySubmit(e) {
+  e.preventDefault();
+  if (!dom.biometricVerifyPassword) return;
+  const pw = dom.biometricVerifyPassword.value;
+  if (!pw) {
+    if (dom.biometricVerifyError) {
+      dom.biometricVerifyError.textContent = '请输入当前主密码';
+      dom.biometricVerifyError.classList.remove('hidden');
+    }
+    return;
+  }
+  if (dom.biometricVerifyError) dom.biometricVerifyError.classList.add('hidden');
+  if (dom.btnBiometricVerifyOk) {
+    dom.btnBiometricVerifyOk.disabled = true;
+    dom.btnBiometricVerifyOk.textContent = '验证中...';
+  }
+  try {
+    const result = await enrollBiometricWithPassword(pw);
+    if (result.ok || result.cancelled) {
+      closeBiometricVerifyModal();
       return;
     }
-    if (res && res.ok) {
-      state.deviceInfo = bridge.getDeviceInfo();
-      renderSettingsInfo();
-      showToast('已启用指纹 / 面容生物识别解锁', 'ok');
+    if (dom.biometricVerifyError) {
+      dom.biometricVerifyError.textContent = result.error || '启用生物识别失败';
+      dom.biometricVerifyError.classList.remove('hidden');
     } else {
+      showToast(result.error || '启用生物识别失败', 'err');
+    }
+  } finally {
+    if (dom.btnBiometricVerifyOk) {
+      dom.btnBiometricVerifyOk.disabled = false;
+      dom.btnBiometricVerifyOk.textContent = '验证并启用';
+    }
+  }
+}
+
+export async function handleBiometricToggleChange() {
+  if (dom.biometricToggle.checked) {
+    // 原生会话模式下主密码不常驻 JS 内存，需弹窗验证一次当前主密码后再封装入 Keystore
+    if (!state.masterPassword) {
       dom.biometricToggle.checked = false;
-      state.deviceInfo = bridge.getDeviceInfo();
-      renderSettingsInfo();
-      showToast((res && res.error) || '启用生物识别失败', 'err');
+      openBiometricVerifyModal();
+      return;
+    }
+    const result = await enrollBiometricWithPassword(state.masterPassword);
+    if (!result.ok && !result.cancelled) {
+      dom.biometricToggle.checked = false;
+      showToast(result.error || '启用生物识别失败', 'err');
     }
   } else {
     bridge.clearBiometric();
@@ -1044,6 +1112,17 @@ export function bindVaultEvents() {
   if (dom.importVerifyModal) {
     dom.importVerifyModal.addEventListener('click', function (e) {
       if (e.target === dom.importVerifyModal) closeImportVerifyModal();
+    });
+  }
+  if (dom.biometricVerifyForm) {
+    dom.biometricVerifyForm.addEventListener('submit', handleBiometricVerifySubmit);
+  }
+  if (dom.btnBiometricVerifyCancel) {
+    dom.btnBiometricVerifyCancel.addEventListener('click', closeBiometricVerifyModal);
+  }
+  if (dom.biometricVerifyModal) {
+    dom.biometricVerifyModal.addEventListener('click', function (e) {
+      if (e.target === dom.biometricVerifyModal) closeBiometricVerifyModal();
     });
   }
   dom.btnImportVault.addEventListener('click', function () { handleImportVaultFile(true); });

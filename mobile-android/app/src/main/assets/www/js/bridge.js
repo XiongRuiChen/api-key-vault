@@ -875,6 +875,13 @@ export const dom = {
   btnImportVerifyCancel: document.getElementById('btn-import-verify-cancel'),
   btnImportVerifyOk: document.getElementById('btn-import-verify-ok'),
 
+  biometricVerifyModal: document.getElementById('biometric-verify-modal'),
+  biometricVerifyForm: document.getElementById('biometric-verify-form'),
+  biometricVerifyPassword: document.getElementById('biometric-verify-password'),
+  biometricVerifyError: document.getElementById('biometric-verify-error'),
+  btnBiometricVerifyCancel: document.getElementById('btn-biometric-verify-cancel'),
+  btnBiometricVerifyOk: document.getElementById('btn-biometric-verify-ok'),
+
   clipboardPill: document.getElementById('clipboard-pill'),
   clipboardPillText: document.getElementById('clipboard-pill-text'),
   toastContainer: document.getElementById('toast-container'),

@@ -621,6 +621,22 @@ class VaultBridge(
                 put("error", "主密码不能为空")
             }.toString()
         }
+        // 在写入硬件 Keystore 前先校验主密码与当前本地加密库一致，避免误封装错误密码
+        val diskEnvelope = loadVaultFile()
+        if (diskEnvelope.isNotEmpty()) {
+            try {
+                val verified = VaultCrypto.decryptVaultSession(diskEnvelope, masterPassword)
+                Arrays.fill(verified.key, 0.toByte())
+                Arrays.fill(verified.salt, 0.toByte())
+            } catch (_: Exception) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("action", "enable")
+                    put("data", JSONObject.NULL)
+                    put("error", "当前主密码错误，请重新输入")
+                }.toString()
+            }
+        }
         if (!biometricAuth.canAuthenticate()) {
             return JSONObject().apply {
                 put("ok", false)

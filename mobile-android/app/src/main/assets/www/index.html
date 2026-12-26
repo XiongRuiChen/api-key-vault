@@ -685,6 +685,27 @@
   </div>
 
   <!-- =========================================================
+       启用生物识别主密码校验对话框（原生会话模式下按需验密）
+       ========================================================= -->
+  <div id="biometric-verify-modal" class="dialog-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="biometric-verify-title">
+    <div class="glass-panel dialog-card">
+      <h3 id="biometric-verify-title" class="dialog-title">验证主密码以启用生物识别</h3>
+      <p class="dialog-message">为避免主密码明文常驻内存，启用指纹 / 面容解锁前需验证一次当前主密码，验证通过后将封装至系统 Keystore。</p>
+      <form id="biometric-verify-form" autocomplete="off">
+        <div class="field">
+          <label for="biometric-verify-password">当前主密码 *</label>
+          <input id="biometric-verify-password" type="password" placeholder="输入当前保险库主密码" autocomplete="current-password" required>
+        </div>
+        <div id="biometric-verify-error" class="form-error hidden" role="alert"></div>
+        <div class="dialog-actions">
+          <button type="button" id="btn-biometric-verify-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" id="btn-biometric-verify-ok" class="btn btn-primary">验证并启用</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
        通用确认对话框
        ========================================================= -->
   <div id="confirm-modal" class="dialog-backdrop hidden" role="dialog" aria-modal="true">
