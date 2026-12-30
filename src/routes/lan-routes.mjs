@@ -116,21 +116,29 @@ export async function handleLanRoutes(ctx) {
     }
     await vault.verifyMasterPasswordAsync(String(body.password));
 
-    const pending = typeof lanDrop.getPendingSync === 'function' ? lanDrop.getPendingSync() : null;
-    const syncId = String(body.id || pending?.id || '').trim();
-    const hasMatchingPending = Boolean(pending && (!body.id || pending.id === body.id));
+    const requestedId = typeof body.id === 'string' ? body.id.trim() : '';
+    const pending = typeof lanDrop.getPendingSync === 'function'
+      ? lanDrop.getPendingSync(requestedId || undefined)
+      : null;
+    const syncId = String(requestedId || pending?.id || '').trim();
+    const hasMatchingPending = Boolean(pending && (!requestedId || pending.id === requestedId));
 
     let remoteEntries = body.entries;
     let remoteGroups = body.groups;
     let remoteDeletedIds = body.deletedIds;
     let decryptedOnServer = false;
 
-    // 若服务端存在匹配的待确认同步信封且支持服务端直接解密，则直接解密信封而不信任浏览器回传明文
-    if (hasMatchingPending && typeof lanDrop.decryptPendingSync === 'function') {
+    // 优先使用服务端密文直接解密，防止浏览器明文篡改与跨提案审批竞态
+    if (typeof lanDrop.decryptPendingSync === 'function') {
+      if (!hasMatchingPending) {
+        sendJson(res, 404, { ok: false, error: '待处理的同步提案不存在或已过期，请刷新后重试' });
+        return true;
+      }
       const decrypted = lanDrop.decryptPendingSync(pending.id);
-      remoteEntries = Array.isArray(decrypted?.entries) ? decrypted.entries : [];
-      remoteGroups = Array.isArray(decrypted?.groups) ? decrypted.groups : [];
-      remoteDeletedIds = decrypted?.deletedIds && typeof decrypted.deletedIds === 'object' ? decrypted.deletedIds : {};
+      const payload = decrypted?.payload && typeof decrypted.payload === 'object' ? decrypted.payload : decrypted;
+      remoteEntries = Array.isArray(payload?.entries) ? payload.entries : [];
+      remoteGroups = Array.isArray(payload?.groups) ? payload.groups : [];
+      remoteDeletedIds = payload?.deletedIds && typeof payload.deletedIds === 'object' ? payload.deletedIds : {};
       decryptedOnServer = true;
     }
 

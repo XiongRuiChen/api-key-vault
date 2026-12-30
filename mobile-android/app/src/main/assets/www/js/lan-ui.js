@@ -526,13 +526,19 @@ export async function connectLan(rawUrl, rawPin, rawFp) {
       throw new Error(extractLanError(startRes, 'SPAKE2 配对初始化失败', baseUrl));
     }
     const startData = JSON.parse(startRes.body);
-    if (!startData || !startData.ok || !startData.pairId || !startData.pB || !startData.cB) {
+    if (!startData || !startData.ok || !startData.pairId || !startData.pB) {
       throw new Error((startData && startData.error) || '桌面端返回 SPAKE2 握手响应异常');
     }
 
-    // 3. 验证服务端确认标签 cB，计算客户端确认标签 cA 并提交阶段二
+    // 3. 计算客户端确认标签 cA 并提交阶段二（服务端验证 cA 后才返回 cB 与加密房间密钥）
     const activeSalt = startData.sessionSalt || info.sessionSalt;
-    const finishLocal = window.LanCrypto.spake2ClientFinish(spakeState, activeSalt, startData.pB, startData.cB);
+    const finishLocal = window.LanCrypto.spake2ClientFinish(
+      spakeState,
+      activeSalt,
+      startData.pB,
+      startData.cB || null,
+      { deferServerConfirm: !startData.cB }
+    );
     const finishRes = await lanFetch(baseUrl + '/api/lan/pair/finish', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -548,6 +554,12 @@ export async function connectLan(rawUrl, rawPin, rawFp) {
     const finishData = JSON.parse(finishRes.body);
     if (!finishData || !finishData.ok || !finishData.sessionId || !finishData.wrappedRoomKey) {
       throw new Error((finishData && finishData.error) || '桌面端未返回有效会话或房间密钥');
+    }
+
+    // 3b. 恒定时间验证服务端确认标签 cB，防中间人伪造服务端
+    const serverCB = finishData.cB || startData.cB || '';
+    if (typeof window.LanCrypto.spake2VerifyServerConfirm === 'function') {
+      window.LanCrypto.spake2VerifyServerConfirm(finishLocal.expectedCBHex, serverCB);
     }
 
     // 4. 使用 wrapKey 解包 256-bit 高熵 roomKey

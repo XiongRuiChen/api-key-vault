@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createAppServer } from '../src/server.mjs';
+import { createAppServer, listenWithPortFallback } from '../src/server.mjs';
 
 /**
  * 使用原生 node:http 发送请求（允许自由覆盖 Host / Origin 等受限头以测试安全防护）
@@ -339,7 +339,7 @@ test('超过请求体大小上限的载荷必须被拒绝并返回 HTTP 413', as
 });
 
 test('同步回滚接口 POST /api/lan-drop/sync/rollback 拒绝缺失或错误主密码，并在密码正确时精确回滚', async () => {
-  await withIsolatedServer({}, async ({ port }) => {
+  await withIsolatedServer({}, async ({ app, port }) => {
     const masterPass = 'RollbackAuth#2026';
 
     const setupRes = await httpRequest(port, {
@@ -364,31 +364,36 @@ test('同步回滚接口 POST /api/lan-drop/sync/rollback 拒绝缺失或错误�
     });
     assert.equal(createRes.status, 201);
 
-    // 触发一次远端同步写入以生成可回滚快照
-    const applyRes = await httpRequest(port, {
+    // 无匹配的待确认提案时，sync/apply 必须 fail-closed 返回 404（禁止回退信任浏览器明文）
+    const noPendingRes = await httpRequest(port, {
       method: 'POST',
       path: '/api/lan-drop/sync/apply',
       headers: authHeaders,
       body: {
         password: masterPass,
-        deviceName: 'Test Phone',
-        entries: [
-          {
-            id: 'phone-added-1',
-            name: 'Phone Added Relay',
-            baseUrl: 'https://phone.example/v1',
-            apiKey: 'sk-phone-added-1',
-            group: '备用',
-          },
-        ],
-        groups: ['备用'],
-        deletedIds: {},
+        entries: [{ id: 'forged', name: 'Forged', baseUrl: 'https://evil.example/v1', apiKey: 'sk-evil' }],
       },
     });
-    assert.equal(applyRes.status, 200);
-    const snapshotId = applyRes.json.snapshotId;
+    assert.equal(noPendingRes.status, 404);
+
+    // 通过 vault.mergeRemoteSnapshot 生成可回滚快照
+    const mergeResult = app.vault.mergeRemoteSnapshot(
+      [
+        {
+          id: 'phone-added-1',
+          name: 'Phone Added Relay',
+          baseUrl: 'https://phone.example/v1',
+          apiKey: 'sk-phone-added-1',
+          group: '备用',
+        },
+      ],
+      ['备用'],
+      {},
+      { source: 'Test Phone' },
+    );
+    const snapshotId = mergeResult.snapshotId;
     assert.ok(snapshotId);
-    assert.equal(applyRes.json.totalEntries, 2);
+    assert.equal(mergeResult.totalEntries, 2);
 
     // 1. 缺失主密码 -> 400
     const missingPassRes = await httpRequest(port, {
@@ -899,5 +904,226 @@ test('GET /api/entries?masked=1 不泄露任何明文 Key，GET /api/entries/:id
     });
     assert.equal(notFoundSecret.status, 404);
     assert.equal(notFoundSecret.json?.ok, false);
+  });
+});
+
+test('Windows Hyper-V / WinNAT 端口保留（EACCES）与端口占用（EADDRINUSE）自动回退回归测试', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-hyperv-port-'));
+  const app = createAppServer({ dataDir, port: 3842 });
+  const origListen = app.server.listen.bind(app.server);
+  let listenCalls = 0;
+
+  try {
+    // 1. 模拟 Windows Hyper-V / WinNAT 保留 3842 端口触发 EACCES (-4092)
+    app.server.listen = function mockHyperVListen(p, h, ...rest) {
+      listenCalls += 1;
+      if (listenCalls === 1 && p === 3842) {
+        process.nextTick(() => {
+          const err = Object.assign(new Error('listen EACCES: permission denied 127.0.0.1:3842'), {
+            code: 'EACCES',
+            errno: -4092,
+            syscall: 'listen',
+            address: h,
+            port: p,
+          });
+          app.server.emit('error', err);
+        });
+        return app.server;
+      }
+      return origListen(p, h, ...rest);
+    };
+
+    const fallbacks = [];
+    const bound = await listenWithPortFallback(app.server, {
+      host: '127.0.0.1',
+      port: 3842,
+      allowAutoPort: false,
+      explicitPort: false,
+      onFallback: (info) => fallbacks.push(info),
+    });
+
+    assert.equal(bound.fellBack, true);
+    assert.ok(bound.port > 0 && bound.port !== 3842, '应自动分配有效空闲端口');
+    assert.equal(listenCalls, 2);
+    assert.equal(fallbacks.length, 1);
+    assert.equal(fallbacks[0].code, 'EACCES');
+    assert.match(fallbacks[0].reason, /Hyper-V/);
+
+    // 验证回退后的真实服务可正常响应 HTTP 请求
+    const statusRes = await httpRequest(bound.port, { method: 'GET', path: '/api/status' });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.json?.ok, true);
+  } finally {
+    app.server.listen = origListen;
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+
+  // 2. 真实端口占用（EADDRINUSE）：开启 allowAutoPort 时应回退；显式指定 PORT 且关闭 allowAutoPort 时应快速失败
+  const blocker = http.createServer((_req, res) => res.end('ok'));
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const occupiedPort = blocker.address().port;
+
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'akv-eaddrinuse-'));
+  const appAuto = createAppServer({ dataDir: dir2, port: occupiedPort });
+  const appStrict = createAppServer({ dataDir: dir2, port: occupiedPort });
+  try {
+    const autoBound = await listenWithPortFallback(appAuto.server, {
+      host: '127.0.0.1',
+      port: occupiedPort,
+      allowAutoPort: true,
+      explicitPort: true,
+    });
+    assert.equal(autoBound.fellBack, true);
+    assert.ok(autoBound.port > 0 && autoBound.port !== occupiedPort);
+
+    await assert.rejects(
+      () => listenWithPortFallback(appStrict.server, {
+        host: '127.0.0.1',
+        port: occupiedPort,
+        allowAutoPort: false,
+        explicitPort: true,
+      }),
+      (err) => err?.code === 'EADDRINUSE',
+    );
+  } finally {
+    await appAuto.close();
+    await appStrict.close();
+    await new Promise((resolve) => blocker.close(resolve));
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('红队回归：真实 LAN Drop 端到端双向同步保留手机独有条目（decryptPendingSync.payload 正确解包）与畸形 URL 不崩服', async () => {
+  await import('../public/lan-crypto.js');
+  const LanCrypto = globalThis.LanCrypto;
+
+  await withIsolatedServer({}, async ({ app, port }) => {
+    const masterPass = 'RealSyncE2E#2026';
+    const setupRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/setup',
+      body: { password: masterPass },
+    });
+    assert.equal(setupRes.status, 200);
+    const authHeaders = { 'x-vault-token': setupRes.json.token };
+
+    // 桌面端先存一条本地站点
+    const deskCreate = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/entries',
+      headers: authHeaders,
+      body: {
+        name: 'Desktop Relay',
+        baseUrl: 'https://desktop.relay/v1',
+        apiKey: 'sk-desktop-only-1',
+        group: '主力',
+      },
+    });
+    assert.equal(deskCreate.status, 201);
+
+    // 启动真实 LAN Drop 并模拟手机端 SPAKE2 配对 + 提交加密同步提案
+    const startRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/lan-drop/start',
+      headers: authHeaders,
+      body: { ip: '127.0.0.1' },
+    });
+    assert.equal(startRes.status, 200);
+    const lanBase = `http://127.0.0.1:${startRes.json.port}`;
+    const pin = startRes.json.pin;
+
+    const info = await (await fetch(`${lanBase}/api/lan/info`)).json();
+    const cs = LanCrypto.spake2ClientInit(pin, info.sessionSalt);
+    const ps = await (await fetch(`${lanBase}/api/lan/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Pixel-Test', pA: cs.pAHex }),
+    })).json();
+    assert.equal(ps.cB, undefined);
+    const cf = LanCrypto.spake2ClientFinish(cs, ps.sessionSalt, ps.pB, null, { deferServerConfirm: true });
+    const pf = await (await fetch(`${lanBase}/api/lan/pair/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairId: ps.pairId, cA: cf.cAHex }),
+    })).json();
+    LanCrypto.spake2VerifyServerConfirm(cf.expectedCBHex, pf.cB);
+    const { roomKeyHex } = LanCrypto.decryptWithRawKey(cf.wrapKeyHex, pf.wrappedRoomKey);
+
+    // 手机提交包含手机独有条目的加密提案
+    const mobileEnv = LanCrypto.encryptWithRawKey(roomKeyHex, {
+      entries: [
+        {
+          id: 'mobile-unique-001',
+          name: 'Mobile Unique Relay',
+          baseUrl: 'https://mobile.unique/v1',
+          apiKey: 'sk-mobile-unique-secret',
+          group: '手机分组',
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      groups: ['手机分组'],
+      deletedIds: {},
+    });
+    const propPath = '/api/lan/sync/propose';
+    const propBodyStr = JSON.stringify({ deviceName: 'Pixel-Test', envelope: mobileEnv, summary: { entryCount: 1, groupCount: 1 } });
+    const ts = String(Date.now());
+    const nonce = 'e2e-sync-nonce-001';
+    const sig = LanCrypto.signLanRequest(cf.authKeyHex, 'POST', propPath, ts, nonce, propBodyStr);
+    const propRes = await fetch(`${lanBase}${propPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Lan-Session': pf.sessionId,
+        'X-Lan-Ts': ts,
+        'X-Lan-Nonce': nonce,
+        'X-Lan-Sig': sig,
+      },
+      body: propBodyStr,
+    });
+    assert.equal(propRes.status, 201);
+    const { id: syncId } = await propRes.json();
+
+    // 桌面端仅传 id + password 执行 sync/apply：服务端必须正确解包 decrypted.payload 并合并手机独有条目
+    const applyRes = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/lan-drop/sync/apply',
+      headers: authHeaders,
+      body: { id: syncId, password: masterPass },
+    });
+    assert.equal(applyRes.status, 200);
+    assert.equal(applyRes.json?.decryptedOnServer, true);
+    assert.equal(applyRes.json?.publishedId, syncId);
+    assert.equal(applyRes.json?.entriesList?.length, 2, '桌面端必须完整保留自身与手机端独有条目');
+    assert.ok(applyRes.json.entriesList.some((e) => e.id === 'mobile-unique-001' && e.apiKey === 'sk-mobile-unique-secret'));
+
+    // 手机端拉取合并结果，应同时包含桌面和手机两条站点
+    const resPath = `/api/lan/sync/result/${encodeURIComponent(syncId)}`;
+    const ts2 = String(Date.now());
+    const nonce2 = 'e2e-sync-nonce-002';
+    const sig2 = LanCrypto.signLanRequest(cf.authKeyHex, 'GET', resPath, ts2, nonce2, '');
+    const pullRes = await fetch(`${lanBase}${resPath}`, {
+      method: 'GET',
+      headers: {
+        'X-Lan-Session': pf.sessionId,
+        'X-Lan-Ts': ts2,
+        'X-Lan-Nonce': nonce2,
+        'X-Lan-Sig': sig2,
+      },
+    });
+    assert.equal(pullRes.status, 200);
+    const pullJson = await pullRes.json();
+    const mergedPlain = LanCrypto.decryptWithRawKey(roomKeyHex, pullJson.envelope);
+    assert.equal(mergedPlain.entries.length, 2);
+    assert.ok(mergedPlain.entries.some((e) => e.name === 'Desktop Relay'));
+    assert.ok(mergedPlain.entries.some((e) => e.name === 'Mobile Unique Relay'));
+
+    // [LOW-1] 畸形 URL 不应触发未捕获异常导致服务崩溃
+    const malformedRes = await httpRequest(port, {
+      method: 'GET',
+      path: '//[invalid-ipv6',
+    });
+    assert.equal(malformedRes.status, 400);
+    assert.equal(app.vault.isUnlocked(), true);
   });
 });

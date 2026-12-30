@@ -3,9 +3,13 @@
  */
 import dns from 'node:dns';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -143,6 +147,7 @@ function classifyIpv4(ip) {
   if (a === 172 && b >= 16 && b <= 31) return 'private';
   if (a === 192 && b === 168) return 'private';
   if (a === 100 && b >= 64 && b <= 127) return 'cgnat';
+  if (a === 198 && (b === 18 || b === 19)) return 'reserved'; // RFC 2544 benchmarking 198.18.0.0/15
   if (a >= 224 && a <= 239) return 'multicast';
   if (a >= 240) return 'reserved';
   return 'public';
@@ -178,21 +183,24 @@ function classifyIp(rawIp) {
       const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
       return classifyIpv4(v4);
     }
-    // NAT64 知名段 (64:ff9b::/96)
-    if (
-      groups[0] === 0x0064 &&
-      groups[1] === 0xff9b &&
-      groups[2] === 0 &&
-      groups[3] === 0 &&
-      groups[4] === 0 &&
-      groups[5] === 0
-    ) {
-      const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
-      return classifyIpv4(v4);
+    // NAT64 知名段 (64:ff9b::/96) 与 RFC 8215 本地使用段 (64:ff9b:1::/48)
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b) {
+      if (groups[2] === 0x0001) return 'private';
+      if (groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+        const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
+        return classifyIpv4(v4);
+      }
+    }
+    // 6to4 过渡地址 (2002::/16)：解出嵌入的 IPv4 地址按同规则分类
+    if (groups[0] === 0x2002) {
+      const v4 = `${(groups[1] >>> 8) & 0xff}.${groups[1] & 0xff}.${(groups[2] >>> 8) & 0xff}.${groups[2] & 0xff}`;
+      const embeddedCls = classifyIpv4(v4);
+      if (embeddedCls && embeddedCls !== 'public') return embeddedCls;
     }
 
     if ((groups[0] & 0xfe00) === 0xfc00) return 'private'; // ULA fc00::/7
     if ((groups[0] & 0xffc0) === 0xfe80) return 'link-local'; // fe80::/10
+    if ((groups[0] & 0xffc0) === 0xfec0) return 'private'; // 废弃站点本地 fec0::/10
     if ((groups[0] & 0xff00) === 0xff00) return 'multicast'; // ff00::/8
     return 'public';
   }
@@ -280,30 +288,339 @@ export function assertSafeOutboundUrl(rawUrl, { allowLocalRelay = false } = {}) 
 }
 
 /**
+ * 校验单个解析出的 IP 地址是否违反出站安全策略
+ * @param {string} host
+ * @param {string} addr
+ * @param {boolean} allowLocal
+ */
+function assertSafeResolvedIp(host, addr, allowLocal) {
+  const cls = classifyIp(addr);
+  if (cls === 'link-local') {
+    throw new Error(`安全限制：域名 ${host} 解析到链路本地/云元数据地址（${addr}），已拦截 DNS 重绑定风险`);
+  }
+  if (cls === 'multicast' || cls === 'reserved') {
+    throw new Error(`安全限制：域名 ${host} 解析到组播或保留地址（${addr}），已拦截 DNS 重绑定风险`);
+  }
+  if (!allowLocal && isPrivateOrReservedIp(addr)) {
+    throw new Error(`安全限制：域名 ${host} 解析到内网/回环/保留地址（${addr}），已拦截 DNS 重绑定风险`);
+  }
+}
+
+/**
+ * 异步校验并固定出站目标的 DNS 解析结果（一次解析同时用于安全校验与底层 TCP/TLS 连接，消除 DNS 重绑定 TOCTOU 竞态）
+ * @param {string} rawUrl
+ * @param {{ allowLocalRelay?: boolean, lookupFn?: Function }} [options]
+ * @returns {Promise<{ url: URL, host: string, allowLocal: boolean, pinnedRecords: Array<{ address: string, family: 4 | 6 }> }>}
+ */
+export async function resolveSafeOutboundTarget(rawUrl, { allowLocalRelay = false, lookupFn = null } = {}) {
+  const u = assertSafeOutboundUrl(rawUrl, { allowLocalRelay });
+  const allowLocal = Boolean(allowLocalRelay) || process.env.AKV_ALLOW_LOCAL_PROBE === '1';
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const isIpLiteral = net.isIP(host) !== 0 || classifyIp(host) !== null;
+
+  if (isIpLiteral) {
+    const normalizedV4 = parseObfuscatedIpv4(host);
+    const addr = normalizedV4 || host;
+    const family = net.isIP(addr) === 6 || addr.includes(':') ? 6 : 4;
+    return { url: u, host, allowLocal, pinnedRecords: [{ address: addr, family }] };
+  }
+
+  const resolver = typeof lookupFn === 'function' ? lookupFn : dns.promises.lookup;
+  const records = await resolver(host, { all: true, verbatim: true });
+  const list = Array.isArray(records) ? records : (records ? [records] : []);
+  const pinnedRecords = [];
+
+  for (const rec of list) {
+    const addr = typeof rec === 'string' ? rec.trim() : String(rec?.address || '').trim();
+    if (!addr) continue;
+    assertSafeResolvedIp(host, addr, allowLocal);
+    const rawFamily = typeof rec === 'object' && rec ? Number(rec.family) : 0;
+    const family = rawFamily === 6 || (rawFamily !== 4 && (net.isIP(addr) === 6 || addr.includes(':'))) ? 6 : 4;
+    pinnedRecords.push({ address: addr, family });
+  }
+
+  if (pinnedRecords.length === 0) {
+    throw new Error(`DNS 解析未返回域名 ${host} 的可用 IP 地址`);
+  }
+
+  return { url: u, host, allowLocal, pinnedRecords };
+}
+
+/**
  * 异步校验出站 URL 安全性（在静态校验基础上增加 DNS 解析校验，防御 DNS 重绑定攻击）
  * @param {string} rawUrl
  * @param {{ allowLocalRelay?: boolean, lookupFn?: Function }} [options]
  * @returns {Promise<URL>}
  */
 export async function assertSafeOutboundUrlAsync(rawUrl, { allowLocalRelay = false, lookupFn = null } = {}) {
-  const u = assertSafeOutboundUrl(rawUrl, { allowLocalRelay });
-  const allowLocal = Boolean(allowLocalRelay) || process.env.AKV_ALLOW_LOCAL_PROBE === '1';
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  const isIpLiteral = net.isIP(host) !== 0 || classifyIp(host) !== null;
+  const { url } = await resolveSafeOutboundTarget(rawUrl, { allowLocalRelay, lookupFn });
+  return url;
+}
 
-  if (!allowLocal && !isIpLiteral) {
-    const resolver = typeof lookupFn === 'function' ? lookupFn : dns.promises.lookup;
-    const records = await resolver(host, { all: true, verbatim: true });
-    const list = Array.isArray(records) ? records : (records ? [records] : []);
-    for (const rec of list) {
-      const addr = typeof rec === 'string' ? rec : rec?.address;
-      if (addr && isPrivateOrReservedIp(addr)) {
-        throw new Error(`安全限制：域名 ${host} 解析到内网/回环/保留地址（${addr}），已拦截 DNS 重绑定风险`);
-      }
+function createAbortError(message = 'The operation was aborted') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  return err;
+}
+
+/**
+ * 构造绑定固定 IP 列表的 Node net.lookup 回调，禁止底层发起二次 DNS 查询
+ * @param {Array<{ address: string, family: 4 | 6 }>} pinnedRecords
+ */
+function createPinnedLookup(pinnedRecords) {
+  return function pinnedLookup(_hostname, opts, callback) {
+    let options = opts;
+    let cb = callback;
+    if (typeof options === 'function') {
+      cb = options;
+      options = {};
     }
+    const reqFamily = options?.family === 4 || options?.family === 6 ? options.family : 0;
+    const matched = reqFamily ? pinnedRecords.filter((r) => r.family === reqFamily) : pinnedRecords;
+    if (matched.length === 0) {
+      const err = new Error(`固定 DNS 记录中不包含 IPv${reqFamily} 地址`);
+      err.code = 'ENOTFOUND';
+      process.nextTick(() => cb(err));
+      return;
+    }
+    if (options?.all) {
+      process.nextTick(() => cb(null, matched.map((r) => ({ address: r.address, family: r.family }))));
+      return;
+    }
+    process.nextTick(() => cb(null, matched[0].address, matched[0].family));
+  };
+}
+
+/**
+ * 将入参 headers（Headers / 普通对象 / 键值对数组）规范化为 Node http.request 头对象
+ * @param {HeadersInit|undefined} rawHeaders
+ * @returns {Record<string, string>}
+ */
+function normalizeOutgoingHeaders(rawHeaders) {
+  const out = {};
+  if (!rawHeaders) return out;
+  if (typeof rawHeaders.forEach === 'function') {
+    rawHeaders.forEach((v, k) => { out[k] = String(v); });
+    return out;
+  }
+  if (Array.isArray(rawHeaders)) {
+    for (const pair of rawHeaders) {
+      if (Array.isArray(pair) && pair.length >= 2) out[String(pair[0])] = String(pair[1]);
+    }
+    return out;
+  }
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (v !== undefined && v !== null) out[k] = String(v);
+  }
+  return out;
+}
+
+/**
+ * DNS 校验与底层 TCP/TLS Socket 强绑定的出站请求实现（零第三方依赖）
+ * - 先执行一次 DNS 解析并逐条校验所有返回 IP
+ * - 通过自定义 lookup 将校验通过的 IP 列表直接固定到 node:http / node:https 底层连接，杜绝二次 DNS 解析导致的重绑定竞态
+ * - 保留原始域名用于 Host 头与 TLS SNI / X.509 证书校验
+ * - 连接建立后二次断言 socket.remoteAddress，且关闭连接池复用防止跨请求套接字串用
+ * - 自动解压 gzip / deflate / br，并返回兼容 Fetch API 的响应对象（含流式 ReadableStream body）
+ * @param {string} rawUrl
+ * @param {RequestInit & { allowLocalRelay?: boolean, lookupFn?: Function }} [options]
+ */
+export async function pinnedFetch(rawUrl, options = {}) {
+  const {
+    allowLocalRelay = false,
+    lookupFn = null,
+    method = 'GET',
+    headers: rawHeaders,
+    body = null,
+    signal = null,
+  } = options || {};
+
+  if (signal?.aborted) {
+    throw createAbortError();
   }
 
-  return u;
+  const { url, host, allowLocal, pinnedRecords } = await resolveSafeOutboundTarget(rawUrl, {
+    allowLocalRelay,
+    lookupFn,
+  });
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const outHeaders = normalizeOutgoingHeaders(rawHeaders);
+  const hasHeader = (name) => Object.keys(outHeaders).some((k) => k.toLowerCase() === name);
+
+  let bodyBuf = null;
+  if (body !== null && body !== undefined) {
+    if (Buffer.isBuffer(body)) {
+      bodyBuf = body;
+    } else if (body instanceof Uint8Array) {
+      bodyBuf = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    } else {
+      bodyBuf = Buffer.from(String(body), 'utf8');
+    }
+    if (!hasHeader('content-length') && !hasHeader('transfer-encoding')) {
+      outHeaders['Content-Length'] = String(bodyBuf.byteLength);
+    }
+  }
+  if (!hasHeader('accept-encoding')) {
+    outHeaders['Accept-Encoding'] = 'gzip, deflate, br';
+  }
+
+  const isHttps = url.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const reqOpts = {
+    method: String(method || 'GET').toUpperCase(),
+    headers: outHeaders,
+    lookup: createPinnedLookup(pinnedRecords),
+    agent: false,
+    ...(isHttps && net.isIP(host) === 0 ? { servername: host } : {}),
+  };
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeStream = null;
+    let connectedRemoteIp = null;
+
+    const cleanupSignal = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const failBeforeResponse = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      const abortErr = createAbortError();
+      try { req.destroy(abortErr); } catch {}
+      if (activeStream && !activeStream.destroyed) {
+        try { activeStream.destroy(abortErr); } catch {}
+      }
+      failBeforeResponse(abortErr);
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const req = transport.request(url, reqOpts, (res) => {
+      if (settled) {
+        res.destroy();
+        return;
+      }
+
+      const remoteIp = res.socket?.remoteAddress || connectedRemoteIp;
+      if (remoteIp) {
+        try {
+          assertSafeResolvedIp(host, remoteIp, allowLocal);
+        } catch (secErr) {
+          res.destroy();
+          req.destroy();
+          return failBeforeResponse(secErr);
+        }
+      }
+
+      const webHeaders = new Headers();
+      for (const [k, v] of Object.entries(res.headers || {})) {
+        if (v === undefined) continue;
+        if (Array.isArray(v)) {
+          for (const item of v) webHeaders.append(k, String(item));
+        } else {
+          webHeaders.set(k, String(v));
+        }
+      }
+
+      const status = res.statusCode || 0;
+      const upperMethod = reqOpts.method;
+      const noBodyStatus = status === 204 || status === 304 || upperMethod === 'HEAD';
+      let nodeStream = res;
+
+      if (!noBodyStatus) {
+        const enc = String(res.headers['content-encoding'] || '').trim().toLowerCase();
+        const zlibOpts = { maxOutputLength: MAX_RESPONSE_BYTES + 1 };
+        let decoder = null;
+        if (enc === 'gzip' || enc === 'x-gzip') {
+          decoder = zlib.createGunzip(zlibOpts);
+        } else if (enc === 'deflate') {
+          decoder = zlib.createInflate(zlibOpts);
+        } else if (enc === 'br') {
+          decoder = zlib.createBrotliDecompress(zlibOpts);
+        }
+        if (decoder) {
+          res.on('error', (err) => {
+            if (!decoder.destroyed) decoder.destroy(err);
+          });
+          decoder.on('close', () => {
+            if (!res.destroyed) res.destroy();
+          });
+          nodeStream = res.pipe(decoder);
+        }
+      }
+
+      activeStream = nodeStream;
+      nodeStream.once('end', cleanupSignal);
+      nodeStream.once('close', cleanupSignal);
+      nodeStream.once('error', cleanupSignal);
+
+      const webBody = noBodyStatus ? null : Readable.toWeb(nodeStream);
+      if (noBodyStatus) {
+        res.resume();
+        cleanupSignal();
+      }
+
+      settled = true;
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: res.statusMessage || '',
+        headers: webHeaders,
+        body: webBody,
+        pinnedAddress: remoteIp || pinnedRecords[0]?.address || null,
+        async text() {
+          if (!webBody) return '';
+          return readResponseTextWithLimit({ body: webBody }, MAX_RESPONSE_BYTES);
+        },
+      });
+    });
+
+    req.on('socket', (socket) => {
+      const checkSocketIp = () => {
+        const addr = socket.remoteAddress;
+        if (!addr) return;
+        connectedRemoteIp = addr;
+        try {
+          assertSafeResolvedIp(host, addr, allowLocal);
+        } catch (secErr) {
+          req.destroy(secErr);
+        }
+      };
+      if (socket.remoteAddress) {
+        checkSocketIp();
+      } else {
+        socket.once('connect', checkSocketIp);
+      }
+    });
+
+    req.on('error', (err) => {
+      const finalErr = signal?.aborted ? createAbortError() : err;
+      if (!settled) {
+        failBeforeResponse(finalErr);
+      } else if (activeStream && !activeStream.destroyed) {
+        activeStream.destroy(finalErr);
+      }
+    });
+
+    if (bodyBuf && bodyBuf.byteLength > 0) {
+      req.end(bodyBuf);
+    } else {
+      req.end();
+    }
+  });
 }
 
 /**
@@ -528,13 +845,18 @@ export function extractUpstreamError(raw) {
  */
 export async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const { allowLocalRelay = false, maxBytes = MAX_RESPONSE_BYTES, lookupFn = null, ...fetchOptions } = options || {};
-  await assertSafeOutboundUrlAsync(url, { allowLocalRelay, lookupFn });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = performance.now();
   try {
-    const res = await fetch(url, { ...fetchOptions, redirect: 'manual', signal: controller.signal });
+    const res = await pinnedFetch(url, {
+      ...fetchOptions,
+      allowLocalRelay,
+      lookupFn,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
     assertNoRedirect(res);
     const latencyMs = Math.round(performance.now() - startedAt);
     const text = await readResponseTextWithLimit(res, maxBytes);

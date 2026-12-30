@@ -2,6 +2,25 @@
 
 All notable changes to **API Key Vault** are documented in this file.
 
+## [0.1.11] - 2026-12-30
+
+### Security (Independent Red-Team Audit & Hardening)
+- **SPAKE2 `cA`-First Confirmation Order (`CRITICAL-1`)**: Removed premature server confirmation tag `cB` from `POST /api/lan/pair/start` to eliminate an unmetered online PIN oracle that bypassed per-IP lockout and global 12-fail auto-rotation. Added per-IP concurrent pending-handshake cap (`MAX_PENDING_PAIRS_PER_IP = 3`), abandoned-handshake failure accounting, and `LanCrypto.spake2VerifyServerConfirm()` verification after `POST /api/lan/pair/finish` succeeds on `cA`.
+- **LAN Sync Server-Side Decryption Fix (`CRITICAL-2`)**: Fixed `POST /api/lan-drop/sync/apply` reading top-level `decrypted.entries` instead of `decrypted.payload.entries`, which previously dropped mobile-only entries during desktop approval.
+- **Cross-Device Sync Result Isolation (`HIGH-1`)**: Removed redundant second `/api/lan-drop/sync/publish` call in desktop `public/js/lan-ui.js`, prevented `publishSyncResult()` from downgrading `ownerSessionId` to `null`, enforced fail-closed ownership checks in `GET /api/lan/sync/result/:id`, and stopped broadcasting `sync_request` proposal IDs over LAN SSE.
+- **DNS Check Bound Directly to Network Sockets**: Added zero-dependency `pinnedFetch()` in `src/providers/sse.mjs` (wiring all outbound probe/balance/studio calls through single-lookup socket IP pinning + `socket.remoteAddress` re-assertion + `zlib` `maxOutputLength` cap + 6to4/NAT64/benchmarking range checks) and `NetworkPolicy.createSafeDns()` on Android OkHttp (`VaultBridge.kt`) to eliminate DNS rebinding TOCTOU races.
+- **Additional Hardening (`MEDIUM-1/2/3/4/5`, `LOW-1`)**: Enforced proposal ID binding & removed untrusted plaintext fallback in `sync/apply`; fixed missing/malformed remote timestamps defaulting to `Date.now()` in `sync-merge.mjs`; cleared `pendingSyncs`/`syncResults` on `revokeDevice()` and added bounded O(1)-pruned `seenNonces` + session/ticket/result caps; added strict CSP `<meta>` to Android WebView shell; tightened embedded `lan-drop.js` `postMessage` target origin; wrapped `new URL()` inside `try/catch` in `src/server.mjs`.
+
+### Bug Fixes & Real-Device Recovery
+- **Android Mini Probe Max Tokens Input**: Fixed `<input id="probe-max-tokens">` validation error ("请输入有效值") caused by `min="64" step="1024"` (changed to `step="1" inputmode="numeric"`) and added matching frosted-glass `input[type="number"]` styling without native spin buttons.
+- **Android Cross-Vendor Keystore Exception Recovery**: Extracted `BiometricKeystoreRecovery` in `BiometricVaultAuth.kt` to safely parse/validate `biometric.wrap` (preventing uncaught Base64 UI crashes), self-heal across vendor Keystore/TEE exceptions (`KeyPermanentlyInvalidatedException`, `UnrecoverableKeyException`, `InvalidKeyException`, `AEADBadTagException`, `KeyStoreException`, `ProviderException`), preserve existing Keystore keys via staged aliases if re-enrollment is cancelled, fail closed on missing strong `CryptoObject`, and use API 30+ `setUserAuthenticationParameters`.
+
+### Testing & Docs
+- Expanded test suite to **130 automated tests** (**97 Node.js `node:test`** + **33 Android JUnit**, adding DNS socket-pinning, Windows Hyper-V `EACCES` port fallback, end-to-end LAN sync, red-team SPAKE2/isolation/timestamp regressions, `BiometricRecoveryTest`, and Android Safe DNS tests).
+- Updated `docs/LAN_PROTOCOL_v2.md` to match the `cA`-first confirmation sequence and `|mhf=<mhfTag>` AAD binding.
+
+---
+
 ## [0.1.10] - 2026-12-27
 
 ### Bug Fixes

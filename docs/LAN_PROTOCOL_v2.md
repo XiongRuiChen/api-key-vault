@@ -118,11 +118,12 @@ TT = len64le(A)  || A
   || len64le(w)  || w           # 32 字节大端标量
 ```
 
-随后按 RFC 9382 Section 4 密钥调度规则派生加密根密钥 `Ke`、认证根密钥 `Ka` 与双向确认密钥 `KcA` / `KcB`（其中 `sessionSalt` 作为密钥确认阶段的关联数据 `AAD` 传入）：
+随后按 RFC 9382 Section 4 密钥调度规则派生加密根密钥 `Ke`、认证根密钥 `Ka` 与双向确认密钥 `KcA` / `KcB`（其中 `sessionSalt` 与锁定的 MHF 参数标签 `mhfTag` 共同作为密钥确认阶段的关联数据 `AAD` 传入，防止任何配对算法降级篡改）：
 
 ```text
+AAD        = UTF8(sessionSalt || "|mhf=" || mhfTag)                   # 例如 "<hex>|mhf=scrypt:16384:8:1"
 Ke || Ka   = SHA-256(TT)                                              # Ke = 前 16 字节，Ka = 后 16 字节
-KcA || KcB = HKDF-SHA256(IKM = Ka, salt = nil, info = "ConfirmationKeys" || UTF8(sessionSalt), L = 32)
+KcA || KcB = HKDF-SHA256(IKM = Ka, salt = nil, info = "ConfirmationKeys" || AAD, L = 32)
                                                                       # KcA = 前 16 字节，KcB = 后 16 字节
 cA         = HMAC-SHA256(KcA, TT)                                     # 客户端密钥确认标签（与 RFC 9382 Appendix B 一致）
 cB         = HMAC-SHA256(KcB, TT)                                     # 服务端密钥确认标签（与 RFC 9382 Appendix B 一致）
@@ -165,17 +166,17 @@ Client (Prover A)                                     Desktop LAN Server (Verifi
    |                                                              |
    |  2. POST /api/lan/pair/start  { pA, deviceName, mhf? }       |
    |------------------------------------------------------------->|
-   |  [检查 IP 限流 & pending 上限]                               |
+   |  [检查 IP 限流、单 IP 并发 pending 上限(3) & 全局 pending 上限]|
+   |  [校验 MHF 与服务端锁定策略一致，拒绝未认证降级请求]         |
    |  [校验 pA 在曲线上, 生成 y, 计算 pB, K, cB, expectedCA,      |
    |   authKey, wrapKey]                                          |
    |  [写入 pendingPairs[pairId] = { ip: clientIp, expiresAt:     |
-   |   now + 30s, expectedCA, authKey, wrapKey, deviceName }]     |
-   |  200 { ok: true, pairId, pB, cB, sessionSalt,                |
-   |        mhf, mhfParams }                                      |
+   |   now + 30s, expectedCA, cB, authKey, wrapKey, deviceName }] |
+   |  [注意: cA 先行确认顺序 — 此阶段绝不返回 cB，杜绝无计费预言机]|
+   |  200 { ok: true, pairId, pB, sessionSalt, mhf, mhfParams }   |
    |<-------------------------------------------------------------|
    |                                                              |
-   |  [校验 pB 在曲线上, 计算 K, 常数时间校验 cB]                 |
-   |  [若 cB 不匹配立即中止，不发送 cA]                           |
+   |  [校验 pB 在曲线上, 计算 K、cA 与期望值 expectedCB]          |
    |                                                              |
    |  3. POST /api/lan/pair/finish  { pairId, cA }                |
    |------------------------------------------------------------->|
@@ -183,11 +184,14 @@ Client (Prover A)                                     Desktop LAN Server (Verifi
    |  [强制校验: pending 存在 && 未超 30s TTL                     |
    |             && pending.ip === clientIp                       |
    |             && constantTimeEqual(cA, pending.expectedCA)]    |
+   |  [失败: 记录单 IP 与全局失败计数，达阈值触发 15 分钟封禁或   |
+   |         自动轮换 PIN；过期未完成的 pendingPair 同样计入失败] |
    |  [成功: 清除该 IP 失败计数, 签发 256-bit sessionId,          |
-   |         用 wrapKey 以 AES-256-GCM 封装 256-bit roomKey]      |
-   |  200 { ok: true, sessionId, deviceName, wrappedRoomKey }     |
+   |         返回 cB 并用 wrapKey 以 AES-256-GCM 封装 roomKey]    |
+   |  200 { ok: true, sessionId, deviceName, cB, wrappedRoomKey } |
    |<-------------------------------------------------------------|
    |                                                              |
+   |  [客户端恒定时间校验服务端 cB === expectedCB 后再解包 roomKey]|
    |  [用 wrapKey 解封 wrappedRoomKey 得到 roomKey]               |
 ```
 

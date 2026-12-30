@@ -509,19 +509,22 @@ class VaultBridge(
                     requestBuilder.method(method, requestBody)
                 }
 
-                val timeoutClient = if (customTimeoutMs in 1000L..300000L) {
-                    httpClient.newBuilder()
-                        .connectTimeout(minOf(customTimeoutMs, CONNECT_TIMEOUT_SEC * 1000L), TimeUnit.MILLISECONDS)
-                        .readTimeout(customTimeoutMs, TimeUnit.MILLISECONDS)
-                        .writeTimeout(maxOf(WRITE_TIMEOUT_SEC * 1000L, minOf(customTimeoutMs, 60000L)), TimeUnit.MILLISECONDS)
-                        .build()
-                } else {
-                    httpClient
-                }
+                val requirePrivateLanDns = lanOnly || (policy.isCleartext && !allowInsecureHttp)
+                val safeDns = NetworkPolicy.createSafeDns(requirePrivateLan = requirePrivateLanDns)
+                val configuredClient = httpClient.newBuilder()
+                    .dns(safeDns)
+                    .apply {
+                        if (customTimeoutMs in 1000L..300000L) {
+                            connectTimeout(minOf(customTimeoutMs, CONNECT_TIMEOUT_SEC * 1000L), TimeUnit.MILLISECONDS)
+                            readTimeout(customTimeoutMs, TimeUnit.MILLISECONDS)
+                            writeTimeout(maxOf(WRITE_TIMEOUT_SEC * 1000L, minOf(customTimeoutMs, 60000L)), TimeUnit.MILLISECONDS)
+                        }
+                    }
+                    .build()
                 val activeClient = if (pinnedCertSha256.isNotEmpty()) {
-                    LanCertPinning.buildPinnedLanClient(timeoutClient, url, pinnedCertSha256)
+                    LanCertPinning.buildPinnedLanClient(configuredClient, url, pinnedCertSha256)
                 } else {
-                    timeoutClient
+                    configuredClient
                 }
 
                 activeClient.newCall(requestBuilder.build()).execute().use { response ->

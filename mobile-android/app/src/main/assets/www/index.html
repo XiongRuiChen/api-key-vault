@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
   <meta name="theme-color" content="#140e0c">
   <meta name="color-scheme" content="dark light">
   <title>API Key Vault · 移动保险库</title>
@@ -357,7 +358,7 @@
             <div class="field-grid-2">
               <div class="field">
                 <label for="probe-max-tokens">最大 Token</label>
-                <input id="probe-max-tokens" type="number" min="64" max="131072" step="1024" value="32768" class="mono">
+                <input id="probe-max-tokens" type="number" min="64" max="131072" step="1" inputmode="numeric" value="32768" placeholder="64 ~ 131072" class="mono">
               </div>
               <div class="field">
                 <label for="probe-reasoning-effort">思考强度</label>

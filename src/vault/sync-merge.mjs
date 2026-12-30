@@ -395,7 +395,7 @@ export function mergeRemoteVaultSnapshot({
   if (deletedKeys.length > 0) {
     const surviving = [];
     for (const local of nextEntries) {
-      const delTsRaw = incomingDeleted[local.id];
+      const delTsRaw = Object.hasOwn(incomingDeleted, local.id) ? incomingDeleted[local.id] : null;
       if (typeof delTsRaw === 'string' && delTsRaw) {
         const { ms: delTime } = clampRemoteTimestamp(delTsRaw, nowMs);
         const localTime = Date.parse(local.updatedAt || local.createdAt || '') || 0;
@@ -425,6 +425,20 @@ export function mergeRemoteVaultSnapshot({
 
     if (!normalizedRemote.name && !normalizedRemote.baseUrl) continue;
 
+    // 仅使用远端真实时间戳参与冲突裁决，绝不使用 normalizeEntry 自动填充的 now 覆盖本地较新条目
+    const remoteTime = clampedUpdated.ms || clampedCreated.ms || 0;
+
+    // 若远端同时携带了针对该条目的更新/等时删除墓碑，则跳过避免已删条目复活
+    if (normalizedRemote.id && Object.hasOwn(incomingDeleted, normalizedRemote.id)) {
+      const delTsRaw = incomingDeleted[normalizedRemote.id];
+      if (typeof delTsRaw === 'string' && delTsRaw) {
+        const { ms: delTime } = clampRemoteTimestamp(delTsRaw, nowMs);
+        if (delTime > 0 && delTime >= remoteTime) {
+          continue;
+        }
+      }
+    }
+
     // 优先按精确 id 匹配，其次按规范化后的 baseUrl 匹配
     let matchIdx = -1;
     if (normalizedRemote.id) {
@@ -446,11 +460,6 @@ export function mergeRemoteVaultSnapshot({
 
     const local = nextEntries[matchIdx];
     const localTime = Date.parse(local.updatedAt || local.createdAt || '') || 0;
-    const remoteTime =
-      clampedUpdated.ms ||
-      clampedCreated.ms ||
-      Date.parse(normalizedRemote.updatedAt || normalizedRemote.createdAt || '') ||
-      0;
     const remoteIsNewer = remoteTime > localTime;
 
     const { combinedKeys, newlyMergedKeys } = reconcileEntryKeys(local, normalizedRemote);

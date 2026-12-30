@@ -628,17 +628,23 @@
         }
         return;
       }
-      if (!startRes.ok || !startData || !startData.ok || !startData.pairId || !startData.pB || !startData.cB) {
+      if (!startRes.ok || !startData || !startData.ok || !startData.pairId || !startData.pB) {
         throw new Error((startData && startData.error) || 'SPAKE2 握手初始化失败（HTTP ' + startRes.status + '）');
       }
 
       var activeSalt = String(startData.sessionSalt || state.sessionSalt);
       state.sessionSalt = activeSalt;
 
-      /* 3. 本地校验服务端确认标签 cB，若 PIN 错误立即拦截 */
+      /* 3. 计算共享点与客户端确认标签 cA（cA 先行提交，服务端限流核验 cA 后再返回 cB） */
       var finished;
       try {
-        finished = window.LanCrypto.spake2ClientFinish(clientState, activeSalt, startData.pB, startData.cB);
+        finished = window.LanCrypto.spake2ClientFinish(
+          clientState,
+          activeSalt,
+          startData.pB,
+          startData.cB || null,
+          { deferServerConfirm: !startData.cB }
+        );
       } catch (_) {
         showUnlockError('配对码错误，请核对主机端显示的 6 位数字');
         dom.pinInput.focus();
@@ -646,7 +652,7 @@
         return;
       }
 
-      /* 4. 提交客户端确认标签 cA 完成配对并获取包裹后的 256-bit 房间密钥 */
+      /* 4. 提交客户端确认标签 cA 完成配对，并核验服务端确认标签 cB 后再解包房间密钥 */
       var finishRes = await fetch('/api/lan/pair/finish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -674,6 +680,19 @@
       }
       if (!finishRes.ok || !finishData || !finishData.ok || !finishData.sessionId || !finishData.wrappedRoomKey) {
         throw new Error((finishData && finishData.error) || '配对确认失败（HTTP ' + finishRes.status + '）');
+      }
+
+      /* 4b. 校验服务端确认标签 cB（防中间人伪造服务端） */
+      var serverCB = finishData.cB || startData.cB || '';
+      if (typeof window.LanCrypto.spake2VerifyServerConfirm === 'function') {
+        try {
+          window.LanCrypto.spake2VerifyServerConfirm(finished.expectedCBHex, serverCB);
+        } catch (_) {
+          showUnlockError('服务端密钥确认失败，请重新核对配对码');
+          dom.pinInput.focus();
+          dom.pinInput.select();
+          return;
+        }
       }
 
       /* 5. 使用一次性 wrapKey 解包 256-bit 房间密钥并立即擦除临时 wrapKey */
@@ -1582,12 +1601,28 @@
         return;
       }
       if (action === 'import-vault' && isEmbedded) {
+        var targetOrigin = '';
+        try {
+          if (document.referrer) {
+            var refUrl = new URL(document.referrer);
+            if (
+              (refUrl.protocol === 'http:' || refUrl.protocol === 'https:') &&
+              (refUrl.hostname === '127.0.0.1' || refUrl.hostname === 'localhost')
+            ) {
+              targetOrigin = refUrl.origin;
+            }
+          }
+        } catch (_) {}
+        if (!targetOrigin) {
+          showToast('当前宿主来源不在本机保险库白名单内，已拒绝传输明文密钥', 'err');
+          return;
+        }
         window.parent.postMessage({
           type: 'akv-lan-import',
           text: entry.text || '',
           detectedKey: entry.detectedKey || '',
           detectedUrl: entry.detectedUrl || ''
-        }, '*');
+        }, targetOrigin);
         entry.importedToVault = true;
         renderInbox();
         showToast('已发送到保险库新建表单', 'ok');

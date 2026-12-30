@@ -221,11 +221,17 @@ export function createAppServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const addr = server.address();
     const activePort = typeof addr === 'object' && addr ? addr.port : port;
-    const urlObj = new URL(req.url || '/', `http://${host}:${activePort}`);
-    const pathname = urlObj.pathname;
     const method = req.method || 'GET';
 
     try {
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || '/', `http://${host}:${activePort}`);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: '非法请求路径' });
+      }
+      const pathname = urlObj.pathname;
+
       const denied = checkLocalAccess(req, activePort, pathname, method);
       if (denied) return sendJson(res, 403, { ok: false, error: denied });
       if (pathname === '/manifest.json' && method === 'GET') {
@@ -319,6 +325,63 @@ export function createAppServer(options = {}) {
   return { server, vault, lanDrop, start, close, getPort, dataDir };
 }
 
+/**
+ * 监听指定端口并在遭遇 EADDRINUSE / EACCES（常见于 Windows Hyper-V / WinNAT 保留端口段）时自动回退至空闲端口
+ * @param {import('node:http').Server} server
+ * @param {{ host?: string, port?: number, allowAutoPort?: boolean, explicitPort?: boolean, onFallback?: (info: { code: string, port: number, reason: string }) => void }} [options]
+ * @returns {Promise<{ port: number, host: string, fellBack: boolean, fallbackReason: string | null }>}
+ */
+export function listenWithPortFallback(server, options = {}) {
+  const listenHost = options.host || DEFAULT_HOST;
+  const listenPort = options.port !== undefined ? options.port : DEFAULT_PORT;
+  const allowAutoPort = Boolean(options.allowAutoPort);
+  const explicitPort = Boolean(options.explicitPort);
+  const onFallback = typeof options.onFallback === 'function' ? options.onFallback : null;
+
+  return new Promise((resolve, reject) => {
+    let fallbackTried = false;
+    let fallbackReason = null;
+
+    const cleanup = () => {
+      server.off('error', onError);
+      server.off('listening', onListening);
+    };
+
+    const onListening = () => {
+      cleanup();
+      const addr = server.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
+      resolve({
+        port: actualPort,
+        host: listenHost,
+        fellBack: fallbackTried,
+        fallbackReason,
+      });
+    };
+
+    const onError = (err) => {
+      const code = err?.code;
+      const isPortBlocked = code === 'EADDRINUSE' || code === 'EACCES';
+      const canFallback = allowAutoPort || (!explicitPort && code === 'EACCES');
+      if (isPortBlocked && canFallback && !fallbackTried) {
+        fallbackTried = true;
+        fallbackReason = code === 'EACCES'
+          ? '被系统保留或无权限绑定（常见于 Windows Hyper-V / WinNAT 动态端口保留）'
+          : '已被占用';
+        if (onFallback) onFallback({ code, port: listenPort, reason: fallbackReason });
+        server.listen(0, listenHost);
+        return;
+      }
+      cleanup();
+      reject(err);
+    };
+
+    server.on('error', onError);
+    server.once('listening', onListening);
+    server.listen(listenPort, listenHost);
+  });
+}
+
 function isMainModule() {
   if (!process.argv[1]) return false;
   const entryPath = path.resolve(process.argv[1]);
@@ -332,27 +395,23 @@ if (isMainModule()) {
   const app = createAppServer({
     dataDir: DEFAULT_DATA_DIR, publicDir: DEFAULT_PUBLIC_DIR, host: DEFAULT_HOST, port: DEFAULT_PORT,
   });
-  const onListening = () => {
-    const url = `http://${DEFAULT_HOST}:${app.getPort()}`;
+  listenWithPortFallback(app.server, {
+    host: DEFAULT_HOST,
+    port: DEFAULT_PORT,
+    allowAutoPort: process.env.VAULT_AUTO_PORT === '1',
+    explicitPort: Boolean(process.env.PORT),
+    onFallback: ({ port: blockedPort, reason }) => {
+      console.warn(`端口 ${blockedPort} ${reason}，正在自动分配空闲端口...`);
+    },
+  }).then(({ port: actualPort }) => {
+    const url = `http://${DEFAULT_HOST}:${actualPort}`;
     console.log(`API Key Vault 已启动: ${url}`);
     console.log(`加密数据目录: ${app.dataDir}`);
     console.log(`VAULT_READY_URL=${url}`);
-  };
-  let fallbackTried = false;
-  app.server.once('listening', onListening);
-  app.server.on('error', (err) => {
-    const isPortBlocked = err?.code === 'EADDRINUSE' || err?.code === 'EACCES';
-    const allowAutoFallback = process.env.VAULT_AUTO_PORT === '1' || (!process.env.PORT && err?.code === 'EACCES');
-    if (isPortBlocked && allowAutoFallback && !fallbackTried) {
-      fallbackTried = true;
-      const reason = err.code === 'EACCES' ? '被系统保留或无权限绑定（常见于 Windows Hyper-V / WinNAT 动态端口保留）' : '已被占用';
-      console.warn(`端口 ${DEFAULT_PORT} ${reason}，正在自动分配空闲端口...`);
-      return app.server.listen(0, DEFAULT_HOST);
-    }
+  }).catch((err) => {
     console.error('服务启动失败:', err);
     process.exit(1);
   });
-  app.server.listen(DEFAULT_PORT, DEFAULT_HOST);
 
   // 桌面启动器父进程存活看门狗：当父进程关闭或崩溃导致 stdin 管道断开时，自动上锁并退出
   if (process.env.VAULT_WATCH_STDIN === '1') {

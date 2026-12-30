@@ -11,8 +11,8 @@ android {
         applicationId = "com.xiongruichen.apikeyvault"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "0.1.10"
+        versionCode = 21
+        versionName = "0.1.11"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -10,12 +10,12 @@
 
 <p>
   <a href="https://github.com/XiongRuiChen/api-key-vault/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.10-18181b?style=flat-square&logo=github" alt="Release v0.1.10" />
+    <img src="https://img.shields.io/badge/Release-v0.1.11-18181b?style=flat-square&logo=github" alt="Release v0.1.11" />
   </a>
   <img src="https://img.shields.io/badge/Node.js-20%2B%20Zero--Dep-6366f1?style=flat-square&logo=node.js&logoColor=white" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Crypto-scrypt%20%2B%20AES--256--GCM-10b981?style=flat-square" alt="Encryption" />
   <img src="https://img.shields.io/badge/Clients-Windows%20WebView2%20%7C%20Android-0ea5e9?style=flat-square" alt="Clients" />
-  <img src="https://img.shields.io/badge/Tests-120%20Passed%20(92%20Node%20%2B%2028%20Android)-22c55e?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/Tests-130%20Passed%20(97%20Node%20%2B%2033%20Android)-22c55e?style=flat-square" alt="Tests" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
   </a>
@@ -151,7 +151,7 @@ flowchart LR
     SYNC <-->|E2E Encrypted Sync| KT
 ```
 
-| Security Layer | Implementation (v0.1.10) | Explicit Boundary |
+| Security Layer | Implementation (v0.1.11) | Explicit Boundary |
 | :--- | :--- | :--- |
 | **Encryption at Rest** | Native `scrypt (N=65536, r=8, p=1)` + `AES-256-GCM` + `AAD v2` + strict length checks | Zero plaintext on disk; unlocked entries reside in process RAM and cannot defend against privileged memory-dumping malware |
 | **LAN Sync Protocol** | RFC 9382 SPAKE2 (P-256) + RFC 7914 `scrypt` MHF + 256-bit `roomKey` + HMAC/nonce anti-replay + per-IP & cross-IP PIN auto-rotation + optional self-signed HTTPS (see [docs/LAN_PROTOCOL_v2.md](./docs/LAN_PROTOCOL_v2.md)) | Off by default, RAM-only relay, `roomKey` rotated on device revoke; offline Android app with native cert pinning is recommended for highest-sensitivity sync |
@@ -179,8 +179,8 @@ Grab the latest release from **[GitHub Releases](https://github.com/XiongRuiChen
 
 | Platform | Asset | Notes |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.10-win-x64.zip` | Portable bundle—extract and double-click `APIKeyVault.exe` (built-in WebView2, requires Node.js 20+) |
-| **Android 8.0+** | `APIKeyVault-v0.1.10-android.apk` | Stably signed release APK for seamless upgrades from `v0.1.6+`, offline vault & QR sync |
+| **Windows 10/11 (x64)** | `APIKeyVault-v0.1.11-win-x64.zip` | Portable bundle—extract and double-click `APIKeyVault.exe` (built-in WebView2, requires Node.js 20+) |
+| **Android 8.0+** | `APIKeyVault-v0.1.11-android.apk` | Stably signed release APK for seamless upgrades from `v0.1.6+`, offline vault & QR sync |
 
 > **Upgrading**: Keep your existing `data/` folder and overwrite the remaining files on Windows. Right-click the system tray icon to create a Desktop shortcut, open `data/`, or toggle minimize-to-tray.
 
@@ -214,8 +214,8 @@ npm test
 
 | Suite | Count | Coverage |
 | :--- | :---: | :--- |
-| **Zero-Dep Node.js `node:test`** | **92 tests** | Sync/async `scrypt` & `AES-256-GCM` / `AAD v2`; RFC 7914 `scrypt` & RFC 9382 `SPAKE2` official vectors; LAN Drop v2.1 & native fast-path parity; DNS-rebinding & obfuscated-IP SSRF guards; masked list + on-demand secret API; **7 fault-injection suites & 450+ deterministic security fuzz vectors** |
-| **Android Native JUnit (CI)** | **28 tests** | `VaultCryptoTest`, `NetworkPolicyTest`, `Spake2VectorTest`, and `AutoLockGuardTest` (7 monotonic-clock QR/SAF auto-lock exemption tests) |
+| **Zero-Dep Node.js `node:test`** | **97 tests** | Sync/async `scrypt` & `AES-256-GCM` / `AAD v2`; RFC 7914 `scrypt` & RFC 9382 `SPAKE2` official vectors; `cA`-first anti-oracle handshake & E2E LAN sync isolation; socket-pinned DNS & Hyper-V `EACCES` fallback; masked list + on-demand secret API; **7 fault-injection suites & 450+ deterministic security fuzz vectors** |
+| **Android Native JUnit (CI)** | **33 tests** | `VaultCryptoTest`, `NetworkPolicyTest` (incl. OkHttp Safe DNS), `Spake2VectorTest`, `AutoLockGuardTest`, and `BiometricRecoveryTest` (cross-vendor Keystore self-healing recovery) |
 
 ---
 

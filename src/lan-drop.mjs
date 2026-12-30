@@ -34,6 +34,11 @@ const PAIR_RATE_LIMIT_LOCK_MS = 15 * 60 * 1000; // 触发后封禁 15 分钟
 const MAX_AUDIT_EVENTS = 100;
 const PENDING_PAIR_TTL_MS = 30 * 1000; // 握手 pending 最长保留 30 秒
 const MAX_PENDING_PAIRS = 32;
+const MAX_PENDING_PAIRS_PER_IP = 3; // 单 IP 并发未完成握手上限，防占位 DoS 与未计费探测
+const MAX_SEEN_NONCES = 10000; // Nonce 防重放缓存上限，防止 O(N^2) / 内存膨胀 DoS
+const MAX_SSE_TICKETS = 128;
+const MAX_SESSIONS = 32;
+const MAX_SYNC_RESULTS = 16;
 const REQUEST_TS_TOLERANCE_MS = 60 * 1000; // 请求时间戳允许 ±60 秒偏差
 const NONCE_CACHE_TTL_MS = 120 * 1000; // Nonce 滑动窗口 120 秒
 const SSE_TICKET_TTL_MS = 15 * 1000; // SSE 一次性票据 15 秒有效
@@ -502,14 +507,22 @@ export function createLanDropManager({
     if (desktopPush && desktopPush.expiresAt <= now) {
       desktopPush = null;
     }
+    const expiredPendingIps = [];
     for (const [pairId, entry] of pendingPairs.entries()) {
       if (entry.expiresAt <= now) {
         pendingPairs.delete(pairId);
+        if (entry.ip) expiredPendingIps.push(entry.ip);
       }
     }
+    for (const expiredIp of expiredPendingIps) {
+      recordPairFailureSilent(expiredIp, now);
+    }
+    // Map 按插入顺序保存，从头部顺序清理过期 Nonce，达到摊还 O(1)
     for (const [nonceKey, seenAt] of seenNonces.entries()) {
       if (now - seenAt > NONCE_CACHE_TTL_MS) {
         seenNonces.delete(nonceKey);
+      } else {
+        break;
       }
     }
     for (const [ticket, entry] of sseTickets.entries()) {
@@ -657,11 +670,9 @@ export function createLanDropManager({
   }
 
   /**
-   * 记录一次配对失败：同时执行单 IP 15 分钟封禁与跨 IP 全局滑动窗口自动轮换 PIN 防护
-   * @returns {boolean} 若触发 429 限流/轮换并已发送响应返回 true，否则返回 false
+   * 静默记录一次配对失败（用于过期未完成的 pendingPair 计费，防止反复 pair/start 绕过限流）
    */
-  function recordPairFailure(clientIp, res) {
-    const now = Date.now();
+  function recordPairFailureSilent(clientIp, now = Date.now()) {
     let entry = pairRateLimits.get(clientIp);
     if (!entry) {
       entry = { fails: [], blockedUntil: 0 };
@@ -677,12 +688,26 @@ export function createLanDropManager({
       perIpBlocked = true;
     }
 
-    // 跨 IP 全局滑动 15 分钟窗口失败计数
     globalPairFails = globalPairFails.filter((ts) => now - ts < PAIR_RATE_LIMIT_WINDOW_MS);
     globalPairFails.push(now);
 
+    let pinRotated = false;
     if (globalPairFails.length >= effectiveGlobalFailThreshold) {
       autoRotatePinOnGlobalThreshold(clientIp, now);
+      pinRotated = true;
+    }
+    return { perIpBlocked, pinRotated };
+  }
+
+  /**
+   * 记录一次配对失败：同时执行单 IP 15 分钟封禁与跨 IP 全局滑动窗口自动轮换 PIN 防护
+   * @returns {boolean} 若触发 429 限流/轮换并已发送响应返回 true，否则返回 false
+   */
+  function recordPairFailure(clientIp, res) {
+    const now = Date.now();
+    const { perIpBlocked, pinRotated } = recordPairFailureSilent(clientIp, now);
+
+    if (pinRotated) {
       const retryAfter = Math.ceil(PAIR_RATE_LIMIT_LOCK_MS / 1000);
       sendJson(
         res,
@@ -745,10 +770,12 @@ export function createLanDropManager({
       return null;
     }
 
-    // 清理过期 Nonce 并检测重放
+    // 按插入序从头部摊还 O(1) 清理过期 Nonce 并检测重放
     for (const [k, seenAt] of seenNonces.entries()) {
       if (now - seenAt > NONCE_CACHE_TTL_MS) {
         seenNonces.delete(k);
+      } else {
+        break;
       }
     }
     const nonceKey = `${sessionId}:${nonce}`;
@@ -771,6 +798,10 @@ export function createLanDropManager({
       return null;
     }
 
+    if (seenNonces.size >= MAX_SEEN_NONCES) {
+      sendJson(res, 429, { ok: false, error: '请求频率过高，请稍后重试' });
+      return null;
+    }
     seenNonces.set(nonceKey, now);
     session.lastSeenAt = now;
     return session;
@@ -881,7 +912,13 @@ export function createLanDropManager({
         }
 
         purgeExpired();
-        if (pendingPairs.size >= MAX_PENDING_PAIRS) {
+        if (!checkPairRateLimit(clientIp, res)) return;
+
+        let sameIpPending = 0;
+        for (const item of pendingPairs.values()) {
+          if (item.ip === clientIp) sameIpPending += 1;
+        }
+        if (sameIpPending >= MAX_PENDING_PAIRS_PER_IP || pendingPairs.size >= MAX_PENDING_PAIRS) {
           return sendJson(res, 429, { ok: false, error: '当前配对请求过多，请稍后重试' });
         }
 
@@ -911,17 +948,18 @@ export function createLanDropManager({
           ip: clientIp,
           deviceName,
           expectedCAHex: reply.expectedCAHex,
+          cBHex: reply.cBHex,
           authKeyHex: reply.authKeyHex,
           wrapKeyHex: reply.wrapKeyHex,
           createdAt: now,
           expiresAt: now + PENDING_PAIR_TTL_MS,
         });
 
+        // cA 先行确认顺序：pair/start 绝不提前暴露 cB，杜绝不触发限流的在线 PIN 预言机
         return sendJson(res, 200, {
           ok: true,
           pairId,
           pB: reply.pBHex,
-          cB: reply.cBHex,
           sessionSalt,
           mhf: activeMhf,
           mhfParams: { ...activeMhfParams },
@@ -960,8 +998,23 @@ export function createLanDropManager({
           return sendJson(res, 401, { ok: false, error: 'PIN 校验失败或配对已过期' });
         }
 
-        // 配对成功：清除该 IP 的失败计数，签发设备会话并包裹 256-bit roomKey
+        // 配对成功：清除该 IP 的失败计数，按上限回收旧吊销会话后签发设备会话、cB 与包裹后的 256-bit roomKey
         pairRateLimits.delete(clientIp);
+        if (sessions.size >= MAX_SESSIONS) {
+          for (const [oldId, oldSess] of sessions.entries()) {
+            if (oldSess.revoked) {
+              sessions.delete(oldId);
+              if (sessions.size < MAX_SESSIONS) break;
+            }
+          }
+          if (sessions.size >= MAX_SESSIONS) {
+            const oldestKey = sessions.keys().next().value;
+            if (oldestKey) {
+              disconnectSessionSseClients(oldestKey, 'evicted');
+              sessions.delete(oldestKey);
+            }
+          }
+        }
         const sessionId = crypto.randomBytes(32).toString('hex');
         const sessionRecord = {
           sessionId,
@@ -980,6 +1033,7 @@ export function createLanDropManager({
           ok: true,
           sessionId,
           deviceName: sessionRecord.deviceName,
+          cB: pending.cBHex,
           wrappedRoomKey,
         });
       }
@@ -1046,6 +1100,10 @@ export function createLanDropManager({
       // 6a. 签发一次性 15 秒 SSE 票据
       if (pathname === '/api/lan/sse-ticket' && method === 'POST') {
         purgeExpired();
+        if (sseTickets.size >= MAX_SSE_TICKETS) {
+          const oldestTicket = sseTickets.keys().next().value;
+          if (oldestTicket) sseTickets.delete(oldestTicket);
+        }
         const ticket = crypto.randomBytes(24).toString('hex');
         sseTickets.set(ticket, {
           sessionId: session.sessionId,
@@ -1191,11 +1249,11 @@ export function createLanDropManager({
           createdAt,
         });
 
-        broadcastSse('sync_request', { id, deviceName, summary, createdAt });
+        // 禁止将同步提案 ID 广播给其他局域网已配对设备（桌面端通过本机 /api/lan-drop/status 轮询感知）
         return sendJson(res, 201, { ok: true, id, createdAt });
       }
 
-      // 6g. 移动端轮询并一次性取回合并后的加密同步结果（严格绑定发起会话，阅后即焚）
+      // 6g. 移动端轮询并一次性取回合并后的加密同步结果（严格绑定发起会话、默认拒绝无归属记录、阅后即焚）
       const syncResultMatch = pathname.match(/^\/api\/lan\/sync\/result\/([^/]+)$/);
       if (syncResultMatch && method === 'GET') {
         const id = decodeURIComponent(syncResultMatch[1]);
@@ -1203,7 +1261,7 @@ export function createLanDropManager({
 
         const record = syncResults.get(id);
         if (record) {
-          if (record.sessionId && record.sessionId !== session.sessionId) {
+          if (!record.sessionId || record.sessionId !== session.sessionId) {
             return sendJson(res, 403, { ok: false, error: '无权获取其他设备的同步结果' });
           }
           syncResults.delete(id);
@@ -1216,7 +1274,7 @@ export function createLanDropManager({
 
         const pending = pendingSyncs.get(id);
         if (pending) {
-          if (pending.sessionId && pending.sessionId !== session.sessionId) {
+          if (!pending.sessionId || pending.sessionId !== session.sessionId) {
             return sendJson(res, 403, { ok: false, error: '无权获取其他设备的同步结果' });
           }
           return sendJson(res, 202, { ok: true, pending: true });
@@ -1385,6 +1443,8 @@ export function createLanDropManager({
     if (wasActive && running) {
       roomKeyHex = generateRoomKeyHex();
       messages.clear();
+      pendingSyncs.clear();
+      syncResults.clear();
       desktopPush = null;
       const rotatedAt = Date.now();
       recordAuditEvent({
@@ -1737,9 +1797,18 @@ export function createLanDropManager({
     }
 
     const pending = pendingSyncs.get(syncId) || null;
-    const ownerSessionId = pending ? pending.sessionId : null;
+    const existingResult = syncResults.get(syncId) || null;
+    const ownerSessionId = pending?.sessionId || existingResult?.sessionId || null;
+    if (!ownerSessionId) {
+      throw httpError('同步提案不存在或缺少发起设备会话绑定，拒绝发布无归属同步结果', 404);
+    }
     if (pending) {
       pendingSyncs.delete(syncId);
+    }
+
+    if (!syncResults.has(syncId) && syncResults.size >= MAX_SYNC_RESULTS) {
+      const oldestSyncId = syncResults.keys().next().value;
+      if (oldestSyncId) syncResults.delete(oldestSyncId);
     }
 
     const now = Date.now();
@@ -1751,9 +1820,7 @@ export function createLanDropManager({
       expiresAt: now + SYNC_RESULT_TTL_MS,
     });
 
-    if (ownerSessionId) {
-      sendSseToSession(ownerSessionId, 'sync_ready', { id: syncId });
-    }
+    sendSseToSession(ownerSessionId, 'sync_ready', { id: syncId });
     return { ok: true, id: syncId };
   }
 

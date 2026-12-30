@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 import '../public/lan-crypto.js';
 import {
@@ -18,7 +20,9 @@ import {
   assertSafeOutboundUrlAsync,
   fetchWithTimeout,
   isPrivateOrReservedIp,
+  pinnedFetch,
 } from '../src/providers/sse.mjs';
+import { executeChatProbe, streamChatStudio } from '../src/probe.mjs';
 
 const LanCrypto = globalThis.LanCrypto;
 
@@ -703,6 +707,128 @@ test('安全模糊 3：SSRF 混淆 IP 编码与 DNS 重绑定模糊测试（120+
     ],
   });
   assert.equal(safeUrl.hostname, 'api.example.com');
+});
+
+test('安全回归 5：DNS 解析结果直接绑定底层 TCP 套接字（一次解析直连、杜绝二次解析 TOCTOU 竞态、覆盖探针全链路与 gzip）', async () => {
+  let receivedHostHeader = '';
+  let connectionCount = 0;
+
+  const server = http.createServer((req, res) => {
+    connectionCount += 1;
+    receivedHostHeader = String(req.headers.host || '');
+    if (req.url === '/v1/gzip') {
+      const payload = zlib.gzipSync(Buffer.from(JSON.stringify({ ok: true, mode: 'gzip' }), 'utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' });
+      return res.end(payload);
+    }
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        choices: [{ message: { content: 'PINNED_OK' }, finish_reason: 'stop' }],
+      }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    // 1. 验证 pinnedFetch 仅调用一次 lookupFn，并将解析 IP 直接固定到 TCP 套接字，同时保留原始 Host 头
+    let lookupCalls = 0;
+    const singleUseLookup = async () => {
+      lookupCalls += 1;
+      if (lookupCalls === 1) {
+        return [{ address: '127.0.0.1', family: 4 }];
+      }
+      // 若底层重新触发第二次 DNS 解析，则返回不可达黑洞地址使测试立即失败
+      return [{ address: '198.51.100.254', family: 4 }];
+    };
+
+    const res = await fetchWithTimeout(
+      `http://pinned-relay.example:${port}/v1/gzip`,
+      { method: 'GET', allowLocalRelay: true, lookupFn: singleUseLookup },
+      5000,
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.json?.mode, 'gzip');
+    assert.equal(lookupCalls, 1, '整个建连过程必须只执行一次 DNS 解析并复用固定 IP');
+    assert.equal(receivedHostHeader, `pinned-relay.example:${port}`, 'Host 头必须保持原始域名');
+    assert.equal(connectionCount, 1);
+
+    // 2. 即便开启 allowLocalRelay，也必须拦截解析到云元数据/链路本地（169.254.169.254）的 DNS 记录
+    await assert.rejects(
+      () => pinnedFetch(`http://meta-rebind.example:${port}/latest/meta-data`, {
+        allowLocalRelay: true,
+        lookupFn: async () => [{ address: '169.254.169.254', family: 4 }],
+      }),
+      /链路本地\/云元数据/,
+    );
+
+    // 3. 验证 executeChatProbe 与 streamChatStudio 同样经过 DNS 固定绑定（禁止绕过直连 127.0.0.1）
+    const connBeforeProbe = connectionCount;
+    const probeRebind = await executeChatProbe(
+      { baseUrl: `http://rebind-probe.example:${port}/v1`, apiKey: 'sk-test', providerType: 'openai' },
+      {
+        model: 'gpt-4o-mini',
+        stream: false,
+        lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+      },
+    );
+    assert.equal(probeRebind.ok, false);
+    assert.match(String(probeRebind.error || ''), /DNS 重绑定/);
+    assert.equal(connectionCount, connBeforeProbe, '被拦截的 DNS 重绑定探针绝不应发起 TCP 连接');
+
+    const studioEvents = [];
+    await streamChatStudio(
+      { baseUrl: `http://rebind-studio.example:${port}/v1`, apiKey: 'sk-test', providerType: 'openai' },
+      {
+        model: 'gpt-4o-mini',
+        stream: false,
+        messages: [{ role: 'user', content: 'hi' }],
+        lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+      },
+      (event, data) => studioEvents.push({ event, data }),
+    );
+    const doneEvt = studioEvents.find((e) => e.event === 'done');
+    assert.ok(doneEvt);
+    assert.equal(doneEvt.data.ok, false);
+    assert.match(String(doneEvt.data.error || ''), /DNS 重绑定/);
+    assert.equal(connectionCount, connBeforeProbe, '被拦截的 DNS 重绑定流式对话绝不应发起 TCP 连接');
+
+    // 4. allowLocalRelay 显式放行时，executeChatProbe 可通过固定 DNS 正常完成对话
+    let probeLookupCalls = 0;
+    const probeOk = await executeChatProbe(
+      { baseUrl: `http://local-relay.example:${port}/v1`, apiKey: 'sk-test', providerType: 'openai' },
+      {
+        model: 'gpt-4o-mini',
+        stream: false,
+        allowLocalRelay: true,
+        lookupFn: async () => {
+          probeLookupCalls += 1;
+          return [{ address: '127.0.0.1', family: 4 }];
+        },
+      },
+    );
+    assert.equal(probeOk.ok, true);
+    assert.equal(probeOk.reply, 'PINNED_OK');
+    assert.equal(probeLookupCalls, 1);
+
+    // 5. 验证 AbortSignal 提前取消时返回标准 AbortError
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => pinnedFetch(`http://pinned-relay.example:${port}/v1/ok`, {
+        allowLocalRelay: true,
+        lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+        signal: ac.signal,
+      }),
+      (err) => err?.name === 'AbortError',
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('安全模糊 4：sandbox-fs.mjs 路径穿越、空字节、混合斜杠与敏感文件变体模糊测试（110+ 向量全部拦截）', () => {

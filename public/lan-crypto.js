@@ -2117,7 +2117,22 @@
     };
   }
 
-  // 客户端完成 SPAKE2：校验 pB，计算 Z = x*(pB - w*N)，常量时间校验服务端确认标签 cB
+  // 常量时间校验服务端确认标签 cB（用于 cA 先行确认流程：收到服务端 pair/finish 响应后核验 cB）
+  function spake2VerifyServerConfirm(expectedCBHex, providedCBHex) {
+    var providedCB;
+    try {
+      providedCB = hexToBytes(String(providedCBHex || ''));
+    } catch (_) {
+      throw new Error('SPAKE2 服务端确认标签格式无效');
+    }
+    var expectedCB = hexToBytes(String(expectedCBHex || ''));
+    if (providedCB.length !== 32 || expectedCB.length !== 32 || !constantTimeEqual(providedCB, expectedCB)) {
+      throw new Error('SPAKE2 服务端密钥确认失败：PIN 码错误或握手已被篡改');
+    }
+    return true;
+  }
+
+  // 客户端完成 SPAKE2：校验 pB，计算 Z = x*(pB - w*N)；若提供 cBHex 则立即校验，否则返回 expectedCBHex 供 pair/finish 阶段双向核验
   function spake2ClientFinish(state, sessionSalt, pBHex, cBHex, opts) {
     if (!state || typeof state.xHex !== 'string' || typeof state.wHex !== 'string' || typeof state.pAHex !== 'string') {
       throw new Error('SPAKE2 客户端状态无效');
@@ -2144,19 +2159,14 @@
     var wBytes = bigIntToBytes32(w);
     var keys = deriveSpake2Keys(sessionSalt, pABytes, pBBytes, zBytes, wBytes, mhfTag);
 
-    var providedCB;
-    try {
-      providedCB = hexToBytes(String(cBHex || ''));
-    } catch (_) {
-      throw new Error('SPAKE2 服务端确认标签格式无效');
-    }
-    var expectedCB = hexToBytes(keys.cBHex);
-    if (!constantTimeEqual(providedCB, expectedCB)) {
-      throw new Error('SPAKE2 服务端密钥确认失败：PIN 码错误或握手已被篡改');
+    var deferConfirm = Boolean(opts && opts.deferServerConfirm === true);
+    if (!deferConfirm) {
+      spake2VerifyServerConfirm(keys.cBHex, cBHex);
     }
 
     return {
       cAHex: keys.cAHex,
+      expectedCBHex: keys.cBHex,
       authKeyHex: keys.authKeyHex,
       wrapKeyHex: keys.wrapKeyHex
     };
@@ -2220,6 +2230,7 @@
     spake2ClientInitAsync: spake2ClientInitAsync,
     spake2ServerReply: spake2ServerReply,
     spake2ClientFinish: spake2ClientFinish,
+    spake2VerifyServerConfirm: spake2VerifyServerConfirm,
     spake2Rfc9382Eval: spake2Rfc9382Eval,
     signLanRequest: signLanRequest,
     // 原生加速能力探测与纯 JS 对照原语（便于跨路径逐字节互通测试）

@@ -36,12 +36,14 @@ async function pairDevice(base, pin, deviceName = '测试手机') {
   assert.equal(startRes.status, 200);
   const startJson = await startRes.json();
   assert.equal(startJson.ok, true);
+  assert.equal(startJson.cB, undefined, 'pair/start 不得提前暴露 cB（防无计费在线 PIN 预言机）');
 
   const clientFinish = LanCrypto.spake2ClientFinish(
     clientState,
     startJson.sessionSalt,
     startJson.pB,
-    startJson.cB,
+    null,
+    { deferServerConfirm: true },
   );
 
   const finishRes = await fetch(`${base}/api/lan/pair/finish`, {
@@ -52,6 +54,8 @@ async function pairDevice(base, pin, deviceName = '测试手机') {
   assert.equal(finishRes.status, 200);
   const finishJson = await finishRes.json();
   assert.equal(finishJson.ok, true);
+  assert.equal(typeof finishJson.cB, 'string');
+  LanCrypto.spake2VerifyServerConfirm(clientFinish.expectedCBHex, finishJson.cB);
 
   const unwrapped = LanCrypto.decryptWithRawKey(clientFinish.wrapKeyHex, finishJson.wrappedRoomKey);
   assert.match(unwrapped.roomKeyHex, /^[0-9a-f]{64}$/);
@@ -284,7 +288,8 @@ test('SPAKE2 pair/start -> pair/finish 来源 IP 一致性校验：跨 IP 劫持
       clientState,
       startRes.json.sessionSalt,
       startRes.json.pB,
-      startRes.json.cB,
+      null,
+      { deferServerConfirm: true },
     );
 
     // 2. 攻击者从不同源 IP (127.0.0.2) 尝试携带合法 cA 完成配对 -> 必须返回 403
@@ -776,7 +781,8 @@ test('LAN Drop v0.1.7：默认 scrypt MHF 广播与配对、异步客户端初�
       asyncState,
       scryptStart.sessionSalt,
       scryptStart.pB,
-      scryptStart.cB,
+      null,
+      { deferServerConfirm: true },
     );
     const scryptFinishRes = await fetch(`${base}/api/lan/pair/finish`, {
       method: 'POST',
@@ -785,6 +791,7 @@ test('LAN Drop v0.1.7：默认 scrypt MHF 广播与配对、异步客户端初�
     });
     assert.equal(scryptFinishRes.status, 200);
     const scryptFinish = await scryptFinishRes.json();
+    LanCrypto.spake2VerifyServerConfirm(scryptClientFinish.expectedCBHex, scryptFinish.cB);
     const unwrappedScrypt = LanCrypto.decryptWithRawKey(scryptClientFinish.wrapKeyHex, scryptFinish.wrappedRoomKey);
     assert.equal(unwrappedScrypt.roomKeyHex, status.roomKeyHex);
 
@@ -845,7 +852,8 @@ test('LAN Drop v0.1.7：跨 IP 分布式暴力猜解防护（全局 12 次失败
       inflightClient,
       inflightStart.json.sessionSalt,
       inflightStart.json.pB,
-      inflightStart.json.cB,
+      null,
+      { deferServerConfirm: true },
     );
 
     // 3 个独立客户端 IP（127.0.0.1 / 127.0.0.2 / 127.0.0.3）各失败 4 次（均未触发单 IP 5 次封禁），合计达到全局 12 次阈值
@@ -929,7 +937,8 @@ test('LAN Drop v0.1.7：跨 IP 分布式暴力猜解防护（全局 12 次失败
       freshClient,
       freshStart.json.sessionSalt,
       freshStart.json.pB,
-      freshStart.json.cB,
+      null,
+      { deferServerConfirm: true },
     );
     const freshFinish = await rawRequestJson({
       port: initial.port,
@@ -940,6 +949,7 @@ test('LAN Drop v0.1.7：跨 IP 分布式暴力猜解防护（全局 12 次失败
     });
     assert.equal(freshFinish.statusCode, 200);
     assert.equal(freshFinish.json.ok, true);
+    LanCrypto.spake2VerifyServerConfirm(freshFinishCalc.expectedCBHex, freshFinish.json.cB);
   } finally {
     await manager.stop();
   }
@@ -988,7 +998,8 @@ test('LAN Drop v0.1.7：可选本地自签名 HTTPS 模式（TLS 配对、加密
       clientState,
       startRes.json.sessionSalt,
       startRes.json.pB,
-      startRes.json.cB,
+      null,
+      { deferServerConfirm: true },
     );
     const finishRes = await rawRequestJson({
       protocol: 'https:',
@@ -998,6 +1009,7 @@ test('LAN Drop v0.1.7：可选本地自签名 HTTPS 模式（TLS 配对、加密
       bodyObj: { pairId: startRes.json.pairId, cA: clientFinish.cAHex },
     });
     assert.equal(finishRes.statusCode, 200);
+    LanCrypto.spake2VerifyServerConfirm(clientFinish.expectedCBHex, finishRes.json.cB);
     const unwrapped = LanCrypto.decryptWithRawKey(clientFinish.wrapKeyHex, finishRes.json.wrappedRoomKey);
     assert.equal(unwrapped.roomKeyHex, status.roomKeyHex);
 
@@ -1342,4 +1354,89 @@ test('LanCrypto 原生加速路径（WebCrypto Subtle / Node crypto）与纯 JS 
     BrowserLanCrypto.bytesToHex(httpHash),
     crypto.createHash('sha256').update('fallback-check').digest('hex'),
   );
+});
+
+test('红队回归：cA 先行防在线预言机、单 IP 并发握手限额、重复发布不降级会话绑定与吊销清理同步状态', async () => {
+  const mgr = createLanDropManager({ publicDir: PUBLIC_DIR });
+  const started = await mgr.start({ ip: '127.0.0.1' });
+  const base = `http://127.0.0.1:${started.port}`;
+
+  try {
+    // 1. [CRITICAL-1] pair/start 绝不提前返回 cB，且单 IP 并发未完成握手超过 3 次触发 429
+    const info = await (await fetch(`${base}/api/lan/info`)).json();
+    const attackerState = LanCrypto.spake2ClientInit('999999', info.sessionSalt);
+    for (let i = 0; i < 3; i += 1) {
+      const r = await fetch(`${base}/api/lan/pair/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceName: `probe-${i}`, pA: attackerState.pAHex }),
+      });
+      assert.equal(r.status, 200);
+      const body = await r.json();
+      assert.equal(body.cB, undefined, 'pair/start 不得提前暴露 cB');
+    }
+    const fourth = await fetch(`${base}/api/lan/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'probe-4', pA: attackerState.pAHex }),
+    });
+    assert.equal(fourth.status, 429, '单 IP 超过并发握手上限必须返回 429');
+
+    // 轮换 PIN 清空 pendingPairs，测试正常设备 A 与设备 B 配对
+    const rotated = mgr.rotatePin();
+    const devA = await pairDevice(base, rotated.pin, 'Device-A');
+    const devB = await pairDevice(base, rotated.pin, 'Device-B');
+
+    // 2. [CRITICAL-1] 错误 cB 必须被 spake2VerifyServerConfirm 拒绝
+    assert.throws(
+      () => LanCrypto.spake2VerifyServerConfirm('a'.repeat(64), 'b'.repeat(64)),
+      /服务端密钥确认失败/,
+    );
+
+    // 3. [HIGH-1] 重复发布 publishSyncResult 绝不把 ownerSessionId 覆盖为 null，设备 B 仍吃 403
+    const propEnv = LanCrypto.encryptWithRawKey(devA.roomKeyHex, {
+      entries: [{ id: 'mob-1', name: 'Mobile Only', baseUrl: 'https://m.example/v1', apiKey: 'sk-m1' }],
+      groups: ['移动'],
+      deletedIds: {},
+    });
+    const { res: propRes } = await signedFetch(base, devA, 'POST', '/api/lan/sync/propose', {
+      deviceName: 'Device-A',
+      envelope: propEnv,
+      summary: { entryCount: 1, groupCount: 1 },
+    });
+    assert.equal(propRes.status, 201);
+    const { id: syncId } = await propRes.json();
+
+    // 第一次发布（服务端自动发布，消费 pendingSyncs 并绑定 devA.sessionId）
+    mgr.publishSyncResult(syncId, { entries: [{ id: 'mob-1', name: 'Mobile Only' }], groups: ['移动'] });
+    // 第二次重复发布同一 syncId：必须保留 devA.sessionId，绝不降级为 null
+    mgr.publishSyncResult(syncId, { entries: [{ id: 'mob-1', name: 'Mobile Only v2' }], groups: ['移动'] });
+
+    const { res: stealRes } = await signedFetch(base, devB, 'GET', `/api/lan/sync/result/${encodeURIComponent(syncId)}`);
+    assert.equal(stealRes.status, 403, '设备 B 绝不能在二次发布后窃取设备 A 的同步结果');
+
+    // 未知 syncId 禁止发布无归属结果
+    assert.throws(
+      () => mgr.publishSyncResult('nonexistent-sync-id', { entries: [], groups: [] }),
+      /拒绝发布无归属同步结果/,
+    );
+
+    // 设备 A 本人可以正常取回一次（阅后即焚）
+    const { res: legRes } = await signedFetch(base, devA, 'GET', `/api/lan/sync/result/${encodeURIComponent(syncId)}`);
+    assert.equal(legRes.status, 200);
+
+    // 4. [MEDIUM-4] revokeDevice 轮换 roomKeyHex 时必须清理遗留 pendingSyncs 与 syncResults
+    const { res: prop2Res } = await signedFetch(base, devA, 'POST', '/api/lan/sync/propose', {
+      deviceName: 'Device-A',
+      envelope: propEnv,
+      summary: { entryCount: 1, groupCount: 1 },
+    });
+    assert.equal(prop2Res.status, 201);
+    assert.equal(mgr.listPendingSyncs().length, 1);
+
+    mgr.revokeDevice(devA.sessionId);
+    assert.equal(mgr.listPendingSyncs().length, 0, '吊销设备并轮换 roomKeyHex 后必须清空旧密钥下的 pendingSyncs');
+  } finally {
+    await mgr.stop();
+  }
 });

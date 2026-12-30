@@ -1,6 +1,11 @@
 package com.xiongruichen.apikeyvault
 
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
 
 /**
  * 原生网络请求明文传输与局域网目标安全策略
@@ -182,5 +187,86 @@ object NetworkPolicy {
             )
         }
         return base
+    }
+
+    /**
+     * 判断解析出的实际 InetAddress 是否属于云元数据/链路本地、组播、未指定或保留地址
+     */
+    fun isBlockedMetadataOrReservedAddress(address: InetAddress): Boolean {
+        if (address.isLinkLocalAddress || address.isMulticastAddress || address.isAnyLocalAddress) {
+            return true
+        }
+        val raw = address.address
+        if (address is Inet4Address && raw.size == 4) {
+            val a = raw[0].toInt() and 0xFF
+            val b = raw[1].toInt() and 0xFF
+            if (a == 169 && b == 254) return true // 169.254.0.0/16 链路本地与云元数据
+            if (a == 0) return true               // 0.0.0.0/8
+            if (a >= 224) return true             // 组播 224/4 与保留 240/4
+        } else if (address is Inet6Address && raw.size == 16) {
+            // IPv4-mapped IPv6 (::ffff:0:0/96)
+            val isV4Mapped = (0 until 10).all { raw[it].toInt() == 0 } &&
+                (raw[10].toInt() and 0xFF) == 0xFF &&
+                (raw[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                val v4Bytes = byteArrayOf(raw[12], raw[13], raw[14], raw[15])
+                return isBlockedMetadataOrReservedAddress(InetAddress.getByAddress(v4Bytes))
+            }
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10
+            if (b0 == 0xFF) return true                          // ff00::/8
+        }
+        return false
+    }
+
+    /**
+     * 判断解析出的实际 InetAddress 是否属于本地回环或 RFC 1918 私有局域网地址
+     */
+    fun isPrivateLanAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress) return true
+        val raw = address.address
+        if (address is Inet4Address && raw.size == 4) {
+            val a = raw[0].toInt() and 0xFF
+            val b = raw[1].toInt() and 0xFF
+            return a == 127 || a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+        }
+        if (address is Inet6Address && raw.size == 16) {
+            val isV4Mapped = (0 until 10).all { raw[it].toInt() == 0 } &&
+                (raw[10].toInt() and 0xFF) == 0xFF &&
+                (raw[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                val v4Bytes = byteArrayOf(raw[12], raw[13], raw[14], raw[15])
+                return isPrivateLanAddress(InetAddress.getByAddress(v4Bytes))
+            }
+        }
+        return false
+    }
+
+    /**
+     * 创建绑定到 OkHttp 实际建连流程的安全 Dns 解析器：
+     * OkHttp 直接使用该 Dns.lookup 返回的 InetAddress 建连，从根源消除 DNS 检查与实际建连之间的重绑定竞态。
+     * - 始终拦截链路本地/云元数据（169.254.0.0/16、fe80::/10）、组播与未指定地址
+     * - requirePrivateLan = true 时（LAN 同步或未授权的局域网明文 HTTP）强制所有解析结果均属于私有局域网地址
+     */
+    fun createSafeDns(
+        requirePrivateLan: Boolean = false,
+        delegate: Dns = Dns.SYSTEM
+    ): Dns {
+        return Dns { hostname ->
+            val resolved = delegate.lookup(hostname)
+            if (resolved.isEmpty()) {
+                throw UnknownHostException("DNS 解析未返回可用地址：$hostname")
+            }
+            for (addr in resolved) {
+                if (isBlockedMetadataOrReservedAddress(addr)) {
+                    throw UnknownHostException("安全策略拦截：主机 $hostname 解析到链路本地/元数据或保留地址（${addr.hostAddress}）")
+                }
+                if (requirePrivateLan && !isPrivateLanAddress(addr)) {
+                    throw UnknownHostException("安全策略拦截：局域网请求 $hostname 解析到非私有地址（${addr.hostAddress}）")
+                }
+            }
+            resolved
+        }
     }
 }

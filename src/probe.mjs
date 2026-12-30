@@ -21,6 +21,7 @@ import {
   extractUpstreamError,
   fetchWithTimeout,
   getActiveToolDefs,
+  pinnedFetch,
   readResponseTextWithLimit,
 } from './providers/sse.mjs';
 import { openaiProvider, queryBalance, queryCustomBalance } from './providers/openai.mjs';
@@ -157,8 +158,14 @@ export async function executeChatProbe(entry, options = {}) {
   });
 
   try {
-    const res = await fetch(req.url, {
-      method: 'POST', headers: req.headers, body: JSON.stringify(req.payload), redirect: 'manual', signal: controller.signal,
+    const res = await pinnedFetch(req.url, {
+      method: 'POST',
+      headers: req.headers,
+      body: JSON.stringify(req.payload),
+      allowLocalRelay,
+      lookupFn: options?.lookupFn,
+      redirect: 'manual',
+      signal: controller.signal,
     });
     assertNoRedirect(res);
     const diagHeaders = extractDiagHeaders(res.headers);
@@ -284,8 +291,14 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
 
   try {
     let activePayload = payload;
-    let res = await fetch(url, {
-      method: 'POST', headers, body: JSON.stringify(activePayload), redirect: 'manual', signal: idleCtrl.signal,
+    let res = await pinnedFetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(activePayload),
+      allowLocalRelay,
+      lookupFn: options?.lookupFn,
+      redirect: 'manual',
+      signal: idleCtrl.signal,
     });
     assertNoRedirect(res);
 
@@ -304,8 +317,14 @@ export async function streamChatStudio(entry, options, emit, externalSignal) {
       }
       activePayload = retryPayload;
       idleCtrl.resetIdleTimer();
-      res = await fetch(url, {
-        method: 'POST', headers, body: JSON.stringify(activePayload), redirect: 'manual', signal: idleCtrl.signal,
+      res = await pinnedFetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(activePayload),
+        allowLocalRelay,
+        lookupFn: options?.lookupFn,
+        redirect: 'manual',
+        signal: idleCtrl.signal,
       });
       assertNoRedirect(res);
     }

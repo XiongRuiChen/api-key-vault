@@ -497,3 +497,53 @@ test('sync-merge 钳制 2099 年未来时间戳，防止恶意远端条目或墓
   assert.equal(merged.entries[0].name, 'Local Newer Name');
   assert.equal(merged.entries[0].updatedAt, '2026-06-01T12:10:00.000Z');
 });
+
+test('红队回归：缺省或畸形时间戳的远端条目不得覆盖本地条目，同批墓碑不复活', () => {
+  const baseNow = Date.parse('2026-06-01T12:00:00.000Z');
+  const localEntry = {
+    id: 'entry-no-ts-1',
+    name: 'Local Valid Name',
+    baseUrl: 'https://valid.example/v1',
+    apiKey: 'sk-local-valid',
+    keys: [{ id: 'k1', label: '默认 Key', key: 'sk-local-valid', note: '', lastBalance: null }],
+    group: '主力',
+    notes: '本地最新备注',
+    updatedAt: '2026-05-01T00:00:00.000Z',
+    createdAt: '2026-04-01T00:00:00.000Z',
+  };
+
+  const merged = mergeRemoteVaultSnapshot({
+    localEntries: [localEntry],
+    localGroups: ['主力'],
+    remoteEntries: [
+      // 缺少 updatedAt 与 createdAt（或畸形字符串）的远端条目
+      {
+        id: 'entry-no-ts-1',
+        name: 'Stale Missing-TS Name',
+        baseUrl: 'https://valid.example/v1',
+        apiKey: 'sk-local-valid',
+        group: '旧分组',
+        notes: '无时间戳旧备注',
+        updatedAt: 'invalid-date',
+        createdAt: '',
+      },
+      // 同时出现在 incomingDeleted 中的远端条目不得被重新新增复活
+      {
+        id: 'entry-dead-1',
+        name: 'Zombie Entry',
+        baseUrl: 'https://zombie.example/v1',
+        apiKey: 'sk-zombie',
+        updatedAt: '2026-05-10T00:00:00.000Z',
+      },
+    ],
+    remoteDeletedIds: {
+      'entry-dead-1': '2026-05-11T00:00:00.000Z',
+    },
+    nowMs: baseNow,
+  });
+
+  assert.equal(merged.entries.length, 1);
+  assert.equal(merged.entries[0].name, 'Local Valid Name', '无时间戳远端条目绝不能覆盖本地较新条目');
+  assert.equal(merged.entries[0].notes, '本地最新备注');
+  assert.equal(merged.entries[0].group, '主力');
+});

@@ -1,10 +1,14 @@
 package com.xiongruichen.apikeyvault
 
+import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.net.InetAddress
+import java.net.UnknownHostException
 
 class NetworkPolicyTest {
 
@@ -146,5 +150,55 @@ class NetworkPolicyTest {
         assertEquals("::1", NetworkPolicy.parseHost("https://[::1]:8443/health"))
         assertNull(NetworkPolicy.parseHost("javascript:alert(1)"))
         assertNull(NetworkPolicy.parseHost(""))
+    }
+
+    @Test
+    fun safeDnsBlocksMetadataAndRebindingAddressesAtSocketLookupTime() {
+        val blockedMetadataHosts = listOf(
+            "169.254.169.254",
+            "fe80::1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "240.0.0.1"
+        )
+
+        for (ip in blockedMetadataHosts) {
+            val fakeDelegate = Dns { listOf(InetAddress.getByName(ip)) }
+            val publicSafeDns = NetworkPolicy.createSafeDns(requirePrivateLan = false, delegate = fakeDelegate)
+            try {
+                publicSafeDns.lookup("rebind.example.com")
+                fail("Expected safeDns to block metadata/reserved IP: $ip")
+            } catch (_: UnknownHostException) {
+                // 预期拦截
+            }
+        }
+
+        // LAN 模式 DNS：域名解析到公网 IP 时必须拒绝，防止局域网接口 DNS 重绑定外泄
+        val lanSafeDns = NetworkPolicy.createSafeDns(
+            requirePrivateLan = true,
+            delegate = Dns { listOf(InetAddress.getByName("93.184.216.34")) }
+        )
+        try {
+            lanSafeDns.lookup("lan-rebind.local")
+            fail("Expected LAN safeDns to reject public IP resolution")
+        } catch (_: UnknownHostException) {
+            // 预期拦截
+        }
+
+        // LAN 模式解析到合法 RFC 1918 私网地址时应放行并返回精确 InetAddress
+        val lanAllowed = NetworkPolicy.createSafeDns(
+            requirePrivateLan = true,
+            delegate = Dns { listOf(InetAddress.getByName("192.168.1.175")) }
+        ).lookup("desktop.local")
+        assertEquals(1, lanAllowed.size)
+        assertEquals("192.168.1.175", lanAllowed[0].hostAddress)
+
+        // 公网模式解析到公网地址应正常放行
+        val publicAllowed = NetworkPolicy.createSafeDns(
+            requirePrivateLan = false,
+            delegate = Dns { listOf(InetAddress.getByName("93.184.216.34")) }
+        ).lookup("api.example.com")
+        assertEquals(1, publicAllowed.size)
+        assertEquals("93.184.216.34", publicAllowed[0].hostAddress)
     }
 }

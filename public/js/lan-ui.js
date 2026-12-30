@@ -540,42 +540,43 @@ async function handleLanSyncApprove() {
     const remoteDeletedIds =
       remotePayload?.deletedIds && typeof remotePayload.deletedIds === 'object' ? remotePayload.deletedIds : {};
 
-    // 3. 提交桌面后端校验电脑端主密码并执行双向无损合并持久化
+    // 3. 提交桌面后端校验电脑端主密码并执行双向无损合并持久化（严格绑定提案 ID，服务端直接解密密文并自动定向发布结果）
     const applyRes = await api('/api/lan-drop/sync/apply', {
       method: 'POST',
       body: {
-        entries: remoteEntries,
-        groups: remoteGroups,
-        deletedIds: remoteDeletedIds,
+        id: pending.id,
         password,
       },
     });
 
-    // 4. 在浏览器本地使用 v2 roomKey 加密合并后的完整快照，回传给手机端
-    const snapSource = applyRes?.snapshot || {};
-    const mergedSnapshot = {
-      entries: Array.isArray(snapSource.entries)
-        ? snapSource.entries
-        : Array.isArray(applyRes?.entries)
-          ? applyRes.entries
-          : [],
-      groups: Array.isArray(snapSource.groups)
-        ? snapSource.groups
-        : Array.isArray(applyRes?.groups)
-          ? applyRes.groups
-          : state.groups,
-      syncedAt: Date.now(),
-    };
-    const mergedEnvelope =
-      isLegacyV1Envelope && typeof window.LanCrypto.encryptPayload === 'function'
-        ? await window.LanCrypto.encryptPayload(mergedSnapshot, lanDropState.pin, lanDropState.sessionSalt)
-        : window.LanCrypto.encryptWithRawKey(lanDropState.roomKeyHex, mergedSnapshot);
+    // 4. 仅当旧版后端未自动发布合并结果时，才在浏览器本地加密回传
+    if (!applyRes?.publishedId) {
+      const snapSource = applyRes?.snapshot || {};
+      const mergedSnapshot = {
+        entries: Array.isArray(snapSource.entries)
+          ? snapSource.entries
+          : Array.isArray(applyRes?.entriesList)
+            ? applyRes.entriesList
+            : Array.isArray(applyRes?.entries)
+              ? applyRes.entries
+              : [],
+        groups: Array.isArray(snapSource.groups)
+          ? snapSource.groups
+          : Array.isArray(applyRes?.groups)
+            ? applyRes.groups
+            : state.groups,
+        syncedAt: Date.now(),
+      };
+      const mergedEnvelope =
+        isLegacyV1Envelope && typeof window.LanCrypto.encryptPayload === 'function'
+          ? await window.LanCrypto.encryptPayload(mergedSnapshot, lanDropState.pin, lanDropState.sessionSalt)
+          : window.LanCrypto.encryptWithRawKey(lanDropState.roomKeyHex, mergedSnapshot);
 
-    // 5. 发布加密后的合并结果供手机端拉取
-    await api('/api/lan-drop/sync/publish', {
-      method: 'POST',
-      body: { id: pending.id, envelope: mergedEnvelope },
-    });
+      await api('/api/lan-drop/sync/publish', {
+        method: 'POST',
+        body: { id: pending.id, envelope: mergedEnvelope },
+      });
+    }
 
     // 6. 刷新桌面端保险库列表、同步历史并隐藏同步卡片
     if (Array.isArray(applyRes?.entriesList)) state.entries = toMaskedEntries(applyRes.entriesList);
