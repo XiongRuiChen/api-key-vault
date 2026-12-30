@@ -152,6 +152,14 @@ class NetworkPolicyTest {
         assertNull(NetworkPolicy.parseHost(""))
     }
 
+    private fun fixedDns(vararg ips: String): Dns {
+        return object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                return ips.map { InetAddress.getByName(it) }
+            }
+        }
+    }
+
     @Test
     fun safeDnsBlocksMetadataAndRebindingAddressesAtSocketLookupTime() {
         val blockedMetadataHosts = listOf(
@@ -163,7 +171,7 @@ class NetworkPolicyTest {
         )
 
         for (ip in blockedMetadataHosts) {
-            val fakeDelegate = Dns { listOf(InetAddress.getByName(ip)) }
+            val fakeDelegate = fixedDns(ip)
             val publicSafeDns = NetworkPolicy.createSafeDns(requirePrivateLan = false, delegate = fakeDelegate)
             try {
                 publicSafeDns.lookup("rebind.example.com")
@@ -176,7 +184,7 @@ class NetworkPolicyTest {
         // LAN 模式 DNS：域名解析到公网 IP 时必须拒绝，防止局域网接口 DNS 重绑定外泄
         val lanSafeDns = NetworkPolicy.createSafeDns(
             requirePrivateLan = true,
-            delegate = Dns { listOf(InetAddress.getByName("93.184.216.34")) }
+            delegate = fixedDns("93.184.216.34")
         )
         try {
             lanSafeDns.lookup("lan-rebind.local")
@@ -188,7 +196,7 @@ class NetworkPolicyTest {
         // LAN 模式解析到合法 RFC 1918 私网地址时应放行并返回精确 InetAddress
         val lanAllowed = NetworkPolicy.createSafeDns(
             requirePrivateLan = true,
-            delegate = Dns { listOf(InetAddress.getByName("192.168.1.175")) }
+            delegate = fixedDns("192.168.1.175")
         ).lookup("desktop.local")
         assertEquals(1, lanAllowed.size)
         assertEquals("192.168.1.175", lanAllowed[0].hostAddress)
@@ -196,7 +204,7 @@ class NetworkPolicyTest {
         // 公网模式解析到公网地址应正常放行
         val publicAllowed = NetworkPolicy.createSafeDns(
             requirePrivateLan = false,
-            delegate = Dns { listOf(InetAddress.getByName("93.184.216.34")) }
+            delegate = fixedDns("93.184.216.34")
         ).lookup("api.example.com")
         assertEquals(1, publicAllowed.size)
         assertEquals("93.184.216.34", publicAllowed[0].hostAddress)

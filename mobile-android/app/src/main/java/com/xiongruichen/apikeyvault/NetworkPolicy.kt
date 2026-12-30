@@ -253,20 +253,22 @@ object NetworkPolicy {
         requirePrivateLan: Boolean = false,
         delegate: Dns = Dns.SYSTEM
     ): Dns {
-        return Dns { hostname ->
-            val resolved = delegate.lookup(hostname)
-            if (resolved.isEmpty()) {
-                throw UnknownHostException("DNS 解析未返回可用地址：$hostname")
-            }
-            for (addr in resolved) {
-                if (isBlockedMetadataOrReservedAddress(addr)) {
-                    throw UnknownHostException("安全策略拦截：主机 $hostname 解析到链路本地/元数据或保留地址（${addr.hostAddress}）")
+        return object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val resolved = delegate.lookup(hostname)
+                if (resolved.isEmpty()) {
+                    throw UnknownHostException("DNS 解析未返回可用地址：$hostname")
                 }
-                if (requirePrivateLan && !isPrivateLanAddress(addr)) {
-                    throw UnknownHostException("安全策略拦截：局域网请求 $hostname 解析到非私有地址（${addr.hostAddress}）")
+                for (addr in resolved) {
+                    if (isBlockedMetadataOrReservedAddress(addr)) {
+                        throw UnknownHostException("安全策略拦截：主机 $hostname 解析到链路本地/元数据或保留地址（${addr.hostAddress}）")
+                    }
+                    if (requirePrivateLan && !isPrivateLanAddress(addr)) {
+                        throw UnknownHostException("安全策略拦截：局域网请求 $hostname 解析到非私有地址（${addr.hostAddress}）")
+                    }
                 }
+                return resolved
             }
-            resolved
         }
     }
 }
